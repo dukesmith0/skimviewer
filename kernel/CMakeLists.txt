@@ -7,10 +7,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCASCADE 8.0.2 EXACT CONFIG REQUIRED)
 
-add_executable(kernel src/main.cpp src/reader.cpp src/process.cpp src/send.cpp app.manifest)
+add_executable(kernel src/main.cpp src/reader.cpp src/process.cpp src/send.cpp src/exact.cpp app.manifest)
 set_target_properties(kernel PROPERTIES OUTPUT_NAME ${PRODUCT_CLI}-kernel)
 target_include_directories(kernel SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 target_compile_options(kernel PRIVATE /W4 /WX /utf-8 /external:W0)
 target_compile_definitions(kernel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES)
 target_link_libraries(kernel PRIVATE
-  TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKShHealing TKMesh TKDE TKXSBase TKDESTEP)
+  TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKShHealing TKBO TKMesh TKDE TKXSBase TKDESTEP)

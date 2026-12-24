@@ -1,3 +1,4 @@
+#include "exact.h"
 #include "process.h"
 #include "reader.h"
 #include "send.h"
@@ -22,12 +23,14 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
 #include <fcntl.h>
 #include <io.h>
+#include <new.h>
 #include <windows.h>
 
 namespace {
@@ -180,11 +183,20 @@ int run(const Options& options) {
     BRep_Builder().MakeCompound(all);
     for (const Body& body : model.bodies) BRep_Builder().Add(all, body.shape);
     std::ofstream file(options.exact, std::ios::binary);
-    BinTools::Write(all, file, false, false, BinTools_FormatVersion_CURRENT);
-    if (!file.flush()) throw std::runtime_error("cannot write the exact geometry");
+    attempt([&] { BinTools::Write(all, file, false, false, BinTools_FormatVersion_CURRENT); });
+    file.close();
+    std::error_code ignored;
+    if (!file) std::filesystem::remove(options.exact, ignored); // a full disk. The model can still be shown
   }
   emit(Record::done, {line, line + std::strlen(line)});
   if (!options.send) std::puts(line);
+  return 0;
+}
+
+// Cleaning up is no way out without memory: giving some back can need some, and then Windows' heap waits for itself
+// forever. Who started us knows our limit, and says what happened.
+int out_of_memory(size_t) {
+  TerminateProcess(GetCurrentProcess(), 2);
   return 0;
 }
 
@@ -192,14 +204,24 @@ int run(const Options& options) {
 
 // Exit codes: 0 done, 1 wrong usage, 2 the file cannot be shown.
 int wmain(int argc, wchar_t** argv) {
+  _set_new_handler(out_of_memory);
+  _set_new_mode(1); // for malloc too, which OCCT uses
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // a crash must end the process, not open a dialog
-  Message::DefaultMessenger()->ChangePrinters().Clear();                                        // OCCT would write to stdout
+  Message::DefaultMessenger()->ChangePrinters().Clear(); // OCCT would write to stdout, in both of these ways
+  std::cout.rdbuf(nullptr);
   _setmode(_fileno(stdout), _O_BINARY);
-  if (argc < 3 || (std::wstring(argv[1]) != L"load" && std::wstring(argv[1]) != L"bench")) {
-    std::fputs("usage: load|bench FILE [--preview] [--exact OUT] [--repair light|full] [--threads N] [--coarse X] [--fine X]\n", stderr);
+  const bool measure = argc == 6 && std::wstring(argv[1]) == L"measure";
+  if (!measure && (argc < 3 || (std::wstring(argv[1]) != L"load" && std::wstring(argv[1]) != L"bench"))) {
+    std::fputs("usage: load|bench FILE [--preview] [--exact OUT] [--repair light|full] [--threads N] [--coarse X] [--fine X]\n"
+               "       measure EXACT ITEM ITEM PLACE\n", stderr);
     return 1;
   }
   try {
+    if (measure) {
+      const std::string found = distance(argv[2], argv[3], argv[4], argv[5]);
+      send(Record::done, {found.begin(), found.end()});
+      return 0;
+    }
     return run(parse(argc, argv));
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

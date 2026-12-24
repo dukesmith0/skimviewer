@@ -533,12 +533,15 @@ private:
     }
   }
 
-  // OCCT also leaves out a boundary that it cannot read, which fills in the hole.
+  // OCCT also leaves out what it cannot read of a boundary, which fills in the hole or opens the outline.
   bool misses_boundary(const occ::handle<StepShape_FaceSurface>& face) const {
     for (int i = 1; !face.IsNull() && i <= face->NbBounds(); i++) {
       const auto bound = face->BoundsValue(i);
       const auto loop = bound.IsNull() ? occ::handle<StepShape_EdgeLoop>() : as<StepShape_EdgeLoop>(bound->Bound());
-      if (!loop.IsNull() && !TopExp_Explorer(shape_of(loop), TopAbs_EDGE).More()) return true;
+      if (loop.IsNull()) continue;
+      int edges = 0;
+      for (TopExp_Explorer edge(shape_of(loop), TopAbs_EDGE); edge.More(); edge.Next()) edges++;
+      if (edges < loop->NbEdgeList()) return true;
     }
     return false;
   }

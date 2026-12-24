@@ -248,8 +248,12 @@ impl Scene {
         self.geometry[body].as_ref()
     }
 
-    /// The nearest edge of these faces that is within `reach` pixels.
-    fn near_edge(&self, view: &View, faces: impl IntoIterator<Item = (u32, u32)>, pixel: DVec2, reach: f64) -> Option<Pick> {
+    /// The nearest edge of these faces that is within `reach` pixels and can be seen. `front` is the face at a pixel.
+    fn near_edge(&self, view: &View, faces: impl IntoIterator<Item = (u32, u32)>, pixel: DVec2, reach: f64, front: impl Fn(DVec2) -> Option<(u32, u32)>) -> Option<Pick> {
+        let toward = view.camera.axes.z_axis;
+        // An edge lies on the faces it belongs to, so only what is clearly nearer hides it.
+        let two_pixels = 2. * view.camera.height / f64::from(view.height);
+        let hidden = |at: DVec2, point: DVec3| front(at).and_then(|face| self.hit(face, point, toward)).is_some_and(|hit| (hit - point).dot(toward) > two_pixels);
         let mut best: Option<(f64, Pick)> = None;
         for (body, face) in faces {
             let (Some(g), world) = (self.geometry(body), self.instances[body as usize].world) else { continue };
@@ -261,9 +265,10 @@ impl Scene {
                 for pair in points.windows(2) {
                     let [a, b] = [pair[0], pair[1]].map(|p| view.camera.pixel(p, view.width, view.height));
                     let along = ((pixel - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
-                    let distance = a.lerp(b, along).distance(pixel);
-                    if distance <= reach && best.is_none_or(|(d, _)| distance < d) {
-                        best = Some((distance, Pick { id: Id::Edge(body, e), point: pair[0].lerp(pair[1], along) }));
+                    let (at, point) = (a.lerp(b, along), pair[0].lerp(pair[1], along));
+                    let distance = at.distance(pixel);
+                    if distance <= reach && best.is_none_or(|(d, _)| distance < d) && !hidden(at, point) {
+                        best = Some((distance, Pick { id: Id::Edge(body, e), point }));
                     }
                 }
             }
@@ -292,15 +297,16 @@ impl Scene {
         (0..self.instances.len() as u32).filter(|&i| !self.show.hidden[i as usize])
     }
 
-    /// The size of a placed body, and whether it is exact. A turned body is measured by its triangles.
+    /// The size of a placed body, and whether it is exact. A turned or unfinished body is measured by its triangles.
     pub fn envelope(&self, instance: u32) -> Option<(DVec3, DVec3, bool)> {
         let Instance { world, body, .. } = &self.instances[instance as usize];
+        let g = self.geometry[*body].as_ref()?;
         // Moves and quarter turns: the box of the turned body is the turned box.
-        let exact = world.matrix3.to_cols_array().iter().all(|v| v.abs() < 1e-12 || (v.abs() - 1.).abs() < 1e-12);
-        let points: Vec<DVec3> = if exact {
+        let straight = world.matrix3.to_cols_array().iter().all(|v| v.abs() < 1e-12 || (v.abs() - 1.).abs() < 1e-12);
+        let exact = straight && g.header.low != g.header.high;
+        let points: Vec<DVec3> = if straight {
             self.points(&[Id::Body(instance)])
         } else {
-            let g = self.geometry[*body].as_ref()?;
             g.positions().iter().map(|p| world.transform_point3(g.origin() + DVec3::from(p.map(f64::from)))).collect()
         };
         extent(points).map(|(low, high)| (low, high, exact))
@@ -383,7 +389,7 @@ struct Target {
 }
 
 /// Runs a Direct3D "create" call, which returns its result through a pointer.
-fn made<T>(create: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
+pub fn made<T>(create: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
     let mut out = None;
     create(&mut out)?;
     out.ok_or_else(windows::core::Error::empty)
@@ -674,7 +680,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn texture(&self, width: u32, height: u32, samples: u32, format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D> {
+    pub fn texture(&self, width: u32, height: u32, samples: u32, format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D> {
         let staging = bind == 0;
         let description = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -826,7 +832,12 @@ impl Renderer {
         let corner = pixel.floor().as_ivec2() - reach as i32;
         let ids = self.ids_in(scene, view, (corner.x, corner.y), size, size)?;
         let faces: BTreeSet<(u32, u32)> = ids.iter().flatten().collect();
-        let edge = scene.near_edge(view, faces, pixel, f64::from(reach));
+        let front = |at: DVec2| {
+            let at = at.floor().as_ivec2() - corner;
+            let inside = at.min_element() >= 0 && at.max_element() < size as i32;
+            inside.then(|| ids.iter().nth((at.y * size as i32 + at.x) as usize)?).flatten()
+        };
+        let edge = scene.near_edge(view, faces, pixel, f64::from(reach), front);
         Ok(edge.or_else(|| {
             let (body, face) = ids.iter().nth(ids.data.len() / 2)??;
             let point = scene.hit((body, face), view.camera.point(pixel, view.width, view.height), view.camera.axes.z_axis)?;
@@ -842,8 +853,12 @@ impl Renderer {
     /// The picture that `draw` made last.
     pub fn image(&self) -> Result<Image> {
         let t = self.targets.as_ref().ok_or_else(windows::core::Error::empty)?;
-        let rgba = self.read(&t.resolved, t.width, t.height, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?;
-        Ok(Image { width: t.width, height: t.height, rgba })
+        self.photo(&t.resolved, t.width, t.height)
+    }
+
+    /// What is in a texture of four bytes a pixel.
+    pub fn photo(&self, texture: &ID3D11Texture2D, width: u32, height: u32) -> Result<Image> {
+        Ok(Image { width, height, rgba: self.read(texture, width, height, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)? })
     }
 
     /// `T` is a pixel, or a part of one.

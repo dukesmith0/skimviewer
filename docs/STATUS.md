@@ -5,31 +5,42 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | Step | State |
 |---|---|
 | 0. Kernel and timing | done |
-| 1. Cache, renderer, CLI `render` and `info` | built and tested, half reviewed, not merged |
-| 2. MCP server | started |
-| 3. App window | |
-| 4. Measuring | |
-| 5. Section view | |
+| 1. Cache, renderer, CLI `render` and `info` | done |
+| 2. MCP server, labels, contact sheet | done |
+| 3. App window | done |
+| 4. Measuring | done |
+| 5. Section view | drafts only, on the branch `step-5-section` |
 | 6. STL, export, preferences | |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
+| 6c. Icons, light and dark themes (added by the owner on 2026-12-24, for later) | |
 | 7. Installer, file types, README, draft release | |
 
 ## Resume here
 
-Everything is on the branch `step-0-kernel`. `main` still has only the first commit.
-
-1. Fix the findings in `docs/review-step-1.md`. Number 4 can overwrite the user's CAD file
-2. Review the other half of `git diff main..cf3c4b8`: kernel, loader and cache. That review was stopped before it reported. The Ponytail review has not been done either. Then merge and push
-3. Step 2, by the plan in `docs/superpowers/plans/2026-12-24-step-2-mcp-server.md`:
-   - `crates/core/src/annotate.rs` (labels) is written and its 5 tests pass. Nothing uses it yet
-   - `crates/cli/src/mcp.rs` is a first draft that has never been compiled and is not part of the build. It expects `Labels` and `envelope` in `shot::Shot`, a body range in `shot::info`, and `Renderer::lost`, none of which exist yet
-   - Do not turn on rmcp's `transport-io` feature: it brings in tokio's networking. The draft passes standard input and output itself, which needs tokio's `rt` and `io-std` and the `base64` crate
+Read `docs/HANDOFF.md` first. It has the next action, the branches and what is half done.
 
 ## What works
 
-- `skimview render` and `skimview info` on STEP files, with a cache, instancing, colors, edges, transparency, hide, isolate and highlight
-- All 33 NIST files and all 6 speed files open. Every render was looked at
+- `skimview render`, `sheet` and `info` on STEP files, with a cache, instancing, colors, edges, transparency, hide, isolate, highlight, labels and a size box
+- The app: opens files by dialog, drop or command line, shows bodies while they load, tree, properties, isolate, hide, transparent, views, and leafing through a folder
+- Measuring in the app (button or M), with `skimview measure` and `skimview faces`, and over MCP. Every number says whether it is exact, recognized from a spline, or fitted to triangles
+- `skimview mcp`, with the tools `render`, `inspect`, `find_faces` and `measure`. The real Claude Code, given only this server, described an assembly correctly: bodies, colors, places, size and a face ID
+- All 33 NIST files and all 6 speed files open and match the reviewed values. Every render was looked at
 - A kernel that crashes, hangs, lies, runs out of memory or is killed gives a readable error and leaves nothing in the cache
+
+## Measured against the targets
+
+Release build on the owner's PC, with other programs running. `docs/perf.md` has the details.
+
+| What | Target | Measured (median, slowest) | |
+|---|---|---|---|
+| Window visible after launch | under 100 ms | 57 to 64 ms, 81 ms. The very first start after a build took 125 ms, while Windows looked through the new program | met |
+| Reopen a cached file in the app | under 200 ms | `as1` 166 ms, `KR600` 170 ms, `RC_Buggy` 180 ms, 194 ms | met |
+| CLI render of a cached file | under 300 ms | 158 to 250 ms | met |
+| Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 1.05 s (`KR600`) and 1.28 s (`RC_Buggy`), a quick version of all of them 0.1 s later. Reading the text alone takes OCCT 0.7 to 0.9 s, on one core | **missed** by 0.1 and 0.3 s |
+| MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
+| Processor use when nothing happens | none | 0.0 % | met |
+| Lengths | 1e-6 mm | plane, cylinder, circle and trimmed faces match | met |
 
 ## Step 0: what was chosen
 
@@ -55,10 +66,24 @@ Two findings changed the picture:
 | Parts stored in other files are not opened, only counted and reported | A STEP file from a stranger should not make us open other files |
 | Files with ready-made triangles instead of surfaces are shown as they are | They have no exact geometry. Their areas are marked as not exact |
 | The kernel may use half of the PC's memory, and may be silent for 5 minutes | One hard body can take minutes |
+| A size box shows only the sizes that can be seen in the view | From the front, the depth has no length on screen |
+| Labels that do not fit are left out and counted, never drawn over each other | An AI would read the wrong one |
+| In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the window | DESIGN.md names the keys, not the details |
+| Nothing lights up under the mouse before a click | It would need a new picture for every mouse move. Can be added |
+| Measuring snaps to corners, centers, middles, edges and faces. Shift+click takes any point on a face, shown as "about" | A point on a triangle is not exact, and the number should not look as if it were |
+| Only the smallest distance between trimmed shapes comes from the kernel. Everything else is worked out from the tables in the cache | Those answers are there at once |
+| A spline within 0.0001 mm of a plane, cylinder, cone, sphere, ring, line or circle is measured as that shape, and marked "recognized" | Many programs write every surface as a spline |
+| An area is only called exact if it can be trusted: an outline of lines and circles, or two ways to work it out that agree. If not, it is shown as "about" | They were up to 2.6 % apart on real files. See `docs/perf.md` |
+| A face that was not read completely cannot be measured, and neither can its body | The number would look right and be wrong |
+| Parts that the file places larger or mirrored are measured as placed | It is what one sees |
+| Out of memory, the kernel stops at once instead of cleaning up | Cleaning up can need memory. Windows' heap then waited for itself forever, until the time limit |
+| A model whose exact shapes are missing from the cache is read again | It could be shown, but not measured |
 | Cache files (`.skim`) can be opened directly | The fast tests use this, so that they never start the kernel |
 
 ## Missed or open
 
+- The first body of a new large file takes 1.1 to 1.3 s instead of 1. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
+- An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
 - `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects
 - `KR600` has 60 bodies here and 61 in DESIGN.md, with the same 4,123 faces. The file itself lists 60 solids, so 60 is right
 - `KR600` has 8 faces that cannot be displayed, all under 1.6 mm. DESIGN.md expected 10

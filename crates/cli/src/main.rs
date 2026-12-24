@@ -4,8 +4,10 @@ mod mcp;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
+use skimview_core::annotate;
 use skimview_core::camera::{Camera, VIEWS};
-use skimview_core::model::{Id, Model};
+use skimview_core::measure::{self, Filter, Item};
+use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{self, Image, Renderer, Scene, Style};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::load;
@@ -35,6 +37,30 @@ enum Command {
     Sheet(Picture),
     /// List bodies, size and metadata
     Info { file: PathBuf },
+    /// List the faces, with their type, area, radius and place
+    Faces {
+        file: PathBuf,
+        /// Only the faces of this body
+        #[arg(long, value_name = "ID", value_parser = body)]
+        body: Option<u32>,
+        /// Only faces of this type
+        #[arg(long = "type", value_name = "TYPE", value_parser = FACE_KINDS)]
+        kind: Option<String>,
+        /// Only cylinders and spheres with this radius, in mm
+        #[arg(long, value_name = "MM")]
+        radius: Option<f64>,
+    },
+    /// Measure one item, or how two lie to each other
+    ///
+    /// An item is a body (b3), a face (b3.f17), an edge (b3.e5), a point of an edge (b3.e5.start, .end, .middle or
+    /// .center), or any point in mm (10,20,30).
+    Measure {
+        file: PathBuf,
+        #[arg(value_name = "ITEM", allow_hyphen_values = true)]
+        first: Item,
+        #[arg(value_name = "ITEM", allow_hyphen_values = true)]
+        second: Option<Item>,
+    },
     /// Let an AI assistant look at models. It talks over standard input and output, and never over a network
     Mcp {
         /// A folder it may read from, with everything in it. Can be repeated
@@ -87,6 +113,13 @@ struct Picture {
     envelope: bool,
 }
 
+fn body(text: &str) -> Result<u32, String> {
+    match text.parse()? {
+        Id::Body(b) => Ok(b),
+        _ => Err("use the ID of a body, such as b3".into()),
+    }
+}
+
 fn angles(text: &str) -> Result<(f64, f64), String> {
     let parse = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     let (azimuth, elevation) = text.split_once(',').ok_or("use two numbers, such as 45,30")?;
@@ -114,6 +147,8 @@ fn main() -> ExitCode {
         Command::Sheet(args) => picture(args, Shot::default(), cli.json, shot::sheet),
         Command::Mcp { allow } => mcp::serve(allow),
         Command::Info { file } => info(file, cli.json),
+        Command::Faces { file, body, kind, radius } => faces(file, Filter { body: *body, kind: kind.as_deref(), radius: *radius }, cli.json),
+        Command::Measure { file, first, second } => measure(file, &[Some(*first), *second].into_iter().flatten().collect::<Vec<_>>(), cli.json),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -200,6 +235,44 @@ fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Render
     Ok(())
 }
 
+fn faces(file: &Path, filter: Filter, json: bool) -> Result<(), String> {
+    let (model, scene) = open(file)?;
+    let facts = measure::list(&model, &scene, filter, 0..usize::MAX)?;
+    if json {
+        return print_json(&facts);
+    }
+    let mut out = String::new();
+    for face in facts["faces"].as_array().into_iter().flatten() {
+        let word = |name: &str| face[name].as_str().unwrap_or("").to_string();
+        out += &format!("{:<12}{:<10}", word("id"), word("type"));
+        for (name, unit) in [("area", " mm²"), ("radius", " mm"), ("half_angle", "°"), ("ring_radius", " mm"), ("tube_radius", " mm")] {
+            if let Some(value) = face[name].as_f64() {
+                out += &format!("  {} {}{unit}", name.replace('_', " "), annotate::number(value, 6));
+            }
+        }
+        for note in [word("problem"), word("basis")].iter().filter(|n| !matches!(n.as_str(), "" | "exact")) {
+            out += &format!("  ({note})");
+        }
+        out.push('\n');
+    }
+    out += &format!("{} faces", facts["face_count"]);
+    print(&out)
+}
+
+fn measure(file: &Path, items: &[Item], json: bool) -> Result<(), String> {
+    let (model, scene) = open(file)?;
+    let facts = measure::report(file, &model, &scene, items, &|| true)?;
+    if json {
+        return print_json(&facts);
+    }
+    let lines = facts["values"].as_array().into_iter().flatten().map(|v| {
+        let [name, unit, basis] = ["name", "unit", "basis"].map(|k| v[k].as_str().unwrap_or(""));
+        let (space, basis) = (if unit == "°" { "" } else { " " }, if basis == "exact" { String::new() } else { format!("  ({basis})") });
+        format!("{name:<16}{}{space}{unit}{basis}", annotate::number(v["value"].as_f64().unwrap_or(f64::NAN), 6))
+    });
+    print(&lines.collect::<Vec<_>>().join("\n"))
+}
+
 fn info(file: &Path, json: bool) -> Result<(), String> {
     let (model, scene) = open(file)?;
     let facts = shot::info(&model, &scene, 0..usize::MAX);
@@ -241,6 +314,26 @@ fn info(file: &Path, json: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrong_usage_is_noticed_before_anything_is_opened() {
+        for bad in [
+            "render a.step",
+            "render a.step -o a.png --view side",
+            "render a.step -o a.png --size 9999999x1",
+            "render a.step -o a.png --camera 0,91",
+            "render a.step -o a.png --hide 3",
+            "measure a.step",
+            "measure a.step b1.v3",
+            "faces a.step --type hole",
+            "faces a.step --body b1.f1",
+            "nonsense",
+        ] {
+            let error = Cli::try_parse_from(["skimview"].into_iter().chain(bad.split(' '))).err().expect(bad);
+            assert_eq!(error.exit_code(), 2, "{bad}");
+        }
+        assert!(Cli::try_parse_from("skimview render a.step -o a.png --camera -30,20 --hide b3".split(' ')).is_ok());
+    }
 
     #[test]
     fn a_failed_write_leaves_nothing_behind_and_the_old_file_alone() {

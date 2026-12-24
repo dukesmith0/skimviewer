@@ -69,18 +69,18 @@ impl Cache {
         self.dir.join(key).with_extension(extension)
     }
 
-    /// A damaged file is deleted, and `None` returned, so that it is built again.
+    /// A damaged file is deleted, and `None` returned, so that it is built again. Also if the exact shapes are gone.
     pub fn load(&self, key: &str) -> Option<Model> {
         let path = self.path(key, EXTENSION);
         let file = open_unchanging(&path).ok()?;
         match map(&file) {
             Ok(model) => {
-                // The oldest is removed first, and a model without its exact geometry cannot be measured.
-                let exact = OpenOptions::new().write(true).open(self.path(key, EXACT));
-                for file in [Ok(file), exact].into_iter().flatten() {
+                let exact = self.path(key, EXACT);
+                // The oldest is removed first.
+                for file in [file, OpenOptions::new().write(true).open(&exact).ok()?] {
                     let _ = file.set_modified(SystemTime::now());
                 }
-                Some(model)
+                Some(Model { exact: Some(exact), ..model })
             }
             Err(_) => {
                 drop(file);
@@ -256,7 +256,7 @@ fn read(bytes: Bytes) -> Result<Model, String> {
             Geometry::parse(bytes.clone(), start as usize..end as usize).map(Some)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let model = Model { structure, summary, geometry };
+    let model = Model { structure, summary, geometry, exact: None };
     model.check_complete()?;
     Ok(model)
 }
@@ -298,11 +298,14 @@ mod tests {
         let cache = Cache::new(folder.0.clone(), LIMIT);
         assert!(cache.load("k").is_none());
         cache.store("k", &sample()).unwrap();
+        assert!(cache.load("k").is_none(), "without the exact shapes nothing can be measured");
+        fs::write(cache.path("k", EXACT), b"exact").unwrap();
         let model = cache.load("k").unwrap();
         assert!(same(&model, &sample()));
+        assert_eq!(model.exact, Some(cache.path("k", EXACT)));
         cache.store("k", &sample()).unwrap(); // while the first is still mapped
         assert!(same(&cache.load("k").unwrap(), &sample()));
-        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "temporary files were left behind");
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2, "temporary files were left behind");
     }
 
     #[test]
@@ -402,8 +405,11 @@ mod tests {
         let roomy = Cache::new(folder.0.clone(), LIMIT);
         for (i, key) in ["a", "b", "c"].into_iter().enumerate() {
             roomy.store(key, &sample()).unwrap();
+            fs::write(roomy.path(key, EXACT), b"exact").unwrap();
             let time = SystemTime::now() - std::time::Duration::from_secs(1000 - 100 * i as u64);
-            File::options().write(true).open(roomy.path(key, EXTENSION)).unwrap().set_modified(time).unwrap();
+            for extension in [EXTENSION, EXACT] {
+                File::options().write(true).open(roomy.path(key, extension)).unwrap().set_modified(time).unwrap();
+            }
         }
         assert!(roomy.load("a").is_some()); // now the newest
         let one = roomy.size() / 3;

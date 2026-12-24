@@ -1,0 +1,525 @@
+//! What one or two items measure. Everything comes from the kernel's exact tables, except the smallest distance between
+//! curved or trimmed shapes: that is worked out by the kernel, from the exact geometry beside the cache.
+
+use crate::load::{self, Event, Kernel};
+use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
+use crate::render::Scene;
+use crate::shot;
+use glam::{DAffine3, DVec3};
+use serde_json::{Value as Json, json};
+use std::f64::consts::FRAC_PI_2;
+use std::fmt::{Display, Formatter};
+use std::path::Path;
+use std::str::FromStr;
+
+/// Programs write directions with rounding errors. Less than this, in radians, is parallel.
+const PARALLEL: f64 = 1e-6;
+/// Below this, endless lines that are not quite parallel cross so far away that it says nothing about the parts.
+const NEARLY_PARALLEL: f64 = 1e-3;
+
+/// A point that an edge or face has of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Start,
+    End,
+    Middle,
+    Center,
+}
+
+const SPOTS: [(Spot, &str); 4] = [(Spot::Start, "start"), (Spot::End, "end"), (Spot::Middle, "middle"), (Spot::Center, "center")];
+
+/// Written `b1`, `b1.f3`, `b1.e4`, `b1.e4.center` or `10,20,30`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Item {
+    Whole(Id),
+    Spot(Id, Spot),
+    /// Typed in, or clicked on the triangles of a face.
+    Point(DVec3, Basis),
+}
+
+impl Item {
+    pub fn id(self) -> Option<Id> {
+        match self {
+            Item::Whole(id) | Item::Spot(id, _) => Some(id),
+            Item::Point(..) => None,
+        }
+    }
+}
+
+impl Display for Item {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Item::Whole(id) => write!(f, "{id}"),
+            Item::Spot(id, spot) => write!(f, "{id}.{}", SPOTS.iter().find(|s| s.0 == *spot).expect("all of them are there").1),
+            Item::Point(p, _) => write!(f, "{},{},{}", p.x, p.y, p.z),
+        }
+    }
+}
+
+impl FromStr for Item {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let numbers: Vec<f64> = text.split(',').map_while(|n| n.trim().parse().ok().filter(|v: &f64| v.is_finite())).collect();
+        if let ([x, y, z], 2) = (&numbers[..], text.matches(',').count()) {
+            return Ok(Item::Point(DVec3::new(*x, *y, *z), Basis::Exact));
+        }
+        for (spot, name) in SPOTS {
+            if let Some(id) = text.strip_suffix(name).and_then(|t| t.strip_suffix('.')) {
+                return Ok(Item::Spot(id.parse()?, spot));
+            }
+        }
+        text.parse().map(Item::Whole).map_err(|e| format!("{e}. For a point, add .start, .end, .middle or .center to an edge, or write x,y,z"))
+    }
+}
+
+/// How far a number can be trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Basis {
+    Exact,
+    /// The file gives a spline, which is this shape to 0.0001 mm.
+    Recognized,
+    /// From triangles.
+    Fitted,
+}
+
+impl Basis {
+    pub fn name(self) -> &'static str {
+        ["exact", "recognized", "fitted"][self as usize]
+    }
+
+    fn of(flags: u32) -> Self {
+        if flags & FACE_APPROXIMATE != 0 {
+            Self::Fitted
+        } else if flags & RECOGNIZED != 0 {
+            Self::Recognized
+        } else {
+            Self::Exact
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Length,
+    Area,
+    /// In degrees.
+    Angle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Value {
+    pub name: &'static str,
+    pub amount: f64,
+    pub kind: Kind,
+    pub basis: Basis,
+}
+
+/// What lies behind an item, without its limits.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Point(DVec3),
+    Axis(DVec3, DVec3),
+    Plane(DVec3, DVec3),
+}
+
+struct Placed<'a> {
+    world: DAffine3,
+    /// STEP can place a part larger than it is.
+    scale: f64,
+    geometry: &'a Geometry,
+}
+
+fn placed<'a>(model: &'a Model, scene: &Scene, id: Id) -> Result<Placed<'a>, String> {
+    shot::check(model, scene, id)?;
+    let instance = &scene.instances[id.body() as usize];
+    let geometry = model.geometry[instance.body].as_ref().filter(|g| g.header.stage == FINE).ok_or("This part is still loading")?;
+    Ok(Placed { world: instance.world, scale: scale(&instance.world), geometry })
+}
+
+/// Without rounding errors, so that exact sizes stay as they are.
+fn scale(world: &DAffine3) -> f64 {
+    let scale = world.matrix3.determinant().abs().cbrt();
+    if (scale - 1.).abs() < 1e-9 { 1. } else { scale }
+}
+
+impl Placed<'_> {
+    fn point(&self, p: [f64; 3]) -> DVec3 {
+        self.world.transform_point3(p.into())
+    }
+
+    fn direction(&self, d: [f64; 3]) -> DVec3 {
+        self.world.transform_vector3(d.into()).normalize_or_zero()
+    }
+
+    fn form(&self, id: Id) -> Option<Form> {
+        match id {
+            Id::Body(_) => None,
+            Id::Face(_, i) => {
+                let Face { kind, origin, axis, .. } = self.geometry.faces()[i as usize];
+                match FACE_KINDS[kind as usize] {
+                    "plane" => Some(Form::Plane(self.point(origin), self.direction(axis))),
+                    "cylinder" | "cone" | "torus" => Some(Form::Axis(self.point(origin), self.direction(axis))),
+                    "sphere" => Some(Form::Point(self.point(origin))),
+                    _ => None,
+                }
+            }
+            Id::Edge(_, i) => {
+                let Edge { kind, center, axis, .. } = self.geometry.edges()[i as usize];
+                (EDGE_KINDS[kind as usize] != "freeform").then(|| Form::Axis(self.point(center), self.direction(axis)))
+            }
+        }
+    }
+
+    fn center(&self, id: Id) -> Option<DVec3> {
+        match id {
+            Id::Body(_) => None,
+            Id::Face(_, i) => {
+                let face = self.geometry.faces()[i as usize];
+                matches!(FACE_KINDS[face.kind as usize], "sphere" | "torus").then(|| self.point(face.origin))
+            }
+            Id::Edge(_, i) => {
+                let edge = self.geometry.edges()[i as usize];
+                (EDGE_KINDS[edge.kind as usize] == "circle").then(|| self.point(edge.center))
+            }
+        }
+    }
+
+    fn spot(&self, id: Id, spot: Spot) -> Result<DVec3, String> {
+        let Id::Edge(_, i) = id else {
+            let center = self.center(id).filter(|_| spot == Spot::Center);
+            return center.ok_or_else(|| format!("{id} has no such point. Edges have .start, .end and .middle, and circles, spheres and rings have .center"));
+        };
+        let edge = self.geometry.edges()[i as usize];
+        let (start, end) = (DVec3::from(edge.start), DVec3::from(edge.end));
+        let point = match (spot, EDGE_KINDS[edge.kind as usize]) {
+            (Spot::Start, _) => Some(start),
+            (Spot::End, _) => Some(end),
+            (Spot::Middle, "line") => Some((start + end) / 2.),
+            // Which way round a recognized circle goes is not known.
+            (Spot::Middle, "circle") if edge.flags & RECOGNIZED == 0 => {
+                let center = DVec3::from(edge.center);
+                let half = glam::DQuat::from_axis_angle(DVec3::from(edge.axis).normalize_or(DVec3::Z), edge.length / edge.radius / 2.);
+                Some(center + half * (start - center))
+            }
+            (Spot::Center, "circle") => Some(edge.center.into()),
+            _ => None,
+        };
+        let point = point.ok_or_else(|| format!("{id} has no exact {}", if spot == Spot::Center { "center" } else { "middle" }))?;
+        Ok(self.world.transform_point3(point))
+    }
+
+    fn basis(&self, id: Id) -> Basis {
+        match id {
+            Id::Body(_) => Basis::Exact,
+            Id::Face(_, i) => Basis::of(self.geometry.faces()[i as usize].flags),
+            Id::Edge(_, i) => Basis::of(self.geometry.edges()[i as usize].flags),
+        }
+    }
+}
+
+fn readable(id: Id, face: &Face) -> Result<(), String> {
+    if face.flags & FACE_BAD_GEOMETRY != 0 { Err(format!("{id} could not be read completely, so it cannot be measured")) } else { Ok(()) }
+}
+
+/// The point, if the item is one.
+pub fn point(model: &Model, scene: &Scene, item: Item) -> Result<Option<(DVec3, Basis)>, String> {
+    match item {
+        Item::Whole(_) => Ok(None),
+        Item::Spot(id, spot) => {
+            let part = placed(model, scene, id)?;
+            Ok(Some((part.spot(id, spot)?, if matches!(spot, Spot::Start | Spot::End) { Basis::Exact } else { part.basis(id) })))
+        }
+        Item::Point(p, basis) => Ok(Some((p, basis))),
+    }
+}
+
+/// Of an upright box, and whether it is exact.
+pub fn sizes((low, high, exact): (DVec3, DVec3, bool)) -> [Value; 3] {
+    let (size, basis) = (high - low, if exact { Basis::Exact } else { Basis::Fitted });
+    [("X size", size.x), ("Y size", size.y), ("Z size", size.z)].map(|(name, amount)| Value { name, amount, kind: Kind::Length, basis })
+}
+
+/// Everything about one item that is a number.
+pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, String> {
+    let length = |basis: Basis| move |name, amount| Value { name, amount, kind: Kind::Length, basis };
+    if let Some((p, basis)) = point(model, scene, item)? {
+        return Ok([("X", p.x), ("Y", p.y), ("Z", p.z)].map(|(name, amount)| length(basis)(name, amount)).into());
+    }
+    let Item::Whole(id) = item else { unreachable!("the others are points") };
+    let part = placed(model, scene, id)?;
+    let basis = part.basis(id);
+    let length = length(basis);
+    let mut out = Vec::new();
+    match id {
+        Id::Body(b) => {
+            return Ok(sizes(scene.envelope(b).ok_or("This part is still loading")?).into());
+        }
+        Id::Face(_, i) => {
+            let face = part.geometry.faces()[i as usize];
+            readable(id, &face)?;
+            let (radius, radius2) = (face.radius * part.scale, face.radius2 * part.scale);
+            // Of the spline itself, whatever it was recognized as.
+            let rough = basis == Basis::Fitted || face.flags & FACE_ROUGH_AREA != 0;
+            out.push(Value { name: "area", amount: face.area * part.scale.powi(2), kind: Kind::Area, basis: if rough { Basis::Fitted } else { Basis::Exact } });
+            match FACE_KINDS[face.kind as usize] {
+                "cylinder" | "sphere" => out.extend([length("radius", radius), length("diameter", 2. * radius)]),
+                "cone" => out.push(Value { name: "half angle", amount: face.radius2.abs().to_degrees(), kind: Kind::Angle, basis }),
+                "torus" => out.extend([length("ring radius", radius), length("tube radius", radius2)]),
+                _ => {}
+            }
+        }
+        Id::Edge(_, i) => {
+            let edge = part.geometry.edges()[i as usize];
+            let radius = edge.radius * part.scale;
+            out.push(Value { basis: if basis == Basis::Fitted { basis } else { Basis::Exact }, ..length("length", edge.length * part.scale) });
+            if edge.kind == 2 {
+                out.extend([length("radius", radius), length("diameter", 2. * radius)]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub struct Two {
+    /// The smallest distance and where it is, if the tables are enough to tell.
+    pub closest: Option<[DVec3; 2]>,
+    /// Of that distance, also if the kernel works it out.
+    pub basis: Basis,
+    pub values: Vec<Value>,
+}
+
+/// How two items lie to each other. Angles and the distances of axes and planes go by the endless surfaces.
+pub fn two(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Two, String> {
+    if a == b {
+        return Err("These two are the same".into());
+    }
+    let [(form_a, center_a, line_a, basis_a, point_a), (form_b, center_b, line_b, basis_b, point_b)] = {
+        let look = |item: Item| {
+            if let Some((p, basis)) = point(model, scene, item)? {
+                return Ok((Some(Form::Point(p)), None, Some([p, p]), basis, basis));
+            }
+            let id = item.id().expect("not a point");
+            let part = placed(model, scene, id)?;
+            let basis = part.basis(id);
+            let line = match id {
+                Id::Edge(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis == Basis::Exact).map(|e| [part.point(e.start), part.point(e.end)]),
+                _ => None,
+            };
+            Ok::<_, String>((part.form(id), part.center(id), line, basis, Basis::Exact))
+        };
+        [look(a)?, look(b)?]
+    };
+    let basis = basis_a.max(basis_b);
+    let mut values = Vec::new();
+    let mut add = |name, amount, kind| values.push(Value { name, amount, kind, basis });
+    if let (Some(a), Some(b)) = (center_a, center_b) {
+        add("center distance", a.distance(b), Kind::Length);
+    }
+    match (form_a, form_b) {
+        (Some(Form::Plane(p, n)), Some(Form::Plane(q, m))) => {
+            let angle = between(n, m);
+            add("angle", angle.to_degrees(), Kind::Angle);
+            if angle == 0. {
+                add("plane distance", (q - p).dot(n).abs(), Kind::Length);
+            }
+        }
+        (Some(Form::Axis(p, d)), Some(Form::Axis(q, e))) => {
+            let angle = between(d, e);
+            add("angle", angle.to_degrees(), Kind::Angle);
+            if angle == 0. {
+                add("axis distance", (q - p).cross(d).length(), Kind::Length);
+            } else if angle > NEARLY_PARALLEL {
+                add("axis distance", (q - p).dot(d.cross(e).normalize()).abs(), Kind::Length);
+            }
+        }
+        (Some(Form::Plane(p, n)), Some(Form::Axis(q, d))) | (Some(Form::Axis(q, d)), Some(Form::Plane(p, n))) => {
+            let angle = FRAC_PI_2 - between(n, d);
+            let angle = if angle < PARALLEL { 0. } else { angle };
+            add("angle", angle.to_degrees(), Kind::Angle);
+            if angle == 0. {
+                add("axis to plane", (q - p).dot(n).abs(), Kind::Length);
+            }
+        }
+        (Some(Form::Point(p)), Some(Form::Axis(q, d))) | (Some(Form::Axis(q, d)), Some(Form::Point(p))) => add("point to axis", (p - q).cross(d).length(), Kind::Length),
+        (Some(Form::Point(p)), Some(Form::Plane(q, n))) | (Some(Form::Plane(q, n)), Some(Form::Point(p))) => add("point to plane", (p - q).dot(n).abs(), Kind::Length),
+        _ => {}
+    }
+    Ok(Two { basis: point_a.max(point_b), closest: line_a.zip(line_b).map(|(a, b)| nearest(a, b)), values })
+}
+
+/// From 0 to 90 degrees, in radians. Which way an axis or a plane points does not matter.
+fn between(a: DVec3, b: DVec3) -> f64 {
+    let angle = a.cross(b).length().atan2(a.dot(b).abs());
+    if angle < PARALLEL { 0. } else { angle }
+}
+
+/// The nearest points of two straight lines with ends. Both ends of a line can be the same point.
+fn nearest([a, b]: [DVec3; 2], [c, d]: [DVec3; 2]) -> [DVec3; 2] {
+    let onto = |p: DVec3, [a, b]: [DVec3; 2]| a.lerp(b, ((p - a).dot(b - a) / (b - a).length_squared().max(f64::MIN_POSITIVE)).clamp(0., 1.));
+    let mut pairs = vec![[a, onto(a, [c, d])], [b, onto(b, [c, d])], [onto(c, [a, b]), c], [onto(d, [a, b]), d]];
+    let (u, v) = (b - a, d - c);
+    let n = u.cross(v);
+    if n.length_squared() > 1e-20 * u.length_squared() * v.length_squared() {
+        // Where the endless lines are nearest to each other, if that is on both.
+        let [s, t] = [v, u].map(|w| (c - a).cross(w).dot(n) / n.length_squared());
+        if (0. ..=1.).contains(&s) && (0. ..=1.).contains(&t) {
+            pairs.push([a + u * s, c + v * t]);
+        }
+    }
+    pairs.into_iter().min_by(|p, q| p[0].distance(p[1]).total_cmp(&q[0].distance(q[1]))).expect("four at least")
+}
+
+/// What the kernel needs to know to find the smallest distance between two items.
+pub struct Question {
+    text: [String; 3],
+    /// The kernel answers in the first body's own coordinates.
+    world: DAffine3,
+}
+
+/// Asks the kernel, which can take a moment. `wanted` says whether to go on.
+pub fn ask(kernel: &Kernel, exact: &Path, question: &Question, wanted: &mut dyn FnMut() -> bool) -> Result<[DVec3; 2], String> {
+    #[derive(serde::Deserialize)]
+    struct Found {
+        points: [[f64; 3]; 2],
+    }
+    let answer = load::measure(kernel, exact, question.text.each_ref().map(String::as_str), wanted)?;
+    let found: Option<Found> = serde_json::from_slice(&answer).ok();
+    let found = found.filter(|f| f.points.as_flattened().iter().all(|v| v.is_finite())).ok_or("the STEP converter sent something unreadable")?;
+    Ok(found.points.map(|p| question.world.transform_point3(p.into())))
+}
+
+pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Question, String> {
+    let name = |item: Item| -> Result<(String, DAffine3), String> {
+        if let Some((p, _)) = point(model, scene, item)? {
+            return Ok((format!("p{},{},{}", p.x, p.y, p.z), DAffine3::IDENTITY));
+        }
+        let id = item.id().expect("not a point");
+        let part = placed(model, scene, id)?;
+        let triangles = || format!("{id} is made of triangles in the file, so there is no exact distance to it");
+        match id {
+            Id::Body(b) => {
+                for (i, face) in (0..).zip(part.geometry.faces()) {
+                    readable(Id::Face(b, i), face)?;
+                    if face.flags & FACE_APPROXIMATE != 0 {
+                        return Err(triangles());
+                    }
+                }
+            }
+            Id::Face(_, i) => readable(id, &part.geometry.faces()[i as usize])?,
+            Id::Edge(..) => {}
+        }
+        if part.basis(id) == Basis::Fitted {
+            return Err(triangles());
+        }
+        let body = scene.instances[id.body() as usize].body;
+        let name = match id {
+            Id::Body(_) => format!("b{body}"),
+            Id::Face(_, i) => format!("f{body}.{i}"),
+            Id::Edge(_, i) => format!("e{body}.{i}"),
+        };
+        Ok((name, part.world))
+    };
+    let ((first, world), (second, other)) = (name(a)?, name(b)?);
+    let place = world.inverse() * other;
+    let rows = place.matrix3.transpose();
+    let rows = [(rows.x_axis, place.translation.x), (rows.y_axis, place.translation.y), (rows.z_axis, place.translation.z)];
+    let place = rows.map(|(r, t)| format!("{},{},{},{t}", r.x, r.y, r.z)).join(",");
+    Ok(Question { text: [first, second, place], world })
+}
+
+pub fn apart([a, b]: [DVec3; 2], basis: Basis) -> Value {
+    // Less than a picometer is only what rounding leaves over when two bodies touch.
+    let amount = Some(a.distance(b)).filter(|d| *d > 1e-9).unwrap_or(0.);
+    Value { name: "distance", amount, kind: Kind::Length, basis }
+}
+
+/// Everything about one or two items, for scripts and assistants.
+pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Json, String> {
+    let (closest, values) = match *items {
+        [item] => (None, one(model, scene, item)?),
+        [a, b] => {
+            let Two { closest, basis, mut values } = two(model, scene, a, b)?;
+            let closest = match closest {
+                Some(points) => points,
+                None => {
+                    let question = question(model, scene, a, b)?;
+                    ask(&Kernel::find()?, &load::exact(file, model.exact.as_deref(), &mut |_: Event| wanted())?, &question, &mut || wanted())?
+                }
+            };
+            values.insert(0, apart(closest, basis));
+            (Some(closest), values)
+        }
+        _ => return Err("Measure one or two items".into()),
+    };
+    let values: Vec<Json> = values.iter().map(|v| json!({ "name": v.name, "value": v.amount, "unit": unit(v.kind), "basis": v.basis.name() })).collect();
+    let mut out = json!({ "schema": shot::SCHEMA, "items": items.iter().map(Item::to_string).collect::<Vec<_>>(), "values": values });
+    if let Some(points) = closest {
+        out["closest_points"] = json!(points.map(|p| p.to_array()));
+    }
+    Ok(out)
+}
+
+pub fn unit(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Length => "mm",
+        Kind::Area => "mm²",
+        Kind::Angle => "°",
+    }
+}
+
+/// Which faces to list. What is `None` does not matter.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filter<'a> {
+    pub body: Option<u32>,
+    pub kind: Option<&'a str>,
+    /// In mm, to a thousandth.
+    pub radius: Option<f64>,
+}
+
+/// The faces that match, in ID order.
+pub fn faces(scene: &Scene, filter: Filter) -> Vec<(Id, Face)> {
+    let bodies = filter.body.map_or(0..scene.instances.len() as u32, |b| b..(b + 1).min(scene.instances.len() as u32));
+    let wanted = |id: Id, f: &Face| {
+        let kind = FACE_KINDS[f.kind as usize];
+        let radius = f.radius * scale(&scene.instances[id.body() as usize].world);
+        filter.kind.is_none_or(|k| k == kind) && filter.radius.is_none_or(|r| matches!(kind, "cylinder" | "sphere") && (radius - r).abs() <= 1e-3)
+    };
+    let of_body = |b: u32| scene.geometry(b).into_iter().flat_map(move |g| (0..).map(move |i| Id::Face(b, i)).zip(g.faces().iter().copied()));
+    bodies.flat_map(of_body).filter(|(id, f)| wanted(*id, f)).collect()
+}
+
+/// The faces that match, from the first to the last of these, with everything about them.
+pub fn list(model: &Model, scene: &Scene, filter: Filter, range: std::ops::Range<usize>) -> Result<Json, String> {
+    if let Some(body) = filter.body {
+        shot::check(model, scene, Id::Body(body))?;
+    }
+    let all = faces(scene, filter);
+    let some = all.iter().take(range.end).skip(range.start);
+    let some = some.map(|(id, _)| describe(model, scene, *id)).collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "schema": shot::SCHEMA, "units": "mm", "face_count": all.len(), "faces": some }))
+}
+
+pub fn describe(model: &Model, scene: &Scene, id: Id) -> Result<Json, String> {
+    let part = placed(model, scene, id)?;
+    let Id::Face(_, i) = id else { return Err(format!("{id} is not a face")) };
+    let face = part.geometry.faces()[i as usize];
+    let mut out = json!({ "id": id.to_string(), "type": FACE_KINDS[face.kind as usize], "basis": part.basis(id).name() });
+    for value in one(model, scene, Item::Whole(id)).unwrap_or_default() {
+        out[value.name.replace(' ', "_")] = json!(value.amount);
+        if value.basis == Basis::Fitted && part.basis(id) != Basis::Fitted {
+            out["area_basis"] = value.basis.name().into(); // the area is the only one that can be less exact than the rest
+        }
+    }
+    // The direction out of the material.
+    let out_of = if face.flags & crate::model::FACE_REVERSED != 0 { -1. } else { 1. };
+    match part.form(id) {
+        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (json!(p.to_array()), json!((n * out_of).to_array())),
+        Some(Form::Axis(p, d)) => (out["axis_point"], out["axis"]) = (json!(p.to_array()), json!(d.to_array())),
+        Some(Form::Point(p)) => out["center"] = json!(p.to_array()),
+        None => {}
+    }
+    if face.flags & crate::model::FACE_FAILED != 0 {
+        out["problem"] = "could not be displayed".into();
+    }
+    Ok(out)
+}

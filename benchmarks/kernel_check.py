@@ -2,7 +2,7 @@
 
     python benchmarks/kernel_check.py [path/to/skimview-kernel.exe]
 """
-import json, re, shutil, subprocess, sys, tempfile, unittest
+import json, math, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -135,6 +135,17 @@ class KnownAnswers(unittest.TestCase):
         got = self.changed_block(("#265 = EDGE_CURVE('',#266,#266,#268,.T.);", "#265 = EDGE_CURVE('',#266,#266,$,.T.);"), model="tiny.step")
         self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 7, 2))
 
+    def test_half_a_hole_counts_as_failed(self):
+        """The hole in the top face is made of two arcs here, and one of them has no curve."""
+        got = self.changed_block(("#263 = EDGE_LOOP('',(#264));", "#263 = EDGE_LOOP('',(#264,#9001));"),
+                                 ("#264 = ORIENTED_EDGE('',*,*,#265,.T.);", "#264 = ORIENTED_EDGE('',*,*,#9002,.T.);"), model="tiny.step", extra="""#9001 = ORIENTED_EDGE('',*,*,#9004,.T.);
+#9002 = EDGE_CURVE('',#266,#9003,#269,.T.);
+#9003 = VERTEX_POINT('',#9005);
+#9004 = EDGE_CURVE('',#9003,#266,$,.T.);
+#9005 = CARTESIAN_POINT('',(2.E-02,0.,5.E-02));
+""")
+        self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 7, 1))
+
     def test_the_same_part_loose_and_in_a_group(self):
         """The first copy of the core in the parent's shape is not the one that belongs to the group."""
         got = self.changed_block(model="nested_boxes.step", extra="""#9001 = PRODUCT('top','top','',(#8));
@@ -231,6 +242,51 @@ class KnownAnswers(unittest.TestCase):
         self.assertLessEqual(json.loads(run.stdout)["failed_faces"], 10)
 
 
+class Distances(unittest.TestCase):
+    """The faces are found by their tables in crates/core/tests/kernel.rs. Here: what OCCT alone gets wrong, and bad input."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def exact(self, name):
+        out = self.dir / f"{name}.brep"
+        self.assertEqual(bench(MODELS / f"{name}.step", "--exact", out).returncode, 0)
+        return out
+
+    def ask(self, exact, a, b, move=(0, 0, 0)):
+        place = ",".join(str(v) for row, d in zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), move) for v in (*row, d))
+        return subprocess.run([KERNEL, "measure", exact, a, b, place], capture_output=True, timeout=60)
+
+    def distance(self, *question):
+        run = self.ask(*question)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout[8:])
+
+    def test_balls_that_touch_nothing_cross_or_contain_each_other(self):
+        ball = self.exact("sphere")  # radius 12
+        for move, want in (((30, 0, 0), 6), ((0, 0, 25), 1), ((5, 0, 0), 0), ((3, 4, 10), 0)):
+            with self.subTest(move):
+                got = self.distance(ball, "f0.0", "f0.0", move)
+                self.assertAlmostEqual(got["distance"], want, delta=1e-6)
+                self.assertAlmostEqual(math.dist(*got["points"]), want, delta=1e-6)
+        self.assertAlmostEqual(self.distance(ball, "p20,0,0", "b0")["distance"], 8, delta=1e-6)
+        self.assertAlmostEqual(self.distance(ball, "p1,2,3", "b0")["distance"], 0, delta=1e-6)  # inside the solid
+        self.assertAlmostEqual(self.distance(ball, "p1,2,3", "f0.0")["distance"], 12 - math.sqrt(14), delta=1e-6)  # to its surface
+
+    def test_bad_questions(self):
+        block = self.exact("block")
+        broken = self.dir / "broken.brep"
+        broken.write_bytes(block.read_bytes()[:500])
+        for question in ((block, "f0.99", "b0"), (block, "b7", "b0"), (block, "x0", "b0"), (block, "", "b0"), (block, "f0", "b0"),
+                         (self.dir / "missing.brep", "b0", "b0"), (broken, "b0", "b0"), (MODELS / "block.step", "b0", "b0")):
+            with self.subTest(question):
+                run = self.ask(*question)
+                self.assertEqual((run.returncode, run.stdout), (2, b""), run)
+                self.assertIn(b"error:", run.stderr)
+        self.assertEqual(subprocess.run([KERNEL, "measure", block, "b0", "b0", "1,2"], capture_output=True).returncode, 2)
+
+
 class BadInput(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -241,6 +297,11 @@ class BadInput(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run)
         self.assertEqual(run.stdout, b"")
         self.assertIn(b"error:", run.stderr)
+
+    def test_a_file_opens_even_if_nothing_can_be_kept(self):
+        """As on a full disk. Only measuring some distances needs the exact shapes."""
+        run = bench(MODELS / "block.step", "--exact", Path(tempfile.gettempdir()) / "not there/block.exact")
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_missing_empty_and_not_step(self):
         self.assert_clean_error(self.dir / "missing.step")
@@ -264,6 +325,6 @@ class BadInput(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
+    if sys.argv[1:] and sys.argv[1].endswith(".exe"):
         KERNEL = Path(sys.argv.pop(1)).resolve()
     unittest.main()

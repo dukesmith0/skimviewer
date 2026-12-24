@@ -207,6 +207,42 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 
 **Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
 
+### Icons and themes
+
+Decided by the owner on 2026-12-24. Built in Step 6c.
+
+**Icons.** The files are in `assets/skimviewer-icons`, with a README.md to read first. `index.html` and `preview/` are only for browsing: never ship them.
+
+- `windows/skimviewer.ico` is embedded in the app and CLI executables, and used for the window, taskbar, shortcuts, installer and uninstaller
+- `step-file.ico` is the DefaultIcon of the ProgID for .step and .stp, `stl-file.ico` of the one for .stl. Refresh the Explorer icon cache after install and uninstall
+- The Inno Setup script uses the `installer/` images
+- The SVG logo is at the top of the GitHub README, with a `<picture>` tag that switches between the light and dark versions
+- Never regenerate the .ico files or scale one size into another. The small sizes are drawn separately on purpose
+
+**Themes.** The app's colors are independent of the logo. Never use the logo's blues or greys as UI colors, or sample colors from the icon files. The logo appears only as the app icon and in the About box.
+
+The colors are defined once, as named tokens, with no hard-coded colors elsewhere:
+
+| Token | Light | Dark |
+|---|---|---|
+| viewport | #E9EBED | #141517 |
+| panel | #F7F8F8 | #1F2123 |
+| control | #FFFFFF | #2A2D30 |
+| border | #CDD1D5 | #3A3E42 |
+| text | #1A1C1E | #ECEDEE |
+| text-muted | #5C6166 | #A2A7AD |
+| grid | #D3D7DA | #26292C |
+| model-edge | #2B2E31 | #0A0B0C |
+| accent | #0B7A7C | #3CC8C4 |
+| error | #B3261E | #FF8A80 |
+
+- accent is for selection, the active tool, measurements, the section plane and keyboard focus. Nothing else
+- Follow the Windows light/dark setting by default and switch live when it changes. Preferences offers System, Light and Dark. The title bar has the theme too
+- Themes never change the model's own colors. Parts with no color use a neutral grey that shows clearly on both viewports
+- X, Y and Z axes stay red, green and blue, tuned to read on both themes
+- CLI and MCP images ignore the app theme. They always use the light viewport unless `--background` says otherwise, so results are repeatable
+- Text needs at least 4.5:1 contrast. Selection must also change outline thickness, so it never relies on color alone
+
 ## 6. Measuring
 
 All STEP measurements use exact geometry, never triangles.
@@ -358,6 +394,12 @@ Done when: a table shows time, triangles and defects found against `expected.jso
 
 **Step 6b. Explorer thumbnails**, as described in section 10.
 Done when: real thumbnails appear for all three file types, a damaged or huge file falls back to its icon, and nothing is registered when the option is off.
+
+**Step 6c. Icons, light and dark themes**, as described in section 5.
+
+- Fast tests: contrast of every text token against panel and control in both themes, and a check that no color literals exist outside the theme file
+- Visual tests: screenshot both themes with the sidebar open, a face selected, a measurement showing and a section active. Use a dark part, a white part and a teal part. Look at every image
+- With the installer (Step 7): build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
 
 **Step 7. Installer, file types, README, GitHub release build.** The release stays a draft.
 

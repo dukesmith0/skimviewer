@@ -9,6 +9,42 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
+## Step 4: measuring (2026-12-24)
+
+**Areas.** OCCT can work out an area in a quick and in a careful way, and neither says how good the answer is. Compared on 11,190 faces of four real files, with the careful way at 1e-9 as the reference:
+
+| Outline | Surface | Faces | Quick way, worst error | Do the two ways disagree when the quick one is wrong? |
+|---|---|---|---|---|
+| Lines and circles | not a sphere | 4,779 | 0.0001 % | not needed |
+| Lines and circles | sphere | 78 | 0.002 % | always |
+| Anything else | plane, cylinder, cone, sphere, torus, extruded, revolved | 4,931 | 1.3 % | always |
+| Anything else | free-form | 1,402 | 2.6 % | not always: 29 faces, up to 0.04 % off |
+
+So an area is only called exact if the outline is lines and circles (not on a sphere), or if both ways agree to 0.001 % (not on a free-form surface). All others are shown as "about", with the careful value at 1e-3. For a circle stored as a spline, that is 0.004 % off, where the quick way was 0.16 % off. At 1e-4 it would be right to 10 digits, but `KR600` would then take 0.7 s longer until everything is there.
+
+Cost: nothing until all bodies can be seen. Until everything is there, about 7 % more on `KR600`, 3 % on `RC_Buggy` and 8 % on `11752`.
+
+**First visible geometry** (4 runs, ms after the kernel starts). Target for a large assembly: 1 s, where reading allows it. This is the quick version from before the repair, which can lack faces for a moment. "All bodies" in the tables below is the repaired one.
+
+| Model | Structure known | First body | All bodies, quick version |
+|---|---|---|---|
+| KR600_R2830-4.stp | 973 | 1054 | 1154 |
+| RC_Buggy_2_front_suspension.stp | 1195 | 1277 | 1381 |
+| 11752.stp (one body) | 303 | 1432 | 1432 |
+| Ventilator.stp (one body) | 216 | 823 | 823 |
+
+**App and MCP server** (`benchmarks/app.py time`, `benchmarks/mcp_time.py`, cached files, median / slowest)
+
+| Model | Window visible | Model shown | MCP render | MCP render, face labels |
+|---|---|---|---|---|
+| none | 78 / 125 (first start after a build) | | | |
+| as1-oc-214.stp | 57 / 70 | 166 / 186 | 15 / 19 | 34 / 48 |
+| KR600_R2830-4.stp | 64 / 72 | 170 / 179 | 18 / 21 | 49 / 61 |
+| RC_Buggy_2_front_suspension.stp | 64 / 81 | 180 / 194 | | |
+| screws_10000.step | 61 / 70 | 171 / 182 | 42 / 60 | 60 / 124 |
+
+**Recognizing splines** costs less than the noise from run to run.
+
 ## Step 1: cache and renderer (commit cf3c4b8, 2026-12-24)
 
 - **stream**: first load, as the app does it. Coarse meshes first, then fine

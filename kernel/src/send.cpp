@@ -7,14 +7,20 @@
 #include <BRep_Tool.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GProp_GProps.hxx>
-#include <NCollection_IndexedMap.hxx>
 #include <Poly_Connect.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_ShapeMapHasher.hxx>
+#include <ShapeAnalysis_CanonicalRecognition.hxx>
 #include <TopoDS.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Vec.hxx>
 
 #include <algorithm>
@@ -35,12 +41,13 @@ struct FaceRecord {
   double area, radius, radius2, origin[3], axis[3], x_axis[3];
 };
 struct EdgeRecord {
-  uint32_t kind, first_point, point_count, pad;
+  uint32_t kind, first_point, point_count, flags;
   double length, radius, center[3], axis[3], start[3], end[3];
 };
 static_assert(sizeof(BodyHeader) == 104 && sizeof(FaceRecord) == 128 && sizeof(EdgeRecord) == 128);
 
-enum FaceFlag : uint32_t { failed = 1, reversed = 2, approximate = 4 };
+// Those with bad geometry are not what the file says, or not there at all. The others that failed only have no triangles.
+enum Flag : uint32_t { failed = 1, reversed = 2, approximate = 4, recognized = 8, bad_geometry = 16, rough_area = 32 };
 
 template <class T> void append(std::vector<char>& out, const std::vector<T>& values) {
   const char* data = reinterpret_cast<const char*>(values.data());
@@ -54,73 +61,132 @@ uint32_t rgba8(const Color& c) {
   return byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16 | std::max(byte(c[3]), 1u) << 24; // 0 means "no color"
 }
 
-uint32_t surface_kind(GeomAbs_SurfaceType type) {
-  switch (type) {
-    case GeomAbs_Plane: return 1;
-    case GeomAbs_Cylinder: return 2;
-    case GeomAbs_Cone: return 3;
-    case GeomAbs_Sphere: return 4;
-    case GeomAbs_Torus: return 5;
-    default: return 0;
+void place(FaceRecord& record, uint32_t kind, const gp_Ax3& at, double radius = 0, double radius2 = 0) {
+  record.kind = kind, record.radius = radius, record.radius2 = radius2;
+  set(record.origin, at.Location());
+  set(record.axis, at.Direction());
+  set(record.x_axis, at.XDirection());
+}
+
+// The kinds are those of FACE_KINDS in crates/core/src/model.rs.
+void fill(FaceRecord& record, const gp_Pln& plane) {
+  gp_Ax3 at = plane.Position();
+  if (!at.Direct()) at.ZReverse(); // so that the normal is always du x dv
+  place(record, 1, at);
+}
+void fill(FaceRecord& record, const gp_Cylinder& s) { place(record, 2, s.Position(), s.Radius()); }
+void fill(FaceRecord& record, const gp_Cone& s) { place(record, 3, s.Position(), s.RefRadius(), s.SemiAngle()); }
+void fill(FaceRecord& record, const gp_Sphere& s) { place(record, 4, s.Position(), s.Radius()); }
+void fill(FaceRecord& record, const gp_Torus& s) { place(record, 5, s.Position(), s.MajorRadius(), s.MinorRadius()); }
+
+void fill(EdgeRecord& record, const gp_Lin& line) {
+  record.kind = 1;
+  set(record.center, line.Location());
+  set(record.axis, line.Direction());
+}
+void fill(EdgeRecord& record, const gp_Circ& circle) {
+  record.kind = 2, record.radius = circle.Radius();
+  set(record.center, circle.Location());
+  set(record.axis, circle.Axis().Direction());
+}
+
+// Some programs write everything as splines. This finds out what they really are, to a ten-thousandth of a millimeter.
+constexpr double recognition = 1e-4;
+
+void recognize(const TopoDS_Face& face, FaceRecord& record) {
+  ShapeAnalysis_CanonicalRecognition really(face);
+  gp_Pln plane;
+  gp_Cylinder cylinder;
+  gp_Cone cone;
+  gp_Sphere sphere;
+  if (really.IsPlane(recognition, plane)) {
+    // It can face either way. The caller expects du x dv, as for any other plane.
+    const BRepAdaptor_Surface surface(face);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    surface.D1((surface.FirstUParameter() + surface.LastUParameter()) / 2, (surface.FirstVParameter() + surface.LastVParameter()) / 2, p, du, dv);
+    gp_Ax3 at = plane.Position();
+    if (!at.Direct()) at.ZReverse();
+    if (du.Crossed(dv).Dot(at.Direction()) < 0) at.ZReverse(), at.XReverse();
+    fill(record, gp_Pln(at));
   }
+  else if (really.ClearStatus(), really.IsCylinder(recognition, cylinder)) fill(record, cylinder);
+  else if (really.ClearStatus(), really.IsCone(recognition, cone)) fill(record, cone);
+  else if (really.ClearStatus(), really.IsSphere(recognition, sphere)) fill(record, sphere);
+  else return;
+  record.flags |= recognized;
+}
+
+void recognize(const TopoDS_Edge& edge, EdgeRecord& record) {
+  ShapeAnalysis_CanonicalRecognition really(edge);
+  gp_Lin line;
+  gp_Circ circle;
+  if (really.IsLine(recognition, line)) fill(record, line);
+  else if (really.ClearStatus(), really.IsCircle(recognition, circle)) fill(record, circle);
+  else return;
+  record.flags |= recognized;
+}
+
+bool only_lines_and_circles(const TopoDS_Face& face) {
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    const GeomAbs_CurveType type = BRepAdaptor_Curve(edge).GetType();
+    if (type != GeomAbs_Line && type != GeomAbs_Circle) return false;
+  }
+  return true;
+}
+
+// OCCT has a quick and a careful way, and neither says how good its answer is. Both are right for outlines of lines and
+// circles, but not always on a sphere. For others, each can be 2 % off, but then they do not agree. Only on free-form
+// surfaces they can be wrong together. See docs/perf.md.
+void measure_area(const TopoDS_Face& face, GeomAbs_SurfaceType type, FaceRecord& record) {
+  const bool simple = only_lines_and_circles(face);
+  const bool free_form = type == GeomAbs_BezierSurface || type == GeomAbs_BSplineSurface || type >= GeomAbs_OffsetSurface;
+  if (simple || !free_form) {
+    GProp_GProps quick;
+    BRepGProp::SurfaceProperties(face, quick);
+    record.area = std::abs(quick.Mass());
+    if (simple && type != GeomAbs_Sphere) return;
+  }
+  GProp_GProps careful; // a smaller tolerance costs up to a quarter of the loading time
+  BRepGProp::SurfaceProperties(face, careful, 1e-3);
+  const double area = std::abs(careful.Mass());
+  if ((simple || !free_form) && std::abs(area - record.area) <= 1e-5 * area) return;
+  record.flags |= rough_area;
+  record.area = area;
 }
 
 void describe(const TopoDS_Face& face, FaceRecord& record) {
   const BRepAdaptor_Surface surface(face);
-  record.kind = surface_kind(surface.GetType());
-  const auto frame = [&](const gp_Ax3& ax) {
-    set(record.origin, ax.Location());
-    set(record.axis, ax.Direction());
-    set(record.x_axis, ax.XDirection());
-  };
   switch (surface.GetType()) {
-    case GeomAbs_Plane: {
-      gp_Dir normal = surface.Plane().Axis().Direction();
-      if (!surface.Plane().Direct()) normal.Reverse(); // so that the normal is always du x dv
-      frame(surface.Plane().Position());
-      set(record.axis, normal);
-      break;
-    }
-    case GeomAbs_Cylinder:
-      frame(surface.Cylinder().Position());
-      record.radius = surface.Cylinder().Radius();
-      break;
-    case GeomAbs_Cone:
-      frame(surface.Cone().Position());
-      record.radius = surface.Cone().RefRadius();
-      record.radius2 = surface.Cone().SemiAngle();
-      break;
-    case GeomAbs_Sphere:
-      frame(surface.Sphere().Position());
-      record.radius = surface.Sphere().Radius();
-      break;
-    case GeomAbs_Torus:
-      frame(surface.Torus().Position());
-      record.radius = surface.Torus().MajorRadius();
-      record.radius2 = surface.Torus().MinorRadius();
-      break;
-    default: break;
+    case GeomAbs_Plane: fill(record, surface.Plane()); break;
+    case GeomAbs_Cylinder: fill(record, surface.Cylinder()); break;
+    case GeomAbs_Cone: fill(record, surface.Cone()); break;
+    case GeomAbs_Sphere: fill(record, surface.Sphere()); break;
+    case GeomAbs_Torus: fill(record, surface.Torus()); break;
+    default: attempt([&] { recognize(face, record); });
   }
-  GProp_GProps properties;
-  BRepGProp::SurfaceProperties(face, properties);
-  record.area = std::abs(properties.Mass());
+  measure_area(face, surface.GetType(), record);
 }
 
 void describe(const TopoDS_Edge& edge, EdgeRecord& record) {
   const BRepAdaptor_Curve curve(edge);
-  record.length = GCPnts_AbscissaPoint::Length(curve);
+  record.length = GCPnts_AbscissaPoint::Length(curve, 1e-7); // without a tolerance, ellipses are up to 0.01 % off
   set(record.start, curve.Value(curve.FirstParameter()));
   set(record.end, curve.Value(curve.LastParameter()));
-  if (curve.GetType() == GeomAbs_Line) {
-    record.kind = 1;
-    set(record.center, curve.Line().Location());
-    set(record.axis, curve.Line().Direction());
-  } else if (curve.GetType() == GeomAbs_Circle) {
-    record.kind = 2;
-    record.radius = curve.Circle().Radius();
-    set(record.center, curve.Circle().Location());
-    set(record.axis, curve.Circle().Axis().Direction());
+  switch (curve.GetType()) {
+    case GeomAbs_Line: fill(record, curve.Line()); break;
+    case GeomAbs_Circle: fill(record, curve.Circle()); break;
+    default: attempt([&] { recognize(edge, record); });
   }
+}
+
+// Asks the surface, because the face also looks at its triangles, if it has any. Numbers must not depend on that.
+bool visible(const TopoDS_Edge& edge, const TopoDS_Face& face) {
+  TopLoc_Location place;
+  const occ::handle<Geom_Surface>& surface = BRep_Tool::Surface(face, place);
+  return !BRep_Tool::Degenerated(edge) && !(surface.IsNull() ? BRep_Tool::IsClosed(edge, face) : BRep_Tool::IsClosed(edge, surface, place));
 }
 
 std::mutex output;
@@ -136,6 +202,15 @@ void send(Record kind, const std::vector<char>& payload) {
     std::_Exit(3);
 }
 
+Numbered number(const TopoDS_Shape& body) {
+  Numbered found;
+  TopExp::MapShapes(body, TopAbs_FACE, found.faces);
+  for (const TopoDS_Shape& face : found.faces)
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next())
+      if (visible(TopoDS::Edge(it.Current()), TopoDS::Face(face))) found.edges.Add(it.Current());
+  return found;
+}
+
 std::vector<char> pack(int index, const Body& body, Stage stage) {
   std::vector<gp_Pnt> points;
   std::vector<float> normals, positions, line;
@@ -145,8 +220,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   std::vector<gp_Pnt> edge_points;
   std::vector<char> result;
 
-  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> face_map, edge_map;
-  TopExp::MapShapes(body.shape, TopAbs_FACE, face_map);
+  const auto [face_map, edge_map] = number(body.shape);
   for (const TopoDS_Shape& shape : face_map) {
     const TopoDS_Face face = TopoDS::Face(shape);
     FaceRecord record{};
@@ -156,7 +230,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       record.color = rgba8(color->second);
     const bool flipped = face.Orientation() == TopAbs_REVERSED;
     if (flipped) record.flags |= reversed;
-    if (body.bad_faces.contains(face.TShape().get())) record.flags |= failed;
+    if (body.bad_faces.contains(face.TShape().get())) record.flags |= failed | bad_geometry;
 
     TopLoc_Location location;
     const auto mesh = BRep_Tool::Triangulation(face, location);
@@ -186,11 +260,10 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
 
     for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
       const TopoDS_Edge edge = TopoDS::Edge(it.Current());
-      if (BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, face)) continue; // not a visible boundary
-      const int known = edge_map.Extent();
-      const int id = edge_map.Add(edge);
+      if (!visible(edge, face)) continue;
+      const int id = edge_map.FindIndex(edge);
       face_edges.push_back(uint32_t(id - 1));
-      if (id <= known) continue;
+      if (id <= int(edges.size())) continue; // seen before, at another face
       EdgeRecord line_record{};
       line_record.first_point = uint32_t(edge_points.size());
       occ::handle<Poly_PolygonOnTriangulation> polygon;
@@ -204,7 +277,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       }
       line_record.point_count = uint32_t(edge_points.size()) - line_record.first_point;
       if (stage == Stage::fine && !attempt([&] { describe(edge, line_record); })) {
-        line_record = {0, line_record.first_point, line_record.point_count, 0, length};
+        line_record = {0, line_record.first_point, line_record.point_count, approximate, length};
         if (length > 0) set(line_record.start, edge_points[line_record.first_point]), set(line_record.end, edge_points.back());
       }
       edges.push_back(line_record);
@@ -219,7 +292,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
     faces.push_back(record);
   }
   FaceRecord lost{};
-  lost.flags = failed, lost.first_index = uint32_t(indices.size()), lost.first_edge = uint32_t(face_edges.size());
+  lost.flags = failed | bad_geometry, lost.first_index = uint32_t(indices.size()), lost.first_edge = uint32_t(face_edges.size());
   faces.insert(faces.end(), body.lost_faces, lost);
 
   // Vertices are stored in 32 bits, so measure them from the middle of the body, not from a far-away origin.

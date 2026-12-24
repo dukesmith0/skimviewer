@@ -237,7 +237,7 @@ fn faces_viewer(scene: &Scene, camera: &Camera, (body, face): (u32, u32)) -> boo
 }
 
 /// Around everything that is shown, and whether it is exact.
-fn shown_envelope(scene: &Scene) -> Option<(DVec3, DVec3, bool)> {
+pub fn shown_envelope(scene: &Scene) -> Option<(DVec3, DVec3, bool)> {
     let boxes = (0..).zip(&scene.show().hidden).filter(|(_, hidden)| !**hidden).filter_map(|(i, _)| scene.envelope(i));
     boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2 && b.2))
 }

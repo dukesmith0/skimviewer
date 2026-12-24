@@ -1,0 +1,272 @@
+//! The window. Everything slow happens on other threads, and nothing happens at all while nothing changes.
+#![windows_subsystem = "windows"]
+
+mod app;
+mod cube;
+mod settings;
+mod ui;
+mod window;
+
+use app::App;
+use egui::ViewportId;
+use settings::Settings;
+use skimview_core::PRODUCT;
+use skimview_core::render::{Renderer, View};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use ui::Ask;
+use window::Screen;
+use windows::Win32::Foundation::HWND;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::{Theme, Window, WindowId};
+
+/// From other threads.
+enum Happened {
+    /// `App::receive` has something to do.
+    Arrived,
+    Chosen(Option<PathBuf>),
+}
+
+struct Main {
+    app: App,
+    proxy: EventLoopProxy<Happened>,
+    /// Started before the window, because it takes as long.
+    renderer: Option<JoinHandle<windows::core::Result<Renderer>>>,
+    open: Option<Open>,
+    /// The dialog is there.
+    choosing: bool,
+}
+
+/// Exists while the window does.
+struct Open {
+    window: Window,
+    /// `None` only while it is being replaced.
+    screen: Option<Screen>,
+    input: egui_winit::State,
+    /// What the picture shows, to not draw it again when only a panel changes.
+    drawn: Option<View>,
+    title: String,
+    wide_fonts: bool,
+}
+
+fn main() {
+    let settings = Settings::load();
+    let renderer = std::thread::spawn(|| Renderer::new(std::env::var_os("SKIMVIEW_SOFTWARE").is_some()));
+    let events = EventLoop::with_user_event().build().unwrap_or_else(|e| fail(e));
+    let proxy = events.create_proxy();
+    let wake = proxy.clone();
+    let mut app = App::new(settings, Arc::new(move || _ = wake.send_event(Happened::Arrived)));
+    if let Some(file) = std::env::args_os().nth(1) {
+        app.open(file.into());
+    }
+    let mut main = Main { app, proxy, renderer: Some(renderer), open: None, choosing: false };
+    events.run_app(&mut main).unwrap_or_else(|e| fail(e));
+}
+
+/// There is no window to say it in.
+fn fail(error: impl std::fmt::Display) -> ! {
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(PRODUCT).set_description(error.to_string()).show();
+    std::process::exit(1)
+}
+
+fn handle(window: &Window) -> HWND {
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as _),
+        _ => fail("The window cannot be used"),
+    }
+}
+
+impl Main {
+    fn create(&mut self, events: &ActiveEventLoop) -> Open {
+        let settings = &self.app.settings;
+        let mut look = Window::default_attributes().with_title(PRODUCT).with_theme(Some(Theme::Dark)).with_min_inner_size(LogicalSize::new(480, 320));
+        if let Some(screen) = events.primary_monitor() {
+            let size = screen.size();
+            look = look.with_inner_size(PhysicalSize::new(size.width * 3 / 4, size.height * 3 / 4));
+        }
+        if let Some([left, top, width, height]) = settings.window {
+            // The screen it was on may be gone.
+            let on_screen = events.available_monitors().any(|m| {
+                let (at, size) = (m.position(), m.size());
+                (at.x..at.x + size.width as i32 - 100).contains(&(left + 50)) && (at.y..at.y + size.height as i32 - 50).contains(&(top + 10))
+            });
+            if on_screen {
+                look = look.with_position(PhysicalPosition::new(left, top)).with_inner_size(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32));
+            }
+        }
+        let window = events.create_window(look.with_maximized(settings.maximized)).unwrap_or_else(|e| fail(e));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(ui::fonts(false).unwrap_or_else(|e| fail(e)));
+        ui::style(&ctx);
+        let input = egui_winit::State::new(ctx, ViewportId::ROOT, &window, Some(window.scale_factor() as f32), Some(Theme::Dark), Some(8192));
+        let renderer = self.renderer.take().map(|r| r.join().expect("creating a device does not panic")).unwrap_or_else(|| Renderer::new(false));
+        let size = window.inner_size();
+        let screen = renderer.and_then(|r| Screen::new(r, handle(&window), size.into())).unwrap_or_else(|e| fail(e));
+        Open { window, screen: Some(screen), input, drawn: None, title: String::new(), wide_fonts: false }
+    }
+
+    fn frame(&mut self, events: &ActiveEventLoop) {
+        let Some(open) = &mut self.open else { return };
+        let app = &mut self.app;
+        let size: (u32, u32) = open.window.inner_size().into();
+        if size.0 == 0 || size.1 == 0 {
+            return; // minimized
+        }
+        app.receive();
+        open.letters(app);
+        let mut screen = open.screen.take().expect("put back below");
+        let input = open.input.take_egui_input(&open.window);
+        let mut changed = app.document.as_ref().is_some_and(|d| d.scene.changed());
+        let mut ask = None;
+        let ctx = open.input.egui_ctx().clone();
+        let output = ctx.run_ui(input, |ui| ask = ui::show(ui, app, &mut screen.renderer).or(ask));
+        open.input.handle_platform_output(&open.window, output.platform_output);
+
+        app.follow();
+        let view = app.view();
+        let panels = ctx.tessellate(output.shapes, output.pixels_per_point);
+        screen.painter.update(output.textures_delta);
+        let mut drawn = Ok(());
+        let picture = match &mut app.document {
+            Some(document) if !document.too_large => {
+                changed |= document.scene.changed() || open.drawn != Some(view);
+                if changed {
+                    drawn = screen.renderer.draw(&mut document.scene, &view).map(drop);
+                    document.too_large = drawn.is_err();
+                }
+                open.drawn = Some(view);
+                screen.renderer.picture().filter(|_| drawn.is_ok())
+            }
+            _ => None,
+        };
+        // The panels come in any case, to say what went wrong.
+        let shown = screen.present(size, picture.as_ref().map(|p| (p, app.place[0], app.place[1])), &panels, output.pixels_per_point);
+        if drawn.is_err() {
+            open.window.request_redraw();
+        }
+        if let Err(error) = drawn.and(shown) {
+            open.drawn = None;
+            if screen.renderer.lost() {
+                screen = screen.again(handle(&open.window)).unwrap_or_else(|e| fail(e));
+                app.document.iter_mut().for_each(|d| d.too_large = false);
+                open.window.request_redraw();
+            } else {
+                app.error = Some(format!("The graphics card cannot show this: {}", error.message()));
+            }
+        }
+        open.screen = Some(screen);
+        open.name(app);
+
+        match output.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay) {
+            Duration::ZERO => open.window.request_redraw(),
+            delay => events.set_control_flow(Instant::now().checked_add(delay).map_or(ControlFlow::Wait, ControlFlow::WaitUntil)),
+        }
+        match ask {
+            Some(Ask::Exit) => events.exit(),
+            Some(Ask::ChooseFile) => self.choose_file(),
+            None => {}
+        }
+    }
+
+    /// On its own thread, so that a model keeps loading behind the dialog.
+    fn choose_file(&mut self) {
+        let (Some(open), false) = (&self.open, std::mem::replace(&mut self.choosing, true)) else { return };
+        let dialog = rfd::FileDialog::new().set_parent(&open.window).add_filter("CAD models", &app::EXTENSIONS);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || proxy.send_event(Happened::Chosen(dialog.pick_file())));
+    }
+
+    fn redraw(&self) {
+        if let Some(open) = &self.open {
+            open.window.request_redraw();
+        }
+    }
+}
+
+impl Open {
+    /// Shows the name of the file. After the picture, so that benchmarks/app.py knows when that is there.
+    fn name(&mut self, app: &App) {
+        let Some(document) = &app.document else { return };
+        let title = format!("{} - {PRODUCT}", document.path.file_name().unwrap_or_default().to_string_lossy());
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
+        }
+    }
+
+    /// Makes sure that there are letters for everything that the panels can show.
+    fn letters(&mut self, app: &mut App) {
+        if self.wide_fonts || !std::mem::take(&mut app.new_texts) {
+            return;
+        }
+        let wide = |text: &str| text.chars().any(|c| c >= '\u{2e80}');
+        let paths = app.settings.recent.iter().chain(app.loading.as_ref().map(|l| &l.path)).chain(app.document.as_ref().map(|d| &d.path));
+        let in_file = app.document.iter().flat_map(|d| app::texts(&d.model.structure));
+        if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) {
+            self.wide_fonts = true;
+            if let Ok(fonts) = ui::fonts(true) {
+                self.input.egui_ctx().set_fonts(fonts);
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<Happened> for Main {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.open.is_none() {
+            self.open = Some(self.create(events));
+            self.frame(events);
+        }
+    }
+
+    fn new_events(&mut self, events: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            events.set_control_flow(ControlFlow::Wait);
+            self.redraw();
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
+        if let Happened::Chosen(file) = event {
+            self.choosing = false;
+            if let Some(file) = file {
+                self.app.open(file);
+            }
+        }
+        self.redraw();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some(open) = &mut self.open else { return };
+        match &event {
+            WindowEvent::CloseRequested => return events.exit(),
+            WindowEvent::RedrawRequested => return self.frame(events),
+            WindowEvent::DroppedFile(file) => {
+                self.app.open(file.clone());
+                open.window.request_redraw();
+                return;
+            }
+            _ => {}
+        }
+        if open.input.on_window_event(&open.window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
+            open.window.request_redraw();
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        let Some(open) = &self.open else { return };
+        let settings = &mut self.app.settings;
+        settings.maximized = open.window.is_maximized();
+        if let (false, Ok(at)) = (settings.maximized || open.window.is_minimized() == Some(true), open.window.outer_position()) {
+            let size = open.window.inner_size();
+            settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
+        }
+        settings.save();
+    }
+}

@@ -2,6 +2,7 @@
 
 use crate::cache::{self, Cache};
 use crate::model::{self, Geometry, Model, Structure, Summary};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::windows::io::AsRawHandle;
@@ -74,6 +75,9 @@ pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on:
     if let Some(model) = cache.load(&key) {
         return Ok(model);
     }
+    if !on(Event::Waiting) {
+        return Err(STOPPED.into()); // somebody is leafing through a folder
+    }
     // The cache only saves time. Without it, for example on a full disk, the file must still open.
     let exact = cache.prepare(&key).ok();
     let result = convert(kernel, path, preview, exact.as_deref(), on);
@@ -85,25 +89,69 @@ pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on:
         }
         let _ = std::fs::remove_file(&exact);
     }
-    let (model, _) = result?;
+    let (mut model, _) = result?;
     if keep {
         let _ = cache.store(&key, &model);
+        model.exact = Some(cache.path(&key, cache::EXACT)).filter(|p| p.is_file());
     }
     Ok(model)
 }
 
+/// Where the exact shapes of this file are, if they were at `exact`. Reads it again if the cache has been emptied.
+pub fn exact(path: &Path, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<PathBuf, String> {
+    let exact = exact.ok_or("the exact shapes of this file could not be kept, so this distance cannot be measured")?;
+    if !exact.is_file() && open(path, false, on)?.exact.as_deref() != Some(exact) {
+        return Err("the file has changed. Open it again".into());
+    }
+    Ok(exact.to_path_buf())
+}
+
+/// Lets the kernel work out the distance between two items. What they and the answer look like is in kernel/src/exact.h.
+pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
+    let mut arguments = vec!["measure".as_ref(), exact.as_os_str()];
+    arguments.extend(question.map(OsStr::new));
+    let answer = run(kernel, &arguments, &mut |record| match record {
+        Some(record) => Ok(Some(record.payload)),
+        None if wanted() => Ok(None),
+        None => Err(STOPPED.into()),
+    });
+    answer.map(|(payload, _)| payload)
+}
+
 /// Also returns whether another try would give the same. With more memory, faces that failed may work.
 fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<(Model, bool), String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new(&kernel.program);
-    command.arg("load").arg(path).creation_flags(CREATE_NO_WINDOW);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut arguments = vec!["load".as_ref(), path.as_os_str()];
     if preview {
-        command.arg("--preview");
+        arguments.push("--preview".as_ref());
     }
     if let Some(exact) = exact {
-        command.arg("--exact").arg(exact);
+        arguments.extend(["--exact".as_ref(), exact.as_os_str()]);
     }
+    let mut model: Option<Model> = None;
+    let (model, short_of_memory) = run(kernel, &arguments, &mut |record| {
+        let next = match record {
+            Some(record) => accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))?,
+            None if on(Event::Waiting) => Next::Go,
+            None => Next::Stop,
+        };
+        match next {
+            Next::Go => Ok(None),
+            Next::Stop => Err(STOPPED.into()),
+            Next::Done => Ok(model.take()),
+        }
+    })?;
+    let lost = model.structure.lost_faces + model.structure.missing_parts > 0;
+    let failed = lost || model.geometry.iter().flatten().any(|g| g.failed_faces() > 0);
+    Ok((model, !failed || !short_of_memory))
+}
+
+/// Starts the kernel and hands over what it sends, until `take` has what it wants. In between, `take` gets `None`
+/// several times a second, as a chance to stop with an error. Also returns whether the kernel ran short of memory.
+fn run<T>(kernel: &Kernel, arguments: &[&OsStr], take: &mut dyn FnMut(Option<Record>) -> Result<Option<T>, String>) -> Result<(T, bool), String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(&kernel.program);
+    command.args(arguments).creation_flags(CREATE_NO_WINDOW);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("cannot start the STEP converter: {e}"))?;
     // Ends the kernel when dropped, and when this process ends for any reason.
     let job = Job::around(&child, kernel.memory).map_err(|e| {
@@ -128,30 +176,20 @@ fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on
     });
 
     // Every way out of here drops the job, which ends the kernel.
-    let mut model: Option<Model> = None;
     let mut heard = Instant::now();
     loop {
-        match records.recv_timeout(kernel.silence.min(Duration::from_millis(100))) {
+        let record = match records.recv_timeout(kernel.silence.min(Duration::from_millis(100))) {
             Ok(Ok(record)) => {
                 heard = Instant::now();
-                match accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))? {
-                    Next::Go => {}
-                    Next::Stop => return Err(STOPPED.into()),
-                    Next::Done => {
-                        let model = model.ok_or("the STEP converter sent no model")?;
-                        let failed = model.geometry.iter().flatten().any(|g| g.failed_faces() > 0);
-                        return Ok((model, !failed || !job.hit_the_limit(kernel.memory)));
-                    }
-                }
+                Some(record)
             }
             Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => return Err("one part of this file is too large to show".into()),
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) if heard.elapsed() >= kernel.silence => return Err("the STEP converter stopped responding".into()),
-            Err(RecvTimeoutError::Timeout) => {
-                if !on(Event::Waiting) {
-                    return Err(STOPPED.into());
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => None,
+        };
+        if let Some(found) = take(record)? {
+            return Ok((found, job.hit_the_limit(kernel.memory)));
         }
     }
     let Some(code) = exit_code(&mut child, Duration::from_secs(5)) else {

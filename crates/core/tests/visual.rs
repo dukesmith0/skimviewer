@@ -280,6 +280,30 @@ fn edges_are_easier_to_hit_than_faces() {
     assert_eq!(pick(8., 0.), None);
 }
 
+/// The bottom circle belongs to the side of the cylinder, but its far half is behind it.
+#[test]
+fn edges_behind_the_model_cannot_be_hit() {
+    let model = model("cylinder");
+    let (mut scene, mut renderer, view) = (Scene::of(&model), Renderer::new(true).unwrap(), view("iso", &model));
+    let toward = view.camera.axes.z_axis;
+    let circles: Vec<_> = scene.geometry(0).unwrap().edges().iter().zip(0..).filter(|(e, _)| e.kind == 2).map(|(e, i)| (*e, Id::Edge(0, i))).collect();
+    let (bottom, id) = circles.iter().min_by(|a, b| a.0.center[2].total_cmp(&b.0.center[2])).unwrap();
+    let mut seen = [0; 2];
+    for step in 0..72 {
+        let (sin, cos) = (f64::from(step) * 5f64.to_radians()).sin_cos();
+        let out = DVec3::new(cos, sin, 0.);
+        if out.dot(toward).abs() < 0.2 {
+            continue; // nearly at the outline
+        }
+        let pixel = view.camera.pixel(DVec3::from(bottom.center) + out * bottom.radius, 400, 400);
+        let picked = renderer.pick(&mut scene, &view, pixel, 4).unwrap().unwrap().id;
+        let near = out.dot(toward) > 0.;
+        assert_eq!(picked == *id, near, "{} degrees: {picked}", step * 5);
+        seen[usize::from(near)] += 1;
+    }
+    assert!(seen[0] > 20 && seen[1] > 20, "{seen:?}");
+}
+
 #[test]
 fn the_floor_lies_under_the_model() {
     let model = model("block");

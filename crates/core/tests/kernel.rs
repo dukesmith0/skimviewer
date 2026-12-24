@@ -2,9 +2,12 @@
 
 mod common;
 
+use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::load::{Event, Kernel, open_with};
-use skimview_core::model::Model;
+use skimview_core::measure::{self, Basis, Filter, Item, Spot};
+use skimview_core::model::{FACE_FAILED, Id, Model, RECOGNIZED};
+use skimview_core::render::Scene;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,13 +17,19 @@ const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a","color":0,"part_id":"","desc
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == "load") {
+    let command = args.next().unwrap_or_default();
+    if command == "measure" {
+        std::thread::sleep(Duration::from_secs(60)); // until it is stopped
+    }
+    if command == "load" {
         misbehave(Path::new(&args.next().unwrap()).file_stem().unwrap().to_str().unwrap());
     }
     let folder = std::env::temp_dir().join(format!("skimview-kernel-test-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     pretend(&folder);
     two_at_once(&folder);
+    distances(&folder);
+    awkward_shapes(&folder);
     damaged_and_missing(&folder);
     changed_while_reading(&folder);
     preview(&folder);
@@ -115,6 +124,209 @@ fn two_at_once(folder: &Path) {
         runs.into_iter().for_each(|r| assert_eq!(r.join().unwrap(), Ok(3)));
     });
     assert_eq!(cached(folder), 2, "one model and its exact geometry");
+}
+
+/// The smallest distances between trimmed faces and between placed copies. Also after the cache was emptied.
+fn distances(folder: &Path) {
+    let kernel = common::kernel();
+    let cache = Cache::new(folder.join("exact"), LIMIT);
+    let open = |name: &str| open_with(&kernel, &cache, &generated(name), false, &mut |_| true).unwrap();
+    let distance = |model: &Model, a: &str, b: &str| {
+        let scene = Scene::of(model);
+        let question = measure::question(model, &scene, a.parse().unwrap(), b.parse().unwrap()).unwrap();
+        let [p, q] = measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+        (p.distance(q), p, q)
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
+
+    let plates = open("trimmed_distance.step");
+    let scene = Scene::of(&plates);
+    let facing = |body: u32, up: f64| {
+        let all = measure::faces(&scene, Filter { body: Some(body), ..Default::default() });
+        all.iter().map(|f| f.0).find(|id| measure::describe(&plates, &scene, *id).unwrap()["normal"][2] == up).unwrap().to_string()
+    };
+    let (d, p, q) = distance(&plates, &facing(0, 1.), &facing(1, -1.));
+    near(d, 5.);
+    assert!((p.x - 10.).abs() < 1e-6 && (p.z - 1.).abs() < 1e-6 && (q.x - 13.).abs() < 1e-6 && (q.z - 5.).abs() < 1e-6, "{p} {q}");
+    near(distance(&plates, "b1", "b2").0, 5.);
+
+    // Copies of one ball with a radius of 12: moved, and turned about a point far from its middle.
+    let mut ball = open("sphere.step");
+    let turned = DAffine3::from_translation(dvec3(100., 0., 0.)) * DAffine3::from_rotation_z(1.) * DAffine3::from_translation(dvec3(0., 50., 0.));
+    ball.structure.nodes = common::nodes(&[DAffine3::from_translation(dvec3(0., 0., 7.)), turned]);
+    let middles = dvec3(0., 0., 7.).distance(turned.transform_point3(DVec3::ZERO));
+    let (d, p, _) = distance(&ball, "b1.f1", "b2.f1");
+    near(d, middles - 24.);
+    near(p.distance(dvec3(0., 0., 7.)), 12.);
+    near(distance(&ball, "b2", "0,0,7").0, middles - 12.);
+    near(distance(&ball, "0,0,40", "b1").0, 21.);
+
+    // A block and its mirror image, 10 mm beside it.
+    let mut block = open("block.step");
+    let (low, _, _) = Scene::of(&block).envelope(0).unwrap();
+    let mirrored = DAffine3 { translation: dvec3(2. * low.x - 10., 0., 0.), ..DAffine3::from_scale(dvec3(-1., 1., 1.)) };
+    block.structure.nodes = common::nodes(&[DAffine3::IDENTITY, mirrored]);
+    for (a, b) in [("b1", "b2"), ("b2", "b1")] {
+        let (d, p, q) = distance(&block, a, b);
+        near(d, 10.);
+        near((p.x + q.x) / 2., low.x - 5.);
+    }
+    // Twice as large, from -10 to 10, beside itself and beside a copy as large.
+    let large = |x: f64| DAffine3 { translation: dvec3(x, 0., 0.), ..DAffine3::from_scale(DVec3::splat(2.)) };
+    block.structure.nodes = common::nodes(&[DAffine3::IDENTITY, large(30.), large(60.)]);
+    near(distance(&block, "b1", "b2").0, 15.);
+    near(distance(&block, "b2", "b1").0, 15.);
+    near(distance(&block, "b3", "b2").0, 10.);
+
+    // One click too many: the answer is not wanted any more.
+    let scene = Scene::of(&ball);
+    let question = measure::question(&ball, &scene, "b1".parse().unwrap(), "b2".parse().unwrap()).unwrap();
+    assert_eq!(measure::ask(&Kernel::at(std::env::current_exe().unwrap()), ball.exact.as_ref().unwrap(), &question, &mut || false).err().unwrap(), "stopped");
+
+    // Without the exact shapes, the cache is no use and is filled again.
+    let exact = plates.exact.clone().unwrap();
+    std::fs::remove_file(&exact).unwrap();
+    assert_eq!(open("trimmed_distance.step").exact, Some(exact.clone()));
+    assert!(exact.is_file());
+}
+
+/// Files with a few lines changed, so that they hold what is rare in generated ones.
+fn awkward_shapes(folder: &Path) {
+    let kernel = common::kernel();
+    let cache = Cache::new(folder.join("awkward"), LIMIT);
+    let changed = |name: &str, changes: &[(&str, &str)], extra: &str| {
+        let mut text = std::fs::read_to_string(generated(name)).unwrap().replace("\r\n", "\n");
+        for (old, new) in changes {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text = text.replace(old, new);
+        }
+        let file = folder.join("changed.step");
+        std::fs::write(&file, text.replace("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"))).unwrap();
+        open_with(&kernel, &cache, &file, false, &mut |_| true).unwrap()
+    };
+    let measured = |model: &Model, a: &str, b: &str| {
+        let question = measure::question(model, &Scene::of(model), a.parse().unwrap(), b.parse().unwrap())?;
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+    };
+    let amount = |model: &Model, item: &str, name: &str| {
+        let values = measure::one(model, &Scene::of(model), item.parse().unwrap()).unwrap();
+        values.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("no {name} in {values:?}")).amount
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
+
+    // A cylinder with a slanted end: the edge there is a whole ellipse.
+    let half = "0.7071067811865476";
+    let slanted = changed("cylinder.step", &[
+        ("#53 = CIRCLE('',#54,5.);", "#53 = ELLIPSE('',#54,7.0710678118654755,5.);"),
+        ("#51 = EDGE_CURVE('',#24,#24,#52,.T.);", "#51 = EDGE_CURVE('',#24,#24,#53,.T.);"),
+        ("#25 = CARTESIAN_POINT('',(5.,0.,20.));", "#25 = CARTESIAN_POINT('',(5.,0.,25.));"),
+        ("#56 = DIRECTION('',(0.,0.,1.));", &format!("#56 = DIRECTION('',(-{half},0.,{half}));")),
+        ("#57 = DIRECTION('',(1.,0.,0.));", &format!("#57 = DIRECTION('',({half},0.,{half}));")),
+        ("#69 = DIRECTION('',(0.,0.,1.));", &format!("#69 = DIRECTION('',(-{half},0.,{half}));")),
+        ("#70 = DIRECTION('',(1.,0.,-0.));", &format!("#70 = DIRECTION('',({half},0.,{half}));")),
+    ], "");
+    let body = slanted.geometry[0].as_ref().unwrap();
+    let ellipse = body.edges().iter().position(|e| e.kind == 0).unwrap();
+    near(amount(&slanted, &format!("b1.e{}", ellipse + 1), "length"), 38.201977666);
+    let mut areas: Vec<f64> = body.faces().iter().map(|f| f.area).collect();
+    areas.sort_by(f64::total_cmp);
+    // OCCT brings the slanted outline onto the round side with a small error. What is called exact is right to 1e-5.
+    let pi = std::f64::consts::PI;
+    areas.iter().zip([25. * pi, 25. * pi * 2f64.sqrt(), 200. * pi]).for_each(|(got, want)| assert!((got / want - 1.).abs() < 1e-5, "{got} instead of {want}"));
+
+    // A block with a zigzag side, as a spline with corners. OCCT's areas can be wrong there, and it does not say so.
+    // What we call exact must be right.
+    let zigzag = |id: u32, z: f64| {
+        let points = [(-5., -10.), (-2., -5.), (-5., 0.), (-2., 5.), (-5., 10.)].iter().zip(id + 1..);
+        let points: String = points.map(|((x, y), i)| format!("#{i} = CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\n")).collect();
+        let list = (id + 1..=id + 5).map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+        format!("{points}#{id} = B_SPLINE_CURVE_WITH_KNOTS('',1,({list}),.UNSPECIFIED.,.F.,.F.,(2,1,1,1,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.);\n")
+    };
+    let folded = changed("block.step", &[
+        ("#32 = PLANE('',#33);", "#32 = SURFACE_OF_LINEAR_EXTRUSION('',#9010,#9030);"),
+        ("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,#27,.T.);"),
+        ("#56 = EDGE_CURVE('',#22,#57,#59,.T.);", "#56 = EDGE_CURVE('',#22,#57,#9010,.T.);"),
+        ("#84 = EDGE_CURVE('',#57,#85,#87,.T.);", "#84 = EDGE_CURVE('',#57,#85,#88,.T.);"),
+        ("#112 = EDGE_CURVE('',#24,#85,#113,.T.);", "#112 = EDGE_CURVE('',#24,#85,#9020,.T.);"),
+    ], &format!("{}{}#9030 = VECTOR('',#30,30.);\n", zigzag(9010, -15.), zigzag(9020, 15.)));
+    let scene = Scene::of(&folded);
+    let folded_side = 4. * 34f64.sqrt() * 30.;
+    let mut all: Vec<_> = measure::faces(&scene, Filter::default()).iter().map(|(id, _)| measure::one(&folded, &scene, Item::Whole(*id)).unwrap()[0]).collect();
+    all.sort_by(|a, b| a.amount.total_cmp(&b.amount));
+    let sum: f64 = all.iter().map(|v| v.amount).sum();
+    assert!((sum / (2. * 170. + 2. * 300. + 600. + folded_side) - 1.).abs() < 0.03, "{all:?}");
+    for (got, want) in all.iter().zip([170., 170., 300., 300., 600., folded_side]) {
+        assert!(got.basis != Basis::Exact || (got.amount / want - 1.).abs() < 1e-5, "{got:?} instead of {want}");
+    }
+
+    // Its mirror image at x = 30: the tip is at x = 25, and still on top.
+    let mut pair = slanted.clone();
+    pair.structure.nodes = common::nodes(&[DAffine3::IDENTITY, DAffine3 { translation: dvec3(30., 0., 0.), ..DAffine3::from_scale(dvec3(-1., 1., 1.)) }]);
+    near(measured(&pair, "b2", "25,0,30").unwrap(), 5.);
+    near(measured(&pair, "b1", "b2").unwrap(), 20.);
+
+    // Without its edge, the hole is filled in. Two faces are not what the file says, and so neither is the body.
+    let filled = changed("tiny.step", &[("#265 = EDGE_CURVE('',#266,#266,#268,.T.);", "#265 = EDGE_CURVE('',#266,#266,$,.T.);")], "");
+    let scene = Scene::of(&filled);
+    let faces = filled.geometry[0].as_ref().unwrap().faces();
+    assert_eq!(faces.iter().filter(|f| f.flags & FACE_FAILED != 0).count(), 2);
+    for (i, face) in faces.iter().enumerate() {
+        let name = format!("b1.f{}", i + 1);
+        let failed = face.flags & FACE_FAILED != 0;
+        assert_eq!(measure::one(&filled, &scene, name.parse().unwrap()).is_err(), failed, "{name}");
+        assert_eq!(measured(&filled, &name, "5,5,5").is_err(), failed, "{name}");
+    }
+    assert!(measured(&filled, "b1", "5,5,5").err().unwrap().contains("could not be read completely"));
+
+    // A corner that is 0.01 mm off its face. OCCT then takes everything that near for touching.
+    let mut loose = changed("block.step", &[("#25 = CARTESIAN_POINT('',(-5.,-10.,15.));", "#25 = CARTESIAN_POINT('',(-5.,-10.,14.99));")], "");
+    loose.structure.nodes = common::nodes(&[DAffine3::IDENTITY, DAffine3::from_translation(dvec3(-10.005, 0., 0.))]);
+    near(measured(&loose, "b1", "b2").unwrap(), 0.005);
+
+    // The outline of the top goes to the hole and back again, so it uses one edge twice. Numbers must still agree.
+    let corner = |id: &str| -> Vec<f64> {
+        let text = std::fs::read_to_string(generated("tiny.step")).unwrap();
+        let line = text.split(id).nth(1).unwrap().split(['(', ')']).nth(2).unwrap().to_string();
+        line.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    };
+    let (a, b) = (corner("#86 = "), corner("#267 = "));
+    let along = DVec3::from_slice(&b) - DVec3::from_slice(&a);
+    let bridge = format!("#9001 = EDGE_CURVE('',#85,#266,#9002,.T.);\n#9002 = LINE('',#86,#9003);\n#9003 = VECTOR('',#9004,1.);\n#9004 = DIRECTION('',({:?},{:?},{:?}));\n#9005 = ORIENTED_EDGE('',*,*,#9001,.T.);\n#9006 = ORIENTED_EDGE('',*,*,#9001,.F.);\n", along.x, along.y, along.z);
+    let keyhole = changed("tiny.step", &[
+        ("#213 = ADVANCED_FACE('',(#214,#262),#126,.T.);", "#213 = ADVANCED_FACE('',(#214),#126,.T.);"),
+        ("#215 = EDGE_LOOP('',(#216,#217,#218,#241));", "#215 = EDGE_LOOP('',(#9005,#264,#9006,#216,#217,#218,#241));"),
+    ], &bridge);
+    let edges = keyhole.geometry[0].as_ref().unwrap().edges();
+    assert_eq!(edges.len(), 15);
+    for (i, edge) in edges.iter().enumerate() {
+        let name = format!("b1.e{}", i + 1);
+        let start = edge.start.map(|v| v.to_string()).join(",");
+        near(measured(&keyhole, &name, &start).unwrap(), 0.);
+        near(measured(&keyhole, &name, &edge.end.map(|v| v.to_string()).join(",")).unwrap(), 0.);
+    }
+
+    // One side of a block as a spline, once running one way and once the other, and one of its edges too.
+    for (points, sense) in [("((#9001,#9002),(#9003,#9004))", ".F."), ("((#9001,#9003),(#9002,#9004))", ".T.")] {
+        let spline = changed("block.step", &[
+            ("#17 = ADVANCED_FACE('',(#18),#32,.F.);", &format!("#17 = ADVANCED_FACE('',(#18),#32,{sense});")),
+            ("#32 = PLANE('',#33);", &format!("#32 = B_SPLINE_SURFACE_WITH_KNOTS('',1,1,{points},.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);")),
+            ("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,#27,.T.);"),
+            ("#56 = EDGE_CURVE('',#22,#57,#59,.T.);", "#56 = EDGE_CURVE('',#22,#57,#60,.T.);"),
+            ("#84 = EDGE_CURVE('',#57,#85,#87,.T.);", "#84 = EDGE_CURVE('',#57,#85,#88,.T.);"),
+            ("#112 = EDGE_CURVE('',#24,#85,#113,.T.);", "#112 = EDGE_CURVE('',#24,#85,#114,.T.);"),
+            ("#27 = LINE('',#28,#29);", "#27 = B_SPLINE_CURVE_WITH_KNOTS('',1,(#23,#25),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);"),
+        ], "#9001 = CARTESIAN_POINT('',(-5.,-12.,-17.));\n#9002 = CARTESIAN_POINT('',(-5.,-12.,17.));\n#9003 = CARTESIAN_POINT('',(-5.,12.,-17.));\n#9004 = CARTESIAN_POINT('',(-5.,12.,17.));\n");
+        let scene = Scene::of(&spline);
+        let body = spline.geometry[0].as_ref().unwrap();
+        let sides: Vec<_> = measure::faces(&scene, Filter::default()).into_iter().filter(|(_, f)| f.flags & RECOGNIZED != 0).collect();
+        assert_eq!((sides.len(), body.failed_faces()), (1, 0));
+        near(sides[0].1.area, 600.);
+        let about = measure::describe(&spline, &scene, sides[0].0).unwrap();
+        near(about["normal"][0].as_f64().unwrap(), -1.); // out of the material, as for any other plane
+        let edge = body.edges().iter().position(|e| e.flags & RECOGNIZED != 0).unwrap() as u32;
+        let middle = measure::point(&spline, &scene, Item::Spot(Id::Edge(0, edge), Spot::Middle)).unwrap().unwrap();
+        assert!(middle.0.distance(dvec3(-5., -10., 0.)) < 1e-6 && middle.1 == Basis::Recognized, "{middle:?}");
+    }
 }
 
 fn damaged_and_missing(folder: &Path) {

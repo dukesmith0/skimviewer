@@ -4,6 +4,7 @@ pub mod annotate;
 pub mod cache;
 pub mod camera;
 pub mod load;
+pub mod measure;
 pub mod model;
 pub mod render;
 pub mod shot;

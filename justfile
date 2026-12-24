@@ -25,6 +25,7 @@ test:
 # Pictures. Run after any change to drawing, then look at them. To accept new ones: just accept
 test-visual:
     cargo test --offline -q -p skimview-core --test visual
+    cargo test --offline -q -p skimviewer photos -- --ignored
 
 # Saves the pictures as references. Only after looking at every one
 accept:
@@ -37,6 +38,8 @@ fixtures: build
 # Crashing, hanging, lying and killed kernels, damaged files, memory limits, and no network
 test-safety:
     cargo test --offline -q -p skimview-core --test kernel
+    cargo test --offline -q -p skimview --test mcp -- --ignored
+    cargo test --offline -q -p skimviewer -- --ignored
     python benchmarks/kernel_check.py
     python tools/network_check.py
     cargo deny --offline check bans licenses sources

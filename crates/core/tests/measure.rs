@@ -1,0 +1,259 @@
+//! Known dimensions, from the tables alone. The kernel's distances are in kernel.rs.
+
+mod common;
+
+use common::{model, placed};
+use glam::{DAffine3, DQuat, DVec3, dvec3};
+use skimview_core::measure::{Basis, Filter, Item, Spot, Value, describe, faces, one, two};
+use skimview_core::model::{Id, Model};
+use skimview_core::render::Scene;
+
+fn value(values: &[Value], name: &str) -> f64 {
+    values.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("no {name} in {values:?}")).amount
+}
+
+fn is(values: &[Value], expected: &[(&str, f64)]) {
+    assert_eq!(values.iter().map(|v| v.name).collect::<Vec<_>>(), expected.iter().map(|e| e.0).collect::<Vec<_>>());
+    for (v, e) in values.iter().zip(expected) {
+        assert!((v.amount - e.1).abs() < 1e-6, "{}: {} instead of {}", v.name, v.amount, e.1);
+    }
+}
+
+fn face(model: &Model, scene: &Scene, kind: &str, normal: Option<DVec3>) -> Item {
+    let all = faces(scene, Filter { kind: Some(kind), ..Default::default() });
+    let points = |id: Id| normal.is_none_or(|n| {
+        let d = describe(model, scene, id).unwrap();
+        (0..3).all(|i| (d["normal"][i].as_f64().unwrap() - n[i]).abs() < 1e-9)
+    });
+    Item::Whole(all.iter().map(|f| f.0).find(|id| points(*id)).unwrap())
+}
+
+fn item(text: &str) -> Item {
+    text.parse().unwrap()
+}
+
+/// The edges of this kind in the first body.
+fn edges(model: &Model, kind: u32) -> Vec<Id> {
+    let all = model.geometry[0].as_ref().unwrap().edges().iter();
+    (0..).zip(all).filter(|(_, e)| e.kind == kind).map(|(i, _)| Id::Edge(0, i)).collect()
+}
+
+#[test]
+fn items_are_written_as_they_are_read() {
+    for text in ["b1", "b2.f3", "b1.e4", "b1.e4.start", "b1.e4.end", "b1.e4.middle", "b1.f3.center", "1,-2.5,0.001"] {
+        assert_eq!(item(text).to_string(), text);
+    }
+    assert_eq!(item("b1.e4.center"), Item::Spot(Id::Edge(0, 3), Spot::Center));
+    assert_eq!(item(" 1, 2 ,3 "), Item::Point(dvec3(1., 2., 3.), Basis::Exact));
+    for bad in ["", "b0", "b1.", "b1.center.center", ".center", "b1.e4center", "1,2", "1,2,3,4", "1,2,nan", "1,2,inf", "b1.v2"] {
+        assert!(bad.parse::<Item>().is_err(), "accepted {bad:?}");
+    }
+}
+
+#[test]
+fn single_items_match_their_known_sizes() {
+    let pi = std::f64::consts::PI;
+    let whole = |name: &str, kind: &str| {
+        let model = model(name);
+        let scene = Scene::of(&model);
+        one(&model, &scene, face(&model, &scene, kind, None)).unwrap()
+    };
+    is(&whole("cylinder", "cylinder"), &[("area", 200. * pi), ("radius", 5.), ("diameter", 10.)]);
+    is(&whole("sphere", "sphere"), &[("area", 576. * pi), ("radius", 12.), ("diameter", 24.)]);
+    is(&whole("torus", "torus"), &[("area", 400. * pi * pi), ("ring radius", 20.), ("tube radius", 5.)]);
+    assert!((value(&whole("cone", "cone"), "half angle") - 21.80140948635181).abs() < 1e-6);
+    assert!((value(&whole("inch_block", "cylinder"), "diameter") - 12.7).abs() < 1e-6);
+    assert!((value(&whole("tiny", "cylinder"), "diameter") - 0.04).abs() < 1e-6);
+    assert!((value(&whole("far_from_origin", "cylinder"), "radius") - 5.).abs() < 1e-6);
+
+    let block = model("block");
+    let scene = Scene::of(&block);
+    is(&one(&block, &scene, item("b1")).unwrap(), &[("X size", 10.), ("Y size", 20.), ("Z size", 30.)]);
+    let cylinder = model("cylinder");
+    let circle = one(&cylinder, &Scene::of(&cylinder), Item::Whole(edges(&cylinder, 2)[0])).unwrap();
+    is(&circle, &[("length", 10. * pi), ("radius", 5.), ("diameter", 10.)]);
+}
+
+/// STEP can place a part larger, or mirrored. What the tables say is then not what one sees.
+#[test]
+fn enlarged_and_mirrored_copies_have_their_own_sizes() {
+    let pi = std::f64::consts::PI;
+    let model = placed("cylinder", &[DAffine3::IDENTITY, DAffine3::from_scale(dvec3(-2., 2., 2.))]);
+    let scene = Scene::of(&model);
+    let sides = |radius: f64| faces(&scene, Filter { kind: Some("cylinder"), radius: Some(radius), ..Default::default() });
+    assert_eq!((sides(5.).len(), sides(10.).len()), (1, 1));
+    let side = sides(10.)[0].0;
+    is(&one(&model, &scene, Item::Whole(side)).unwrap(), &[("area", 800. * pi), ("radius", 10.), ("diameter", 20.)]);
+    let Id::Edge(_, circle) = edges(&model, 2)[0] else { unreachable!() };
+    is(&one(&model, &scene, Item::Whole(Id::Edge(1, circle))).unwrap(), &[("length", 20. * pi), ("radius", 10.), ("diameter", 20.)]);
+}
+
+#[test]
+fn a_size_is_not_exact_before_the_exact_box_is_there() {
+    let mut model = model("block");
+    assert!(Scene::of(&model).envelope(0).unwrap().2);
+    let body = model.geometry[0].as_mut().unwrap();
+    (body.header.stage, body.header.low, body.header.high) = (1, [0.; 3], [0.; 3]);
+    assert!(!Scene::of(&model).envelope(0).unwrap().2);
+}
+
+/// Far away, their endless lines cross. That says nothing about the holes.
+#[test]
+fn nearly_parallel_axes_have_no_distance() {
+    let model = placed("cylinder", &[DAffine3::IDENTITY, DAffine3::from_rotation_translation(DQuat::from_rotation_y(2e-6), dvec3(50., 0., 0.))]);
+    let scene = Scene::of(&model);
+    let sides = faces(&scene, Filter { kind: Some("cylinder"), ..Default::default() });
+    let found = two(&model, &scene, Item::Whole(sides[0].0), Item::Whole(sides[1].0)).unwrap();
+    assert_eq!(found.values.iter().map(|v| v.name).collect::<Vec<_>>(), ["angle"]);
+}
+
+#[test]
+fn a_spline_that_is_a_cylinder_says_so() {
+    let model = model("spline_cylinder");
+    let scene = Scene::of(&model);
+    let side = one(&model, &scene, face(&model, &scene, "cylinder", None)).unwrap();
+    assert!((value(&side, "radius") - 5.).abs() < 1e-6, "{side:?}");
+    // OCCT's area of a spline is never sure.
+    assert_eq!(side.iter().map(|v| v.basis).collect::<Vec<_>>(), [Basis::Fitted, Basis::Recognized, Basis::Recognized]);
+    let ends = faces(&scene, Filter { kind: Some("plane"), ..Default::default() });
+    assert_eq!(ends.len(), 2);
+    for (id, _) in ends {
+        let area = one(&model, &scene, Item::Whole(id)).unwrap()[0];
+        // Shown as "about": the tolerance that OCCT gets here is 0.1 %.
+        assert_eq!(area.basis, Basis::Fitted);
+        assert!((area.amount / (25. * std::f64::consts::PI) - 1.).abs() < 1e-3, "{area:?}");
+    }
+}
+
+#[test]
+fn angles_and_distances_between_planes() {
+    let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_rotation_z(45f64.to_radians())]);
+    let scene = Scene::of(&model);
+    let of = |body: u32, n: DVec3| {
+        let all = faces(&scene, Filter { body: Some(body), ..Default::default() });
+        let id = all.iter().map(|f| f.0).find(|id| (0..3).all(|i| (describe(&model, &scene, *id).unwrap()["normal"][i].as_f64().unwrap() - n[i]).abs() < 1e-9));
+        Item::Whole(id.unwrap())
+    };
+    is(&two(&model, &scene, of(0, DVec3::X), of(0, DVec3::NEG_X)).unwrap().values, &[("angle", 0.), ("plane distance", 10.)]);
+    is(&two(&model, &scene, of(0, DVec3::Z), of(0, DVec3::NEG_Z)).unwrap().values, &[("angle", 0.), ("plane distance", 30.)]);
+    is(&two(&model, &scene, of(0, DVec3::X), of(0, DVec3::Y)).unwrap().values, &[("angle", 90.)]);
+    let slanted = dvec3(1., 1., 0.).normalize();
+    is(&two(&model, &scene, of(0, DVec3::X), of(1, slanted)).unwrap().values, &[("angle", 45.)]);
+
+    // The planes are 4 mm apart. The faces are not above each other, so the kernel must say how far those are apart.
+    let plates = common::model("trimmed_distance");
+    let scene = Scene::of(&plates);
+    let of = |body: u32, up: f64| {
+        let all = faces(&scene, Filter { body: Some(body), kind: Some("plane"), radius: None });
+        Item::Whole(all.iter().map(|f| f.0).find(|id| (describe(&plates, &scene, *id).unwrap()["normal"][2].as_f64().unwrap() - up).abs() < 1e-9).unwrap())
+    };
+    let found = two(&plates, &scene, of(0, 1.), of(1, -1.)).unwrap();
+    is(&found.values, &[("angle", 0.), ("plane distance", 4.)]);
+    assert!(found.closest.is_none());
+}
+
+#[test]
+fn axes_of_moved_and_turned_copies() {
+    let turned = DAffine3::from_rotation_translation(DQuat::from_rotation_x(90f64.to_radians()), dvec3(40., 0., 0.));
+    let model = placed("cylinder", &[DAffine3::IDENTITY, DAffine3::from_translation(dvec3(30., 40., 7.)), turned, DAffine3::from_translation(dvec3(0., 0., 50.))]);
+    let scene = Scene::of(&model);
+    let sides = faces(&scene, Filter { kind: Some("cylinder"), ..Default::default() });
+    assert_eq!(sides.len(), 4);
+    let to = |i: usize| two(&model, &scene, Item::Whole(sides[0].0), Item::Whole(sides[i].0)).unwrap().values;
+    is(&to(1), &[("angle", 0.), ("axis distance", 50.)]);
+    is(&to(2), &[("angle", 90.), ("axis distance", 40.)]);
+    is(&to(3), &[("angle", 0.), ("axis distance", 0.)]);
+
+    // Two holes: from center to center.
+    let circles = edges(&model, 2);
+    let far = Id::Edge(1, match circles[0] { Id::Edge(_, i) => i, _ => unreachable!() });
+    let found = two(&model, &scene, Item::Whole(circles[0]), Item::Whole(far)).unwrap();
+    is(&found.values, &[("center distance", dvec3(30., 40., 7.).length()), ("angle", 0.), ("axis distance", 50.)]);
+    let found = two(&model, &scene, Item::Spot(circles[0], Spot::Center), Item::Spot(far, Spot::Center)).unwrap();
+    let [a, b] = found.closest.unwrap();
+    assert!((a.distance(b) - dvec3(30., 40., 7.).length()).abs() < 1e-9 && found.values.is_empty());
+}
+
+#[test]
+fn points_and_straight_edges_need_no_kernel() {
+    let model = model("block");
+    let scene = Scene::of(&model);
+    let lines = edges(&model, 1);
+    assert_eq!(lines.len(), 12);
+    for &a in &lines {
+        for spot in [Spot::Start, Spot::Middle, Spot::End] {
+            let along = two(&model, &scene, Item::Spot(a, spot), Item::Whole(a)).unwrap();
+            let [p, q] = along.closest.unwrap();
+            assert!(p.distance(q) < 1e-9);
+        }
+        for &b in lines.iter().filter(|b| **b != a) {
+            let [p, q] = two(&model, &scene, Item::Whole(a), Item::Whole(b)).unwrap().closest.unwrap();
+            // The same, found the slow way.
+            let ends = |id| [Spot::Start, Spot::End].map(|s| one(&model, &scene, Item::Spot(id, s)).unwrap()).map(|v| dvec3(v[0].amount, v[1].amount, v[2].amount));
+            let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
+            let steps = || (0..=20).map(|i| f64::from(i) / 20.);
+            let slow = steps().flat_map(|s| steps().map(move |t| a0.lerp(a1, s).distance(b0.lerp(b1, t)))).fold(f64::MAX, f64::min);
+            assert!((p.distance(q) - slow).abs() < 1e-9, "{a} to {b}: {} instead of {slow}", p.distance(q));
+        }
+    }
+    // Lines that cross in the middle, seen from above, 30 mm apart.
+    let crossed = placed("block", &[DAffine3::IDENTITY, DAffine3::from_rotation_z(90f64.to_radians())]);
+    let scene = Scene::of(&crossed);
+    let slow: f64 = 0.;
+    let nearest = |a: u32, b: u32| two(&crossed, &scene, Item::Whole(Id::Edge(0, a)), Item::Whole(Id::Edge(1, b))).unwrap().closest.unwrap();
+    assert!((0..12).flat_map(|a| (0..12).map(move |b| (a, b))).any(|(a, b)| (nearest(a, b)[0].distance(nearest(a, b)[1]) - slow).abs() < 1e-9));
+}
+
+#[test]
+fn what_rounding_leaves_over_is_no_distance() {
+    let model = model("block");
+    let near = |x: f64| two(&model, &Scene::of(&model), Item::Point(DVec3::X, Basis::Exact), Item::Point(dvec3(1. + x, 0., 0.), Basis::Exact)).unwrap();
+    let distance = |x: f64| { let found = near(x); skimview_core::measure::apart(found.closest.unwrap(), found.basis).amount };
+    assert_eq!(distance(1e-12), 0.);
+    assert!((distance(1e-6) - 1e-6).abs() < 1e-12);
+}
+
+#[test]
+fn the_middle_of_a_circle_is_on_the_other_side() {
+    let model = model("cylinder");
+    let scene = Scene::of(&model);
+    let circle = edges(&model, 2)[0];
+    let at = |spot| {
+        let v = one(&model, &scene, Item::Spot(circle, spot)).unwrap();
+        dvec3(v[0].amount, v[1].amount, v[2].amount)
+    };
+    assert!(at(Spot::Start).distance(at(Spot::End)) < 1e-9);
+    assert!((at(Spot::Start).distance(at(Spot::Middle)) - 10.).abs() < 1e-9);
+    assert!((at(Spot::Start).distance(at(Spot::Center)) - 5.).abs() < 1e-9);
+}
+
+#[test]
+fn what_cannot_be_measured_is_said_in_words() {
+    let block = model("block");
+    let scene = Scene::of(&block);
+    let ask = |a: &str, b: &str| two(&block, &scene, item(a), item(b)).map(|_| ()).unwrap_err();
+    assert_eq!(ask("b1.f1", "b1.f1"), "These two are the same");
+    assert!(ask("b1.f1", "b1.f99").contains("Body b1 has f1 to f6"));
+    assert!(ask("b1", "b2").contains("This file has only b1."));
+    assert!(ask("b1.f1.center", "b1").contains("b1.f1 has no such point"));
+    assert!(ask("b1.start", "b1").contains("b1 has no such point"));
+    assert!(ask("b1.e1.center", "b1").contains("no exact center"));
+    assert!(describe(&block, &scene, Id::Edge(0, 0)).unwrap_err().contains("not a face"));
+    // Still loading.
+    let coarse = Model::new(block.structure.clone());
+    assert!(one(&coarse, &Scene::of(&coarse), item("b1.f1")).unwrap_err().contains("still loading"));
+}
+
+#[test]
+fn faces_by_kind_and_radius() {
+    let model = model("nested_assembly_colors");
+    let scene = Scene::of(&model);
+    let all = faces(&scene, Filter::default());
+    assert_eq!(all.len(), scene.instances.iter().map(|i| model.geometry[i.body].as_ref().unwrap().faces().len()).sum::<usize>());
+    let round = faces(&scene, Filter { kind: Some("cylinder"), ..Default::default() });
+    let radius = round[0].1.radius;
+    let same = faces(&scene, Filter { radius: Some(radius + 0.0009), ..Default::default() });
+    assert!(!same.is_empty() && same.iter().all(|f| (f.1.radius - radius).abs() < 1e-9 && f.1.kind == 2));
+    assert!(faces(&scene, Filter { radius: Some(radius + 0.01), ..Default::default() }).iter().all(|f| f.1.radius != radius));
+    assert!(faces(&scene, Filter { body: Some(99), ..Default::default() }).is_empty());
+}

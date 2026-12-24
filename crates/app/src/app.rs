@@ -1,0 +1,795 @@
+//! What is open and how it is shown. Nothing here draws, so the fast tests cover it.
+
+use crate::settings::Settings;
+use glam::{DMat3, DVec2, DVec3};
+use skimview_core::annotate::{millimeters, number};
+use skimview_core::camera::{Camera, Up, extent};
+use skimview_core::load::{self, Event, Kernel};
+use skimview_core::measure::{self, Basis, Item, Kind, Two, Value};
+use skimview_core::model::{FINE, Id, Model, Structure};
+use skimview_core::render::{Colors, Floor, Scene, Show, Style, View};
+use skimview_core::shot;
+use std::cell::RefCell;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use windows::Win32::UI::Shell::StrCmpLogicalW;
+use windows::core::HSTRING;
+
+pub const EXTENSIONS: [&str; 2] = ["step", "stp"];
+
+/// From the thread that reads a file.
+enum Message {
+    Event(Event),
+    Done(Result<Model, String>),
+}
+
+/// A file that is being read. Dropping this stops the work.
+pub struct Loading {
+    pub path: PathBuf,
+    messages: Receiver<Message>,
+    /// Its first part has arrived and is shown.
+    arrived: bool,
+}
+
+pub struct Document {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub model: Model,
+    pub scene: Scene,
+    pub collapsed: Vec<bool>,
+    /// For each part: how deep it is in the tree, and the first one after it that is not inside it.
+    pub levels: Vec<usize>,
+    pub ends: Vec<usize>,
+    pub failed_faces: usize,
+    /// Everything has arrived. If not, and nothing is loading any more, some of it is missing.
+    pub complete: bool,
+    /// The graphics card has no room for it. Trying again for every picture would only freeze the window.
+    pub too_large: bool,
+    /// Goes up when bodies arrive, or are shown or hidden.
+    revision: u32,
+    extent: Memo<u32, Option<(DVec3, DVec3)>>,
+    envelope: Memo<(u32, u32), Option<Envelope>>,
+    size: Memo<u32, Option<Envelope>>,
+}
+
+/// Lowest and highest corner, and whether they are exact.
+type Envelope = (DVec3, DVec3, bool);
+
+/// Remembers the last answer until the question changes, because panels are drawn from new for every picture.
+struct Memo<K, V>(RefCell<Option<(K, V)>>);
+
+impl<K: PartialEq, V: Clone> Memo<K, V> {
+    fn get(&self, key: K, work: impl FnOnce() -> V) -> V {
+        let mut last = self.0.borrow_mut();
+        match &*last {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => last.insert((key, work())).1.clone(),
+        }
+    }
+}
+
+impl Document {
+    pub fn new(path: PathBuf, model: Model) -> Self {
+        let nodes = &model.structure.nodes;
+        let mut levels: Vec<usize> = Vec::with_capacity(nodes.len());
+        let mut ends: Vec<usize> = (1..=nodes.len()).collect();
+        for node in nodes {
+            levels.push(usize::try_from(node.parent).map_or(0, |p| levels[p] + 1));
+        }
+        for (i, node) in nodes.iter().enumerate().rev() {
+            if let Ok(parent) = usize::try_from(node.parent) {
+                ends[parent] = ends[parent].max(ends[i]);
+            }
+        }
+        let scene = Scene::of(&model);
+        let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let (extent, envelope, size) = (Memo(RefCell::default()), Memo(RefCell::default()), Memo(RefCell::default()));
+        let complete = model.check_complete().is_ok();
+        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, too_large: false, revision: 0, extent, envelope, size, model, scene };
+        this.count_failed();
+        this
+    }
+
+    fn count_failed(&mut self) {
+        self.failed_faces = shot::failed_faces(&self.model, &self.scene).len();
+    }
+
+    /// The parts that the tree shows now, from top to bottom.
+    pub fn rows(&self) -> Vec<usize> {
+        let mut rows = Vec::new();
+        let mut i = 0;
+        while i < self.ends.len() {
+            rows.push(i);
+            i = if self.collapsed[i] { self.ends[i] } else { i + 1 };
+        }
+        rows
+    }
+
+    /// Every body at or below this part of the tree.
+    pub fn bodies(&self, node: usize) -> Range<u32> {
+        let first = |node: usize| self.scene.instances.partition_point(|i| i.node < node) as u32;
+        first(node)..first(self.ends[node])
+    }
+
+    pub fn finished(&self) -> usize {
+        self.model.geometry.iter().flatten().filter(|g| g.header.stage == FINE).count()
+    }
+
+    /// Around all that is shown.
+    fn extent(&self) -> Option<(DVec3, DVec3)> {
+        self.extent.get(self.revision, || extent(self.scene.points(&[])))
+    }
+
+    pub fn envelope(&self, body: u32) -> Option<Envelope> {
+        self.envelope.get((self.revision, body), || self.scene.envelope(body))
+    }
+
+    /// The box around all that is shown. Before everything is there, it would only be the size of some of it.
+    pub fn size(&self) -> Option<Envelope> {
+        if self.complete { self.size.get(self.revision, || shot::shown_envelope(&self.scene)) } else { None }
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Show)) {
+        let mut show = self.scene.show().clone();
+        edit(&mut show);
+        self.revision += u32::from(show.hidden != self.scene.show().hidden);
+        self.scene.set_show(show);
+    }
+}
+
+/// What dragging with the left button does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Pan,
+    ZoomBox,
+    /// Clicks choose what to measure. Dragging rotates.
+    Measure,
+}
+
+/// What the measuring tool has found out about one or two items.
+#[derive(Default)]
+pub struct Measurement {
+    pub items: Vec<Item>,
+    pub values: Vec<Value>,
+    pub problem: Option<String>,
+    /// The nearest points of two items.
+    pub closest: Option<[DVec3; 2]>,
+    waiting: Option<Waiting>,
+}
+
+/// For the kernel. Dropping this stops it.
+struct Waiting {
+    answer: Receiver<Result<[DVec3; 2], String>>,
+    basis: Basis,
+    _wanted: Arc<()>,
+}
+
+impl Measurement {
+    pub fn busy(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    fn found(&mut self, points: [DVec3; 2], basis: Basis) {
+        self.values.insert(0, measure::apart(points, basis));
+        self.closest = Some(points);
+    }
+}
+
+pub struct App {
+    pub document: Option<Document>,
+    pub loading: Option<Loading>,
+    pub error: Option<String>,
+    pub camera: Camera,
+    /// The user has moved the camera. Until then it follows the model.
+    pub touched: bool,
+    /// What the camera was last fitted to.
+    fitted: Option<(u32, [u32; 4], f32, DMat3)>,
+    /// The last file that was asked for, also if it could not be opened.
+    last: Option<PathBuf>,
+    /// There may be texts in letters that have not been needed before.
+    pub new_texts: bool,
+    /// Where the 3D view is in the window: left, top, width and height in pixels.
+    pub place: [u32; 4],
+    /// Pixels per point.
+    pub scale: f32,
+    pub style: Style,
+    pub colors: Colors,
+    pub edges: bool,
+    pub floor: bool,
+    pub up: Up,
+    pub inches: bool,
+    pub tool: Tool,
+    pub measurement: Measurement,
+    pub selection: Vec<Id>,
+    /// Scroll the tree to this part.
+    pub reveal: Option<usize>,
+    pub keep_cube: bool,
+    pub sidebar: bool,
+    pub settings: Settings,
+    /// Makes the window call `receive`, from any thread.
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl App {
+    pub fn new(settings: Settings, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            document: None,
+            loading: None,
+            error: None,
+            camera: home(Up::Z),
+            touched: false,
+            fitted: None,
+            last: None,
+            new_texts: true,
+            place: [0, 0, 1, 1],
+            scale: 1.,
+            style: Style::Solid,
+            colors: Colors::Standard,
+            edges: true,
+            floor: false,
+            up: Up::Z,
+            inches: false,
+            tool: Tool::Select,
+            measurement: Measurement::default(),
+            selection: Vec::new(),
+            reveal: None,
+            keep_cube: false,
+            sidebar: true,
+            settings,
+            wake,
+        }
+    }
+
+    /// What is open stays on screen until the first part of the new file is there.
+    pub fn open(&mut self, path: PathBuf) {
+        let file = path.clone();
+        self.start(path, move |on| load::open(&file, true, on));
+    }
+
+    fn start(&mut self, path: PathBuf, read: impl FnOnce(&mut dyn FnMut(Event) -> bool) -> Result<Model, String> + Send + 'static) {
+        let (sender, messages) = channel();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let result = read(&mut |event| {
+                let news = !matches!(event, Event::Waiting);
+                let wanted = sender.send(Message::Event(event)).is_ok();
+                if news {
+                    wake();
+                }
+                wanted
+            });
+            let _ = sender.send(Message::Done(result));
+            wake();
+        });
+        if let (Some(Loading { arrived: true, .. }), Some(document)) = (&self.loading, &mut self.document) {
+            document.count_failed(); // it stays on screen as far as it got
+        }
+        self.error = None;
+        self.new_texts = true;
+        self.last = Some(path.clone());
+        self.loading = Some(Loading { path, messages, arrived: false });
+    }
+
+    /// Takes in what has arrived since the last time.
+    pub fn receive(&mut self) {
+        let answer = self.measurement.waiting.as_ref().and_then(|w| Some((w.answer.try_recv().ok()?, w.basis)));
+        if let Some((answer, basis)) = answer {
+            self.measurement.waiting = None;
+            match answer {
+                Ok(points) => self.measurement.found(points, basis),
+                Err(problem) => self.measurement.problem = Some(problem),
+            }
+        }
+        let Some(loading) = &self.loading else { return };
+        let messages: Vec<Message> = loading.messages.try_iter().collect();
+        for message in messages {
+            let Some(loading) = &mut self.loading else { return };
+            let (path, arrived) = (loading.path.clone(), loading.arrived);
+            match message {
+                Message::Event(Event::Waiting) => {}
+                Message::Event(Event::Structure(structure)) => {
+                    loading.arrived = true;
+                    self.show(path, Model::new(structure));
+                }
+                Message::Event(Event::Body(geometry)) => {
+                    if let Some(document) = &mut self.document {
+                        document.scene.add(geometry.clone());
+                        document.revision += 1;
+                        let body = geometry.header.body as usize;
+                        document.model.geometry[body] = Some(geometry);
+                    }
+                }
+                Message::Done(Ok(model)) => {
+                    self.loading = None;
+                    match &mut self.document {
+                        Some(document) if arrived => {
+                            document.model = model;
+                            document.complete = true;
+                            document.count_failed();
+                            let items = std::mem::take(&mut self.measurement.items);
+                            self.measure(items); // some of it may have been missing
+                        }
+                        _ => self.show(path, model),
+                    }
+                }
+                Message::Done(Err(error)) => {
+                    self.loading = None;
+                    self.error = Some(error);
+                    self.new_texts = true;
+                    if let (true, Some(document)) = (arrived, &mut self.document) {
+                        document.count_failed();
+                    }
+                }
+            }
+        }
+    }
+
+    fn show(&mut self, path: PathBuf, model: Model) {
+        self.settings.opened(&path);
+        self.document = Some(Document::new(path, model));
+        self.selection.clear();
+        self.measurement = Measurement::default();
+        self.reveal = None;
+        self.camera = home(self.up);
+        self.touched = false;
+        self.fitted = None;
+        self.new_texts = true;
+        self.refresh();
+    }
+
+    /// "Loading 34 of 91 bodies"
+    pub fn progress(&self) -> Option<String> {
+        let loading = self.loading.as_ref()?;
+        let name = loading.path.file_name().unwrap_or_default().to_string_lossy();
+        Some(match &self.document {
+            Some(d) if loading.arrived => format!("Loading {} of {} bodies", d.finished(), d.model.geometry.len()),
+            _ => format!("Opening {name}"),
+        })
+    }
+
+    /// What people must know about this file. Always on screen.
+    pub fn warnings(&self) -> Vec<String> {
+        let Some(document) = &self.document else { return Vec::new() };
+        let mut out = document.model.structure.warnings();
+        if !document.complete && !self.loading.as_ref().is_some_and(|l| l.arrived) {
+            out.push(format!("Not everything was loaded: {} of {} bodies are here", document.finished(), document.model.geometry.len()));
+        }
+        match document.failed_faces {
+            0 => {}
+            1 => out.push("1 face could not be displayed".into()),
+            n => out.push(format!("{n} faces could not be displayed")),
+        }
+        out
+    }
+
+    /// The file before or after the last one in its folder, in the order that Explorer shows them.
+    pub fn neighbour(&self, step: isize) -> Option<PathBuf> {
+        let open = std::path::absolute(self.last.as_ref()?).ok()?;
+        let mut names: Vec<_> = std::fs::read_dir(open.parent()?).ok()?.flatten().map(|e| e.file_name()).filter(|name| readable(Path::new(name))).collect();
+        names.sort_by(|a, b| {
+            // SAFETY: both strings end in a zero and outlive the call.
+            unsafe { StrCmpLogicalW(&HSTRING::from(a.as_os_str()), &HSTRING::from(b.as_os_str())) }.cmp(&0)
+        });
+        let now = names.iter().position(|name| name.eq_ignore_ascii_case(open.file_name().unwrap_or_default()))?;
+        names.get(now.checked_add_signed(step)?).map(|name| open.with_file_name(name))
+    }
+
+    pub fn select(&mut self, ids: Vec<Id>) {
+        self.selection = ids;
+        self.refresh();
+    }
+
+    /// Adds it, or takes it away if it is there already.
+    pub fn toggle(&mut self, id: Id) {
+        match self.selection.iter().position(|&s| s == id) {
+            Some(i) => _ = self.selection.remove(i),
+            None => self.selection.push(id),
+        }
+        self.refresh();
+    }
+
+    pub fn use_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.measure(Vec::new());
+    }
+
+    /// Replaces what was measured before.
+    pub fn measure(&mut self, items: Vec<Item>) {
+        self.measurement = Measurement { items, ..Default::default() };
+        self.measurement.problem = self.work_out().err();
+        self.refresh();
+    }
+
+    fn work_out(&mut self) -> Result<(), String> {
+        let (Some(document), now) = (&self.document, &mut self.measurement) else { return Ok(()) };
+        let (model, scene) = (&document.model, &document.scene);
+        let (a, b) = match now.items[..] {
+            [item] => return measure::one(model, scene, item).map(|values| now.values = values),
+            [a, b] => (a, b),
+            _ => return Ok(()),
+        };
+        let Two { closest, basis, values } = measure::two(model, scene, a, b)?;
+        now.values = values;
+        if let Some(points) = closest {
+            now.found(points, basis);
+            return Ok(());
+        }
+        if !document.complete {
+            return Err(if self.loading.is_some() { "The distance comes when the file is loaded" } else { "The file was not read to the end, so this distance cannot be measured" }.into());
+        }
+        let question = measure::question(model, scene, a, b)?;
+        let (path, exact, wake) = (document.path.clone(), model.exact.clone(), self.wake.clone());
+        let (sender, answer) = channel();
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        std::thread::spawn(move || {
+            let still = || still.strong_count() > 0;
+            let exact = load::exact(&path, exact.as_deref(), &mut |_| still());
+            let _ = sender.send(exact.and_then(|exact| measure::ask(&Kernel::find()?, &exact, &question, &mut || still())));
+            wake();
+        });
+        now.waiting = Some(Waiting { answer, basis, _wanted: wanted });
+        Ok(())
+    }
+
+    /// Shows the part of the tree that this belongs to.
+    pub fn show_in_tree(&mut self, id: Id) {
+        let Some(document) = &mut self.document else { return };
+        let node = document.scene.instances[id.body() as usize].node;
+        let mut above = node;
+        while let Ok(parent) = usize::try_from(document.model.structure.nodes[above].parent) {
+            document.collapsed[parent] = false;
+            above = parent;
+        }
+        self.reveal = Some(node);
+    }
+
+    pub fn set_hidden(&mut self, bodies: impl IntoIterator<Item = u32>, hidden: bool) {
+        self.change_hidden(|all| bodies.into_iter().for_each(|b| all[b as usize] = hidden));
+    }
+
+    pub fn isolate(&mut self, bodies: impl IntoIterator<Item = u32>) {
+        self.change_hidden(|all| {
+            all.fill(true);
+            bodies.into_iter().for_each(|b| all[b as usize] = false);
+        });
+    }
+
+    pub fn show_all(&mut self) {
+        self.change_hidden(|all| all.fill(false));
+    }
+
+    fn change_hidden(&mut self, edit: impl FnOnce(&mut Vec<bool>)) {
+        self.touched = true; // the rest should stay where it is
+        if let Some(document) = &mut self.document {
+            document.change(|show| edit(&mut show.hidden));
+        }
+    }
+
+    /// Call this after changing the selection or the colors.
+    pub fn refresh(&mut self) {
+        if let Some(document) = &mut self.document {
+            let measured = || self.measurement.items.iter().filter_map(|item| if let Item::Whole(id) = item { Some(*id) } else { None });
+            document.change(|show| {
+                show.highlighted = if self.tool == Tool::Measure { measured().collect() } else { self.selection.clone() };
+                show.colors = self.colors;
+            });
+        }
+    }
+
+    /// Looks from another direction, at everything that is shown.
+    pub fn look(&mut self, from: Camera) {
+        self.camera = from;
+        self.fit();
+    }
+
+    pub fn home(&mut self) {
+        self.look(home(self.up));
+    }
+
+    pub fn fit(&mut self) {
+        self.touched = false;
+        self.fitted = None;
+    }
+
+    pub fn set_up(&mut self, up: Up) {
+        if up != self.up {
+            self.up = up;
+            self.home();
+        }
+    }
+
+    /// Keeps everything in the picture, unless the user has moved the camera.
+    pub fn follow(&mut self) {
+        let Some(document) = &self.document else { return };
+        // Moving around before there is anything to see would leave the camera far too close.
+        self.touched &= document.model.geometry.iter().any(Option::is_some);
+        let now = Some((document.revision, self.place, self.scale, self.camera.axes));
+        if !self.touched && self.fitted != now {
+            self.fitted = now;
+            let [width, height] = [self.place[2], self.place[3]].map(f64::from);
+            // The bar at the bottom should not cover the model, and it looks best in the middle.
+            let free = (height - 2. * BAR * f64::from(self.scale)).max(height / 2.);
+            self.camera.fit(document.scene.points(&[]), width / free);
+            self.camera.height *= height / free;
+        }
+    }
+
+    /// The middle of what is shown.
+    pub fn middle(&self) -> DVec3 {
+        let around = self.document.as_ref().and_then(Document::extent);
+        around.map_or(self.camera.target, |(low, high)| (low + high) / 2.)
+    }
+
+    pub fn pixel(&self, x: f32, y: f32) -> DVec2 {
+        DVec2::new(f64::from(x * self.scale) - f64::from(self.place[0]), f64::from(y * self.scale) - f64::from(self.place[1]))
+    }
+
+    pub fn view(&self) -> View {
+        let [_, _, width, height] = self.place;
+        let floor = self.document.as_ref().filter(|_| self.floor).and_then(|d| floor(d.extent()?, self.up));
+        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor }
+    }
+
+    pub fn length(&self, mm: f64) -> String {
+        if self.inches { format!("{} in", number(mm / 25.4, 4)) } else { millimeters(mm) }
+    }
+
+    pub fn value(&self, value: &Value) -> String {
+        let amount = match value.kind {
+            Kind::Length => self.length(value.amount),
+            Kind::Area => self.area(value.amount),
+            Kind::Angle => format!("{}°", number(value.amount, 3)),
+        };
+        match value.basis {
+            Basis::Exact => amount,
+            Basis::Recognized => format!("{amount} (recognized)"),
+            Basis::Fitted => format!("about {amount}"),
+        }
+    }
+
+    pub fn area(&self, mm2: f64) -> String {
+        if self.inches { format!("{} in²", number(mm2 / 25.4 / 25.4, 4)) } else { format!("{} mm²", number(mm2, 3)) }
+    }
+}
+
+/// How bright each color is, as light and not as stored.
+pub const BACKGROUND: [f32; 3] = [0.105, 0.112, 0.125];
+
+/// What the bar at the bottom needs, in points.
+const BAR: f64 = 54.;
+
+fn home(up: Up) -> Camera {
+    Camera::named("iso").expect("a view with that name").with_up(up)
+}
+
+pub fn readable(path: &Path) -> bool {
+    path.extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x.eq_ignore_ascii_case(e)))
+}
+
+fn floor((low, high): (DVec3, DVec3), up: Up) -> Option<Floor> {
+    let size = low.distance(high);
+    if size <= 0. {
+        return None;
+    }
+    // 1, 2 or 5 times a power of ten, about ten to the model.
+    let power = 10f64.powf((size / 10.).log10().floor());
+    let cell = [5., 2., 1.].into_iter().map(|n| n * power).find(|&c| c <= size / 10.).unwrap_or(power);
+    let middle = (low + high) / 2.;
+    // On a line, so that the lines are at round numbers.
+    let line = |v: f64| (v / cell).round() * cell;
+    Some(match up {
+        Up::Z => Floor { middle: DVec3::new(line(middle.x), line(middle.y), low.z), cell: [DVec3::X * cell, DVec3::Y * cell], reach: size * 1.5 / cell },
+        Up::Y => Floor { middle: DVec3::new(line(middle.x), low.y, line(middle.z)), cell: [DVec3::Z * cell, DVec3::X * cell], reach: size * 1.5 / cell },
+    })
+}
+
+/// A name for people, also if the file has none.
+pub fn name_of(structure: &Structure, node: usize) -> &str {
+    let node = &structure.nodes[node];
+    let part = usize::try_from(node.body).map_or("", |b| structure.bodies[b].name.as_str());
+    short([node.name.as_str(), part].into_iter().find(|n| !n.trim().is_empty()).unwrap_or("(no name)"))
+}
+
+/// Laying out a text of megabytes, which a file may well contain, would take minutes.
+pub fn short(text: &str) -> &str {
+    text.char_indices().nth(1000).map_or(text, |(end, _)| &text[..end])
+}
+
+/// Every text of the file that the panels can show.
+pub fn texts(structure: &Structure) -> impl Iterator<Item = &String> {
+    let file = &structure.file;
+    let properties = structure.bodies.iter().flat_map(|b| b.properties.iter().flat_map(|(name, value)| [name, value]));
+    let parts = structure.bodies.iter().flat_map(|b| [&b.name, &b.part_id, &b.description, &b.material].into_iter().chain(&b.layers));
+    [&file.name, &file.description, &file.author, &file.organization, &file.system, &file.preprocessor].into_iter().chain(structure.nodes.iter().map(|n| &n.name)).chain(parts).chain(properties)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::sync::mpsc::Sender;
+    use std::time::{Duration, Instant};
+
+    fn model(name: &str) -> Model {
+        let path = format!("{}/../core/tests/fixtures/{name}.skim", env!("CARGO_MANIFEST_DIR"));
+        load::open(path.as_ref(), false, &mut |_| true).unwrap()
+    }
+
+    fn app() -> App {
+        App { place: [0, 0, 640, 480], ..App::new(Settings::default(), Arc::new(|| ())) }
+    }
+
+    /// Opens a file whose events the test sends itself.
+    fn opening(app: &mut App, name: &str) -> Sender<Result<Event, Result<Model, String>>> {
+        let (sender, events) = channel();
+        app.start(name.into(), move |on| {
+            for event in events {
+                match event {
+                    Ok(event) => {
+                        if !on(event) {
+                            break;
+                        }
+                    }
+                    Err(result) => return result,
+                }
+            }
+            Err("stopped".into())
+        });
+        sender
+    }
+
+    fn until(app: &mut App, done: impl Fn(&App) -> bool) {
+        let began = Instant::now();
+        while !done(app) {
+            assert!(began.elapsed() < Duration::from_secs(5), "nothing arrived");
+            app.receive();
+            std::thread::yield_now();
+        }
+        app.follow();
+    }
+
+    pub fn opened(name: &str) -> App {
+        let mut app = app();
+        opening(&mut app, name).send(Err(Ok(model(name)))).unwrap();
+        until(&mut app, |a| a.document.is_some());
+        app
+    }
+
+    #[test]
+    fn arriving_bodies_move_the_camera_until_it_is_touched() {
+        let (mut app, model) = (app(), model("nested_assembly_colors"));
+        let bodies: Vec<_> = model.geometry.iter().flatten().cloned().collect();
+        let events = opening(&mut app, "a.step");
+        let count = |n: usize| move |a: &App| a.document.as_ref().is_some_and(|d| d.finished() == n);
+        events.send(Ok(Event::Structure(model.structure.clone()))).unwrap();
+        until(&mut app, count(0));
+        assert_eq!(app.progress().unwrap(), format!("Loading 0 of {} bodies", bodies.len()));
+        app.touched = true; // too early to count
+        app.follow();
+        let empty = app.camera;
+        events.send(Ok(Event::Body(bodies[0].clone()))).unwrap();
+        until(&mut app, count(1));
+        assert_ne!(app.camera, empty);
+        assert_eq!(app.warnings(), [""; 0]);
+        app.touched = true;
+        let mine = app.camera;
+        events.send(Ok(Event::Body(bodies[1].clone()))).unwrap();
+        until(&mut app, count(2));
+        assert_eq!(app.camera, mine);
+        events.send(Err(Ok(model))).unwrap();
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!(app.camera, mine);
+        assert!(app.document.unwrap().model.summary.envelope.is_some());
+    }
+
+    #[test]
+    fn nothing_of_an_earlier_file_arrives_after_a_new_one_is_opened() {
+        let (mut app, model) = (app(), model("nested_assembly_colors"));
+        let first = opening(&mut app, "first.step");
+        first.send(Ok(Event::Structure(model.structure.clone()))).unwrap();
+        until(&mut app, |a| a.document.is_some());
+        let second = opening(&mut app, "second.step");
+        // What was shown stays until the new file has something to show.
+        assert_eq!(app.document.as_ref().unwrap().path, Path::new("first.step"));
+        // The thread that reads the first file is told to stop at its next event.
+        let began = Instant::now();
+        while first.send(Ok(Event::Waiting)).is_ok() {
+            assert!(began.elapsed() < Duration::from_secs(5), "the first file is still being read");
+        }
+        second.send(Err(Err("no good".into()))).unwrap();
+        until(&mut app, |a| a.error.is_some());
+        assert_eq!((app.error.as_deref(), app.loading.is_none()), (Some("no good"), true));
+        assert_eq!(app.document.as_ref().unwrap().path, Path::new("first.step"));
+        // What is left of the first file must not look finished.
+        assert_eq!(app.warnings(), ["Not everything was loaded: 0 of 2 bodies are here"]);
+    }
+
+    #[test]
+    fn a_kernel_that_stops_halfway_leaves_a_warning() {
+        let (mut app, model) = (app(), model("nested_assembly_colors"));
+        let events = opening(&mut app, "a.step");
+        events.send(Ok(Event::Structure(model.structure.clone()))).unwrap();
+        events.send(Ok(Event::Body(model.geometry[0].clone().unwrap()))).unwrap();
+        events.send(Err(Err("crashed".into()))).unwrap();
+        until(&mut app, |a| a.error.is_some());
+        app.error = None; // closed by the user
+        assert_eq!(app.warnings(), ["Not everything was loaded: 1 of 2 bodies are here"]);
+        assert_eq!(opened("nested_assembly_colors").warnings(), [""; 0]);
+    }
+
+    #[test]
+    fn hide_isolate_and_show_all() {
+        let mut app = opened("nested_assembly_colors");
+        let hidden = |a: &App| a.document.as_ref().unwrap().scene.show().hidden.clone();
+        let count = hidden(&app).len() as u32;
+        assert!(count > 2);
+        app.set_hidden(0..1, true);
+        assert_eq!(hidden(&app).iter().filter(|h| **h).count(), 1);
+        app.isolate(1..2);
+        assert_eq!(hidden(&app).iter().position(|h| !h), Some(1));
+        assert_eq!(hidden(&app).iter().filter(|h| !**h).count(), 1);
+        app.show_all();
+        assert!(hidden(&app).iter().all(|h| !h));
+        let before = app.camera;
+        app.follow();
+        assert_eq!(app.camera, before);
+    }
+
+    #[test]
+    fn the_tree_folds_and_knows_the_bodies_below_each_part() {
+        let mut app = opened("nested_assembly_colors");
+        let document = app.document.as_mut().unwrap();
+        let (nodes, bodies) = (document.model.structure.nodes.len(), document.scene.instances.len() as u32);
+        assert_eq!(document.rows(), (0..nodes).collect::<Vec<_>>());
+        assert_eq!(document.bodies(0), 0..bodies);
+        let inner = (1..nodes).find(|&n| document.bodies(n).len() > 1).expect("an assembly in the assembly");
+        document.collapsed[inner] = true;
+        assert_eq!(document.rows().len(), nodes - (document.ends[inner] - inner - 1));
+        let below = document.bodies(inner).start;
+        app.show_in_tree(Id::Face(below, 0));
+        let document = app.document.as_ref().unwrap();
+        assert!(!document.collapsed[inner]);
+        assert_eq!(app.reveal, Some(document.scene.instances[below as usize].node));
+    }
+
+    #[test]
+    fn next_and_previous_file_in_the_order_of_explorer() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-next-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["part10.step", "part2.STP", "Part1.step", "notes.txt", "part3.stl.bak"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let mut app = app();
+        assert_eq!(app.neighbour(1), None);
+        let mut from = |name: &str, step| {
+            let _ = opening(&mut app, folder.join(name).to_str().unwrap()).send(Err(Err("damaged".into())));
+            until(&mut app, |a| a.loading.is_none());
+            app.neighbour(step).map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        let found = [from("Part1.step", 1), from("part2.STP", 1), from("part10.step", 1), from("part10.step", -1), from("part1.step", -1), from("gone.step", 1)];
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [Some("part2.STP".into()), Some("part10.step".into()), None, Some("part2.STP".into()), None, None]);
+    }
+
+    #[test]
+    fn numbers_in_both_units() {
+        let mut app = app();
+        assert_eq!((app.length(25.4), app.area(645.16)), ("25.4 mm".into(), "645.16 mm²".into()));
+        app.inches = true;
+        assert_eq!((app.length(25.4), app.length(1.5875), app.area(645.16)), ("1 in".into(), "0.0625 in".into(), "1 in²".into()));
+    }
+
+    #[test]
+    fn the_floor_has_round_cells_under_the_model() {
+        let app = opened("block"); // 10 x 20 x 30 mm around the origin
+        let around = app.document.as_ref().unwrap().extent().unwrap();
+        let f = floor(around, Up::Z).unwrap();
+        assert_eq!((f.middle, f.cell[0].length()), (DVec3::new(0., 0., -15.), 2.));
+        let f = floor(around, Up::Y).unwrap();
+        assert!((f.middle.y + 10.).abs() < 1e-9 && f.cell[0].cross(f.cell[1]).y > 0.);
+    }
+}

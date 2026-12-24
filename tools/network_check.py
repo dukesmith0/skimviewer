@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "target/release"
-OURS = [RELEASE / "skimview.exe", ROOT / "target/kernel/skimview-kernel.exe"]
+OURS = [RELEASE / "skimview.exe", RELEASE / "skimviewer.exe", ROOT / "target/kernel/skimview-kernel.exe"]
 LIBRARIES = ("ws2_32", "wsock32", "winhttp", "wininet", "mswsock", "webio", "websocket", "urlmon", "msquic")
 
 
@@ -70,6 +70,14 @@ def load_and_render():
                 sys.exit(f"the MCP server did not answer {line}")
         server.stdin.close()
         server.wait(10)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = subprocess.Popen([OURS[1], model], env=os.environ | {"SKIMVIEW_CACHE": str(Path(folder) / "cache")})
+        try:
+            app.wait(8)
+            sys.exit(f"the app ended with {app.returncode}")
+        except subprocess.TimeoutExpired:
+            app.kill()  # it had time to load everything
+            app.wait()
 
 
 failed = False

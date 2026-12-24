@@ -33,6 +33,22 @@ fn info_for_people() {
 }
 
 #[test]
+fn faces_and_sizes() {
+    let (cylinder, block) = (fixture("cylinder"), fixture("block"));
+    let (cylinder, block) = (cylinder.to_str().unwrap(), block.to_str().unwrap());
+    let out = text(&run(&["faces", cylinder, "--type", "cylinder"]).stdout);
+    assert!(out.starts_with("b1.f") && out.contains("  radius 5 mm") && out.trim_end().ends_with("1 faces"), "{out}");
+    let id = out.split_whitespace().next().unwrap();
+    assert_eq!(text(&run(&["measure", cylinder, id]).stdout), "area            628.318531 mm²\nradius          5 mm\ndiameter        10 mm\n");
+    let json: Value = serde_json::from_slice(&run(&["measure", cylinder, id, "--json"]).stdout).unwrap();
+    assert_eq!((json["values"][2]["value"].as_f64(), json["values"][2]["unit"].as_str(), json["values"][2]["basis"].as_str()), (Some(10.), Some("mm"), Some("exact")));
+    // A minus sign in front must not be taken for an option.
+    let out = run(&["measure", block, "-3,0,0", "0,-4,0", "--json"]);
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
+    assert_eq!(json["values"][0]["value"].as_f64(), Some(5.));
+}
+
+#[test]
 fn failures_say_what_is_wrong_and_exit_with_1() {
     let block = fixture("block");
     let block = block.to_str().unwrap();
@@ -41,6 +57,8 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
         (vec!["render", block, "-o", "no/such/folder/a.png"], "there is no folder"),
         (vec!["render", block, "-o", ".", "--size", "16x16"], "ends in .png"),
         (vec!["render", block, "-o", block], "ends in .png"), // it would replace the model
+        (vec!["measure", block, "b1.f1", "b1.f7"], "No b1.f7. Body b1 has f1 to f6."),
+        (vec!["faces", block, "--body", "b2"], "No body b2. This file has only b1."),
         (vec!["render", block, "-o", "never-written.png", "--hide", "b2"], "No body b2. This file has only b1."),
     ] {
         let out = run(&args);
@@ -53,16 +71,7 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
 
 #[test]
 fn wrong_usage_exits_with_2() {
-    for args in [
-        &["render", "a.step"][..],
-        &["render", "a.step", "-o", "a.png", "--view", "side"],
-        &["render", "a.step", "-o", "a.png", "--size", "9999999x1"],
-        &["render", "a.step", "-o", "a.png", "--camera", "0,91"],
-        &["render", "a.step", "-o", "a.png", "--hide", "3"],
-        &["nonsense"],
-    ] {
-        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
-    }
+    assert_eq!(run(&["nonsense"]).status.code(), Some(2)); // more of them in main.rs, without starting a process for each
 }
 
 #[test]

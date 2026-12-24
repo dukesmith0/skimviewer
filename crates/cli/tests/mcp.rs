@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Session {
     server: Child,
@@ -16,7 +17,7 @@ struct Session {
 impl Session {
     fn start(allow: &Path) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_skimview"));
-        command.arg("mcp").arg("--allow").arg(allow).env("SKIMVIEW_SOFTWARE", "1");
+        command.arg("mcp").arg("--allow").arg(allow).env("SKIMVIEW_SOFTWARE", "1").env("SKIMVIEW_CACHE", std::env::temp_dir().join(format!("skimview mcp cache {}", std::process::id())));
         let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (to, from) = (server.stdin.take(), BufReader::new(server.stdout.take().unwrap()));
         let mut this = Self { server, to, from, next: 1 };
@@ -78,13 +79,29 @@ fn an_assistant_can_look_at_a_model() {
     let mut session = Session::start(&fixtures());
     let tools = session.ask("tools/list", json!({}))["result"]["tools"].take();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool())).collect();
-    assert_eq!(names, [("inspect", Some(true)), ("render", Some(true))]);
+    assert_eq!(names, [("find_faces", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true))]);
 
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim"}));
     assert_eq!((facts["body_count"].as_u64(), facts["units"].as_str()), (Some(6), Some("mm")));
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim", "first_body": 2, "max_bodies": 2}));
     assert_eq!((facts["bodies"][0]["id"].as_str(), facts["bodies"].as_array().unwrap().len()), (Some("b2"), 2));
     assert!(facts["next"].as_str().unwrap().contains("first_body 4"));
+
+    // From a hole's radius to its ID, and from there to the distance between two.
+    let holes = session.facts("find_faces", json!({"file": "nested_assembly_colors.skim", "type": "cylinder", "body": "b2"}));
+    let hole = holes["faces"][0].clone();
+    assert!(hole["id"].as_str().unwrap().starts_with("b2.f") && hole["basis"] == "exact" && hole["axis"].is_array(), "{hole}");
+    let same = session.facts("find_faces", json!({"file": "nested_assembly_colors.skim", "radius": hole["radius"]}));
+    assert!(same["face_count"].as_u64() > holes["face_count"].as_u64(), "{same}");
+    let size = session.facts("measure", json!({"file": "nested_assembly_colors.skim", "items": [hole["id"]]}));
+    assert_eq!((size["values"][1]["name"].as_str(), &size["values"][1]["value"], size["values"][1]["unit"].as_str()), (Some("radius"), &hole["radius"], Some("mm")));
+    let apart = session.facts("measure", json!({"file": "block.skim", "items": ["0,0,0", "b1.e1.start"]}));
+    assert_eq!((apart["values"][0]["name"].as_str(), apart["closest_points"].as_array().unwrap().len()), (Some("distance"), 2));
+    let error = session.error("measure", json!({"file": "block.skim", "items": ["b1.f1", "b1.f44"]}));
+    assert!(error.contains("b1 has f1 to f6"), "{error}");
+    assert!(session.error("measure", json!({"file": "block.skim", "items": []})).contains("one or two"));
+    assert!(session.error("find_faces", json!({"file": "block.skim", "type": "hole"})).contains("cylinder"));
+    assert!(session.error("find_faces", json!({"file": "block.skim", "body": "b2"})).contains("only b1"));
 
     let result = session.call("render", json!({"file": "block.skim", "width": 200, "height": 100, "labels": "faces", "envelope": true}));
     assert_eq!(result["content"][0]["mimeType"], "image/png");
@@ -135,6 +152,76 @@ impl Session {
         self.send(&json!({"jsonrpc": "2.0", "id": 9999, "method": "tools/call", "params": {"name": "inspect", "arguments": {"file": "block.skim"}}}).to_string());
         self.answer()
     }
+}
+
+#[test]
+#[ignore = "starts the kernel: just test-safety"]
+fn a_cancelled_model_does_not_hold_up_the_next_one() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/generated");
+    if !folder.join("bodies_1000_unique.step").exists() {
+        return println!("skipped: bodies_1000_unique.step is not here");
+    }
+    let mut session = Session::start(&folder);
+    let began = Instant::now();
+    // The second one still waits for its turn when it is cancelled.
+    for id in [77, 78] {
+        session.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "inspect", "arguments": {"file": "bodies_1000_unique.step"}}}).to_string());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    for id in [77, 78] {
+        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}).to_string());
+    }
+    assert_eq!(session.facts("inspect", json!({"file": "block.step"}))["body_count"], 1);
+    assert!(began.elapsed() < Duration::from_millis(1800), "the next answer took {:?}", began.elapsed()); // all of it takes over 3 s
+    session.end();
+}
+
+/// Whoever made the file can write anything into it.
+#[test]
+fn a_long_list_of_long_texts_is_cut() {
+    let folder = std::env::temp_dir().join(format!("skimview-long-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut model = skimview_core::load::open(&fixtures().join("nested_assembly_colors.skim"), false, &mut |_| true).unwrap();
+    for body in &mut model.structure.bodies {
+        body.properties = (0..100).map(|i| (format!("{i}{}", "n".repeat(300)), "v".repeat(300))).collect();
+    }
+    skimview_core::cache::Cache::new(folder.clone(), u64::MAX).store("long", &model).unwrap();
+    let mut session = Session::start(&folder);
+    let facts = session.facts("inspect", json!({"file": "long.skim"}));
+    let length = facts.to_string().len();
+    assert!(length < 100_000, "{length} bytes");
+    assert!(facts["next"].as_str().unwrap().contains("first_body"), "{}", facts["next"]);
+    session.end();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Following a link to another computer would send it the user's sign-in details.
+#[test]
+fn links_must_stay_in_the_folder() {
+    let folder = std::env::temp_dir().join(format!("skimview-links-{}", std::process::id()));
+    let allowed = folder.join("allowed");
+    for part in ["allowed/real", "outside"] {
+        std::fs::create_dir_all(folder.join(part)).unwrap();
+        std::fs::copy(fixtures().join("block.skim"), folder.join(part).join("block.skim")).unwrap();
+    }
+    for (link, to) in [("in", "allowed\\real"), ("out", "outside"), ("round", "allowed\\round")] {
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(allowed.join(link)).arg(folder.join(to)).stdout(Stdio::null()).status().unwrap();
+        assert!(made.success());
+    }
+    let mut session = Session::start(&allowed);
+    assert_eq!(session.facts("inspect", json!({"file": "in/block.skim"}))["body_count"], 1);
+    for file in ["out/block.skim", "in/../out/block.skim", "round/block.skim"] {
+        assert!(session.error("inspect", json!({"file": file})).contains("--allow"), "{file}");
+    }
+    // Windows lets only some accounts make this kind of link.
+    if std::os::windows::fs::symlink_file("\\\\127.0.0.1\\no such share\\a.step", allowed.join("share.step")).is_ok() {
+        assert!(session.error("inspect", json!({"file": "share.step"})).contains("--allow"));
+    }
+    session.end();
+    for link in ["in", "out", "round"] {
+        std::fs::remove_dir(allowed.join(link)).unwrap(); // only the link
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

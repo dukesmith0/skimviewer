@@ -19,10 +19,15 @@ pub fn kernel() -> Kernel {
 #[allow(dead_code)] // not every test program uses it
 pub fn placed(name: &str, places: &[DAffine3]) -> Model {
     let mut model = model(name);
+    model.structure.nodes = nodes(places);
+    model
+}
+
+#[allow(dead_code)] // not every test program uses it
+pub fn nodes(places: &[DAffine3]) -> Vec<Node> {
     let node = |place: &DAffine3| {
         let (m, t) = (place.matrix3.transpose().to_cols_array_2d(), place.translation.to_array());
         Node { body: 0, transform: Some(std::array::from_fn(|i| if i % 4 == 3 { t[i / 4] } else { m[i / 4][i % 4] })), ..Default::default() }
     };
-    model.structure.nodes = places.iter().map(node).collect();
-    model
+    places.iter().map(node).collect()
 }

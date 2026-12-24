@@ -11,8 +11,10 @@ cbuffer Frame : register(b0) {
     uint pass_kind;                // 0 everything, 1 only what is highlighted, 2 only what is not
     uint finish;                   // 0 standard, 1 realistic
     float edge_strength;           // 0 to 1
-    float3 unused;
+    float veil;                    // how much of the color stays when seeing through, 0 to 1
+    float2 unused;
     float4 floor_lines[2];         // cell at the top left pixel, cells per pixel right and down, cells until it has faded
+    float4 cut;                    // what is above this plane is cut away: its normal, and its distance from the scene's center
 };
 
 struct Instance {
@@ -30,6 +32,13 @@ StructuredBuffer<uint2> highlights : register(t1);   // instance ID, and face or
 StructuredBuffer<uint> face_colors : register(t2);   // 0: use the instance's color
 StructuredBuffer<float3> edge_points : register(t3);
 StructuredBuffer<uint2> segments : register(t4);     // first of its two points, and edge
+
+struct Cap {                       // a rectangle that covers a body's cut
+    float3 corner; uint color;
+    float3 across; uint id;
+    float3 up; uint highlighted;
+};
+StructuredBuffer<Cap> caps : register(t0);
 
 static const float3 highlight_color = float3(1.0, 0.36, 0.0);
 static const float outside = 2;                      // a place that is never drawn
@@ -52,12 +61,17 @@ struct Surface {
     float3 normal : NORMAL;
     nointerpolation float4 color : COLOR;
     nointerpolation uint2 id : ID;
+    float kept : SV_ClipDistance;
 };
+
+float kept(float3 p) { return cut.w - dot(cut.xyz, p); }
 
 Surface surface_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
     Instance i = instances[index];
     Surface o;
-    o.position = mul(clip, float4(place(i, position), 1));
+    float3 at = place(i, position);
+    o.position = mul(clip, float4(at, 1));
+    o.kept = kept(at);
     float3 n = float3(dot(i.row0.xyz, normal), dot(i.row1.xyz, normal), dot(i.row2.xyz, normal));
     o.normal = mul((float3x3)view, n);
     uint own = (i.state & 8) ? 0 : face_colors[i.first_face + face];
@@ -98,7 +112,7 @@ struct Layers { float4 sum : SV_Target0; float hidden : SV_Target1; };
 
 Layers layers_ps(Surface i) {
     float facing = abs(normalize(i.normal).z);
-    float alpha = i.color.a * lerp(0.55, 0.16, sqrt(facing));
+    float alpha = i.color.a * lerp(0.55, 0.16, sqrt(facing)) * veil;
     float weight = alpha * clamp(300 * pow(1 - i.position.z, 3), 0.01, 300);
     Layers o;
     o.sum = float4(light(i.color.rgb, i.normal) * alpha, alpha) * weight;
@@ -124,17 +138,67 @@ float4 floor_ps(float4 at : SV_Position) : SV_Target {
     return float4(0.3, 0.32, 0.36, 0.5 * max(near_line.x, near_line.y) * fade);
 }
 
+// What is inside a body: the line of sight from there into the kept half crosses its surface an odd number of times.
+// This looks at every sample instead of clipping, as clipping can move the shared side of two triangles by a hair.
+struct Inside {
+    float4 position : SV_Position;
+    sample float kept : KEPT;
+};
+
+Inside inside_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
+    float3 at = place(instances[index], position);
+    Inside o;
+    o.position = mul(clip, float4(at, 1));
+    o.kept = kept(at);
+    return o;
+}
+
+void inside_ps(Inside i) { if (i.kept < 0) discard; }
+
+struct CapPoint {
+    float4 position : SV_Position;
+    nointerpolation float3 color : COLOR;
+    nointerpolation uint id : ID;
+};
+
+CapPoint cap_vs(uint v : SV_VertexID, uint index : INSTANCE) {
+    Cap c = caps[index];
+    static const uint corners[6] = {0, 1, 2, 2, 1, 3};
+    uint corner = corners[v];
+    CapPoint o;
+    o.position = mul(clip, float4(c.corner + c.across * (corner & 1) + c.up * (corner >> 1), 1));
+    o.color = c.highlighted ? highlight_color : to_linear(unpack(c.color).rgb);
+    o.id = c.id;
+    return o;
+}
+
+// Hatched, as in a drawing. Neighbours differ in direction and distance of the lines.
+float4 cap_ps(CapPoint i) : SV_Target {
+    float3 color = light(i.color, mul((float3x3)view, cut.xyz));
+    float point_size = edge_width / 1.3;
+    float spacing = (8 + 3 * (i.id / 2 % 3)) * point_size;
+    float along = (i.id & 1) ? i.position.x + i.position.y : i.position.x - i.position.y;
+    float away = abs(frac(along / spacing) - 0.5) * spacing / sqrt(2.0);
+    float ink = saturate(point_size * 0.5 + 0.5 - away) * 0.55;
+    return float4(lerp(color, dot(color, 1) < 0.25 ? 0.5 : 0.01, ink), 1);
+}
+
+uint2 cap_id_ps(CapPoint i) : SV_Target { return uint2(i.id + 1, 0xffffffff); }
+
 struct Line {
     float4 position : SV_Position;
     nointerpolation float4 color : COLOR;
+    float kept : SV_ClipDistance;
 };
 
 // Two triangles per piece of an edge, so that edges have the same width on every screen.
 Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     Instance i = instances[index];
     uint2 segment = segments[i.first_segment + v / 6];
-    float4 a = mul(clip, float4(place(i, edge_points[segment.x]), 1));
-    float4 b = mul(clip, float4(place(i, edge_points[segment.x + 1]), 1));
+    float3 from = place(i, edge_points[segment.x]);
+    float3 to = place(i, edge_points[segment.x + 1]);
+    float4 a = mul(clip, float4(from, 1));
+    float4 b = mul(clip, float4(to, 1));
     static const uint corners[6] = {0, 1, 2, 2, 1, 3};
     uint corner = corners[v % 6];
     float2 along = (b.xy - a.xy) * pixels;
@@ -148,6 +212,7 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     at.z = max(at.z - edge_bias * (highlighted ? 2 : 1), 0);
     Line o;
     o.position = at;
+    o.kept = kept((corner & 1) ? to : from);
     // Edges of parts only a few pixels across would cover them completely.
     float fade = saturate((i.size * pixels_per_mm - 8) / 40);
     o.color = highlighted ? float4(highlight_color, 1) : float4(0.004, 0.005, 0.007, edge_strength * fade);

@@ -2,9 +2,12 @@
 
 use crate::camera::{Camera, corners, extent};
 use crate::model::{Geometry, Id, Instance, Model, Structure};
+use crate::section::{self, Section};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{DMat3, DVec2, DVec3, Mat4};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::slice;
 use std::sync::Arc;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::*;
@@ -59,6 +62,7 @@ pub struct View {
     /// Pixels per point: 1 for images, more on high-resolution screens.
     pub scale: f32,
     pub floor: Option<Floor>,
+    pub section: Option<Section>,
 }
 
 /// A grid of lines under the model.
@@ -80,6 +84,11 @@ pub struct Pick {
 }
 
 impl View {
+    /// Something in it is not solid.
+    fn see_through(&self) -> bool {
+        self.style == Style::Transparent || self.section.is_some_and(|s| s.ghost)
+    }
+
     pub fn aspect(&self) -> f64 {
         f64::from(self.width) / f64::from(self.height)
     }
@@ -109,6 +118,9 @@ pub struct Ids {
     pub data: Vec<[u32; 2]>,
 }
 
+/// The number of the face that a section makes. It is the same for every body.
+pub const CAP: u32 = u32::MAX - 1;
+
 impl Ids {
     pub fn iter(&self) -> impl Iterator<Item = Option<(u32, u32)>> {
         self.data.iter().map(|&[body, face]| (body > 0).then(|| (body - 1, face - 1)))
@@ -128,9 +140,24 @@ struct Frame {
     pass: u32,
     finish: u32,
     edge_strength: f32,
-    pad: [f32; 3],
+    veil: f32,
+    pad: [f32; 2],
     /// For each direction of the floor: the cell at the top left pixel, cells per pixel right and down, and the reach.
     floor: [[f32; 4]; 2],
+    /// Normal and offset of the section, relative to the scene's center.
+    cut: [f32; 4],
+}
+
+/// Covers one body's cut.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Cap {
+    corner: [f32; 3],
+    color: u32,
+    across: [f32; 3],
+    id: u32,
+    up: [f32; 3],
+    highlighted: u32,
 }
 
 #[repr(C)]
@@ -171,6 +198,19 @@ struct Run {
     count: u32,
 }
 
+/// Everything needed to fill the cuts of one section.
+struct Cuts {
+    plane: (DVec3, f64),
+    caps: Option<ID3D11ShaderResourceView>,
+    order: ID3D11Buffer,
+    /// 0, 1, 2 and so on, one for each cap.
+    numbers: ID3D11Buffer,
+    /// Cut bodies, and cut bodies without an inside, which cannot be filled.
+    bodies: [Vec<u32>; 2],
+    /// Bodies whose cuts do not overlap, and which of the caps are theirs.
+    groups: Vec<(Vec<Run>, Range<u32>)>,
+}
+
 struct Prepared {
     instances: Option<ID3D11ShaderResourceView>,
     highlights: Option<ID3D11ShaderResourceView>,
@@ -181,13 +221,27 @@ struct Prepared {
     center: DVec3,
     /// Around every visible body: its middle and radius.
     balls: Vec<(DVec3, f64)>,
+    cuts: Option<Cuts>,
+}
+
+impl Prepared {
+    /// The section's normal and offset, relative to the center. A little further into what is kept, so that a face
+    /// that lies in the plane is cut away on every graphics card, and does not flicker.
+    fn cut(&self, section: &Section) -> (DVec3, f64) {
+        let reach = self.balls.iter().map(|(middle, radius)| middle.distance(self.center) + radius).fold(0., f64::max);
+        (section.normal(), -section.above(self.center) - reach * 1e-6)
+    }
 }
 
 pub struct Scene {
     pub instances: Vec<Instance>,
     placed: Vec<Vec<u32>>,
     geometry: Vec<Option<Geometry>>,
+    /// Where the section cuts a placed body: the plane in the body's own coordinates, and the lines. For measuring only.
+    pub outline: BTreeMap<u32, (Section, Geometry)>,
     bounds: Vec<Option<(DVec3, DVec3)>>,
+    /// Whether a body has an inside. Worked out when it is cut for the first time.
+    closed: Vec<Option<bool>>,
     loaded: Vec<Option<Loaded>>,
     /// Bodies to upload before the next picture.
     waiting: BTreeSet<usize>,
@@ -207,7 +261,7 @@ impl Scene {
         let show = Show { hidden: instances.iter().map(|i| i.hidden).collect(), ..Default::default() };
         let count = structure.bodies.len();
         let loaded = (0..count).map(|_| None).collect();
-        Self { placed, geometry: vec![None; count], bounds: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, instances }
+        Self { placed, outline: BTreeMap::new(), geometry: vec![None; count], bounds: vec![None; count], closed: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, instances }
     }
 
     pub fn of(model: &Model) -> Self {
@@ -221,6 +275,7 @@ impl Scene {
         let body = geometry.header.body as usize;
         if body < self.geometry.len() {
             self.bounds[body] = geometry.bounds();
+            self.closed[body] = None;
             self.geometry[body] = Some(geometry);
             self.waiting.insert(body);
             self.prepared = None;
@@ -243,6 +298,13 @@ impl Scene {
         }
     }
 
+    /// The bodies that the section of the last picture cuts, and which of them could not be filled, as they have holes.
+    pub fn cuts(&self) -> (Vec<Id>, Vec<Id>) {
+        let bodies = self.prepared.as_ref().and_then(|p| p.cuts.as_ref()).map_or([&[][..]; 2], |c| [&c.bodies[0], &c.bodies[1]]);
+        let [cut, open] = bodies.map(|b| b.iter().copied().map(Id::Body).collect());
+        (cut, open)
+    }
+
     pub fn geometry(&self, instance: u32) -> Option<&Geometry> {
         let body = self.instances.get(instance as usize)?.body;
         self.geometry[body].as_ref()
@@ -253,7 +315,7 @@ impl Scene {
         let toward = view.camera.axes.z_axis;
         // An edge lies on the faces it belongs to, so only what is clearly nearer hides it.
         let two_pixels = 2. * view.camera.height / f64::from(view.height);
-        let hidden = |at: DVec2, point: DVec3| front(at).and_then(|face| self.hit(face, point, toward)).is_some_and(|hit| (hit - point).dot(toward) > two_pixels);
+        let hidden = |at: DVec2, point: DVec3| front(at).and_then(|face| self.hit(face, point, toward, view.section)).is_some_and(|hit| (hit - point).dot(toward) > two_pixels);
         let mut best: Option<(f64, Pick)> = None;
         for (body, face) in faces {
             let (Some(g), world) = (self.geometry(body), self.instances[body as usize].world) else { continue };
@@ -263,9 +325,10 @@ impl Scene {
                 let points = &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize];
                 let points: Vec<DVec3> = points.iter().map(|p| world.transform_point3(g.origin() + DVec3::from(p.map(f64::from)))).collect();
                 for pair in points.windows(2) {
-                    let [a, b] = [pair[0], pair[1]].map(|p| view.camera.pixel(p, view.width, view.height));
+                    let Some([from, to]) = view.section.map_or(Some([pair[0], pair[1]]), |s| s.kept([pair[0], pair[1]])) else { continue };
+                    let [a, b] = [from, to].map(|p| view.camera.pixel(p, view.width, view.height));
                     let along = ((pixel - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
-                    let (at, point) = (a.lerp(b, along), pair[0].lerp(pair[1], along));
+                    let (at, point) = (a.lerp(b, along), from.lerp(to, along));
                     let distance = at.distance(pixel);
                     if distance <= reach && best.is_none_or(|(d, _)| distance < d) && !hidden(at, point) {
                         best = Some((distance, Pick { id: Id::Edge(body, e), point }));
@@ -276,8 +339,13 @@ impl Scene {
         best.map(|(_, pick)| pick)
     }
 
-    /// Where the line of sight through `through` first meets this face.
-    pub fn hit(&self, (body, face): (u32, u32), through: DVec3, toward_viewer: DVec3) -> Option<DVec3> {
+    /// Where the line of sight through `through` first meets what is left of this face.
+    pub fn hit(&self, (body, face): (u32, u32), through: DVec3, toward_viewer: DVec3, section: Option<Section>) -> Option<DVec3> {
+        let away = |s: Section, along: f64| s.above(through + toward_viewer * along);
+        if let (Some(section), CAP) = (section, face) {
+            let along = -away(section, 0.) / section.normal().dot(toward_viewer);
+            return along.is_finite().then(|| through + toward_viewer * along);
+        }
         let (g, world) = (self.geometry(body)?, self.instances.get(body as usize)?.world);
         let face = g.faces().get(face as usize)?;
         let point = |i: u32| world.transform_point3(g.origin() + DVec3::from(g.positions()[i as usize].map(f64::from))) - through;
@@ -290,7 +358,25 @@ impl Scene {
             let inside = area != 0. && sides.iter().all(|s| s / area > -1e-3);
             inside.then(|| (a * sides[1] + b * sides[2] + c * sides[0]).dot(toward_viewer) / area)
         });
-        distances.max_by(f64::total_cmp).map(|d| through + toward_viewer * d)
+        distances.filter(|&d| section.is_none_or(|s| away(s, d) <= 0.)).max_by(f64::total_cmp).map(|d| through + toward_viewer * d)
+    }
+
+    /// Of the faces that have none of their own.
+    fn color(&self, instance: &Instance) -> u32 {
+        match self.show.colors {
+            Colors::Parts => distinct_color(instance.body),
+            _ if instance.color == 0 => PLAIN,
+            _ => instance.color,
+        }
+    }
+
+    /// Of the inside. If all faces have the same color, it is meant for the whole body.
+    fn inner_color(&self, instance: &Instance) -> u32 {
+        let faces = self.geometry[instance.body].as_ref().map_or(&[][..], |g| g.faces());
+        match faces.first() {
+            Some(first) if first.color != 0 && self.show.colors != Colors::Parts && faces.iter().all(|f| f.color == first.color) => first.color,
+            _ => self.color(instance),
+        }
     }
 
     fn visible(&self) -> impl Iterator<Item = u32> {
@@ -334,7 +420,8 @@ impl Scene {
                         add(g.origin() + DVec3::from(g.positions()[i as usize].map(f64::from)));
                     }
                 }
-                Id::Edge(_, e) => {
+                Id::Edge(_, e) | Id::Cut(_, e) => {
+                    let g = if let (Id::Cut(b, _), Some((_, outline))) = (id, self.outline.get(&id.body())) { let _ = b; outline } else { g };
                     let Some(edge) = g.edges().get(e as usize) else { continue };
                     for p in &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize] {
                         add(g.origin() + DVec3::from(p.map(f64::from)));
@@ -359,6 +446,11 @@ pub struct Renderer {
     blend_ps: ID3D11PixelShader,
     floor_ps: ID3D11PixelShader,
     edge_ps: ID3D11PixelShader,
+    inside_vs: ID3D11VertexShader,
+    inside_ps: ID3D11PixelShader,
+    cap_vs: ID3D11VertexShader,
+    cap_ps: ID3D11PixelShader,
+    cap_id_ps: ID3D11PixelShader,
     surface_layout: ID3D11InputLayout,
     edge_layout: ID3D11InputLayout,
     frame: ID3D11Buffer,
@@ -366,6 +458,8 @@ pub struct Renderer {
     depth_write: ID3D11DepthStencilState,
     depth_read: ID3D11DepthStencilState,
     depth_off: ID3D11DepthStencilState,
+    find_inside: ID3D11DepthStencilState,
+    fill_inside: ID3D11DepthStencilState,
     over: ID3D11BlendState,
     layers: ID3D11BlendState,
     targets: Option<Targets>,
@@ -376,6 +470,8 @@ struct Targets {
     height: u32,
     color: Target,
     depth: ID3D11DepthStencilView,
+    /// `depth` also has a stencil.
+    stencil: bool,
     /// The finished picture, one sample per pixel.
     resolved: ID3D11Texture2D,
     layers: Option<[Target; 2]>,
@@ -447,6 +543,11 @@ impl Renderer {
             DepthFunc: D3D11_COMPARISON_LESS_EQUAL,
             ..Default::default()
         };
+        let stencil = |found, op| D3D11_DEPTH_STENCILOP_DESC { StencilFailOp: op, StencilDepthFailOp: op, StencilPassOp: op, StencilFunc: found };
+        let with_stencil = |base, side| D3D11_DEPTH_STENCIL_DESC { StencilEnable: true.into(), StencilReadMask: 1, StencilWriteMask: 1, FrontFace: side, BackFace: side, ..base };
+        let find_inside = with_stencil(depth(false, false), stencil(D3D11_COMPARISON_ALWAYS, D3D11_STENCIL_OP_INVERT));
+        // Leaves zeros, for the next bodies.
+        let fill_inside = with_stencil(depth(true, true), stencil(D3D11_COMPARISON_NOT_EQUAL, D3D11_STENCIL_OP_ZERO));
         let mix = |source, destination, source_alpha, destination_alpha| D3D11_RENDER_TARGET_BLEND_DESC {
             BlendEnable: true.into(),
             SrcBlend: source,
@@ -490,6 +591,11 @@ impl Renderer {
                 blend_ps: made(|o| d.CreatePixelShader(shader!("blend_ps"), None, Some(o)))?,
                 floor_ps: made(|o| d.CreatePixelShader(shader!("floor_ps"), None, Some(o)))?,
                 edge_ps: made(|o| d.CreatePixelShader(shader!("edge_ps"), None, Some(o)))?,
+                inside_vs: made(|o| d.CreateVertexShader(shader!("inside_vs"), None, Some(o)))?,
+                inside_ps: made(|o| d.CreatePixelShader(shader!("inside_ps"), None, Some(o)))?,
+                cap_vs: made(|o| d.CreateVertexShader(shader!("cap_vs"), None, Some(o)))?,
+                cap_ps: made(|o| d.CreatePixelShader(shader!("cap_ps"), None, Some(o)))?,
+                cap_id_ps: made(|o| d.CreatePixelShader(shader!("cap_id_ps"), None, Some(o)))?,
                 surface_layout: made(|o| d.CreateInputLayout(&layout, shader!("surface_vs"), Some(o)))?,
                 edge_layout: made(|o| d.CreateInputLayout(&layout[3..], shader!("edge_vs"), Some(o)))?,
                 frame: made(|o| d.CreateBuffer(&frame, None, Some(o)))?,
@@ -497,6 +603,8 @@ impl Renderer {
                 depth_write: made(|o| d.CreateDepthStencilState(&depth(true, true), Some(o)))?,
                 depth_read: made(|o| d.CreateDepthStencilState(&depth(true, false), Some(o)))?,
                 depth_off: made(|o| d.CreateDepthStencilState(&depth(false, false), Some(o)))?,
+                find_inside: made(|o| d.CreateDepthStencilState(&find_inside, Some(o)))?,
+                fill_inside: made(|o| d.CreateDepthStencilState(&fill_inside, Some(o)))?,
                 over: made(|o| d.CreateBlendState(&over, Some(o)))?,
                 layers: made(|o| d.CreateBlendState(&layers, Some(o)))?,
                 device: d,
@@ -600,7 +708,12 @@ impl Renderer {
         Ok(())
     }
 
-    fn prepare(&self, scene: &mut Scene, camera: &Camera) -> Result<()> {
+    fn prepare(&self, scene: &mut Scene, view: &View) -> Result<()> {
+        self.prepare_bodies(scene, &view.camera)?;
+        view.section.map_or(Ok(()), |section| self.cut(scene, &section))
+    }
+
+    fn prepare_bodies(&self, scene: &mut Scene, camera: &Camera) -> Result<()> {
         if scene.device.as_ref() != Some(&self.device) {
             scene.device = Some(self.device.clone());
             scene.loaded.fill_with(|| None);
@@ -629,6 +742,7 @@ impl Renderer {
                     highlights.push([b, e | 1 << 31]);
                     4
                 }
+                Id::Cut(..) => 0,
             };
         }
         let mut data = vec![GpuInstance::zeroed(); scene.instances.len()];
@@ -638,11 +752,7 @@ impl Renderer {
             let m = instance.world.matrix3;
             *out = GpuInstance {
                 rows: std::array::from_fn(|r| [m.x_axis[r] as f32, m.y_axis[r] as f32, m.z_axis[r] as f32, at[r] as f32]),
-                color: match scene.show.colors {
-                    Colors::Parts => distinct_color(instance.body),
-                    _ if instance.color == 0 => PLAIN,
-                    _ => instance.color,
-                },
+                color: scene.color(instance),
                 state: state[i],
                 first_face: body.first_face,
                 first_segment: body.first_segment,
@@ -676,7 +786,66 @@ impl Renderer {
             runs,
             center,
             balls,
+            cuts: None,
         });
+        Ok(())
+    }
+
+    /// Finds the bodies that the section cuts, and what is needed to fill them.
+    fn cut(&self, scene: &mut Scene, section: &Section) -> Result<()> {
+        let plane = (section.normal(), section.offset);
+        let Some(center) = scene.prepared.as_ref().filter(|p| p.cuts.as_ref().is_none_or(|c| c.plane != plane)).map(|p| p.center) else { return Ok(()) };
+        let cut = scene.prepared.as_ref().expect("just looked").cut(section);
+        let axes = section.axes();
+        let mut found: Vec<(u32, [DVec2; 2])> = Vec::new();
+        let mut bodies = [Vec::new(), Vec::new()];
+        for i in 0..scene.instances.len() {
+            let instance = &scene.instances[i];
+            let (Some((low, high)), Some(geometry), false) = (scene.bounds[instance.body], &scene.geometry[instance.body], scene.show.hidden[i]) else { continue };
+            let points = corners(low, high).map(|p| instance.world.transform_point3(p) - center);
+            let kept = points.iter().filter(|p| p.dot(cut.0) <= cut.1).count();
+            if kept == 0 || kept == points.len() {
+                continue;
+            }
+            bodies[0].push(i as u32);
+            if !*scene.closed[instance.body].get_or_insert_with(|| section::closed(geometry)) {
+                bodies[1].push(i as u32);
+                continue;
+            }
+            let around = extent(points.map(|p| DVec3::new(p.dot(axes[0]), p.dot(axes[1]), 0.))).expect("eight points");
+            let spare = low.distance(high) * 1e-3;
+            found.push((i as u32, [around.0.truncate() - spare, around.1.truncate() + spare]));
+        }
+        let groups = section::groups(&found.iter().map(|f| f.1).collect::<Vec<_>>());
+        let mut found: Vec<_> = groups.into_iter().zip(found).collect();
+        found.sort_by_key(|(group, (i, _))| (*group, scene.instances[*i as usize].body));
+        let mut caps = Vec::with_capacity(found.len());
+        let mut parts: Vec<(Vec<Run>, Range<u32>)> = Vec::new();
+        for (at, &(group, (i, [low, high]))) in (0..).zip(&found) {
+            let instance = &scene.instances[i as usize];
+            let to_f32 = |v: DVec3| v.as_vec3().to_array();
+            caps.push(Cap {
+                corner: to_f32(cut.0 * cut.1 + axes[0] * low.x + axes[1] * low.y),
+                color: scene.inner_color(instance),
+                across: to_f32(axes[0] * (high.x - low.x)),
+                id: i,
+                up: to_f32(axes[1] * (high.y - low.y)),
+                highlighted: scene.show.highlighted.contains(&Id::Body(i)).into(),
+            });
+            if at == 0 || group != found[at as usize - 1].0 {
+                parts.push((Vec::new(), at..at));
+            }
+            let (runs, range) = parts.last_mut().expect("just added");
+            range.end += 1;
+            match runs.last_mut() {
+                Some(run) if run.body == instance.body => run.count += 1,
+                _ => runs.push(Run { body: instance.body, first: at, count: 1 }),
+            }
+        }
+        let order: Vec<u32> = found.iter().map(|f| f.1.0).collect();
+        let numbers: Vec<u32> = (0..caps.len() as u32).collect();
+        let cuts = Cuts { plane, bodies, caps: self.table(&caps)?, order: self.buffer(&order, D3D11_BIND_VERTEX_BUFFER)?, numbers: self.buffer(&numbers, D3D11_BIND_VERTEX_BUFFER)?, groups: parts };
+        scene.prepared.as_mut().expect("just looked").cuts = Some(cuts);
         Ok(())
     }
 
@@ -708,26 +877,28 @@ impl Renderer {
         Ok(Target { texture, view, read })
     }
 
-    fn depth(&self, width: u32, height: u32, samples: u32) -> Result<ID3D11DepthStencilView> {
-        let texture = self.texture(width, height, samples, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL.0 as u32)?;
+    fn depth(&self, width: u32, height: u32, samples: u32, stencil: bool) -> Result<ID3D11DepthStencilView> {
+        let format = if stencil { DXGI_FORMAT_D32_FLOAT_S8X24_UINT } else { DXGI_FORMAT_D32_FLOAT };
+        let texture = self.texture(width, height, samples, format, D3D11_BIND_DEPTH_STENCIL.0 as u32)?;
         // SAFETY: as in `target`.
         made(|o| unsafe { self.device.CreateDepthStencilView(&texture, None, Some(o)) })
     }
 
     fn targets(&mut self, view: &View) -> Result<()> {
-        let (w, h) = (view.width, view.height);
-        if self.targets.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
+        let (w, h, stencil) = (view.width, view.height, view.section.is_some());
+        if self.targets.as_ref().is_none_or(|t| (t.width, t.height, t.stencil) != (w, h, stencil)) {
             self.targets = None; // free the old ones first
             self.targets = Some(Targets {
                 width: w,
                 height: h,
                 color: self.target(w, h, SAMPLES, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, D3D11_BIND_FLAG(0))?,
-                depth: self.depth(w, h, SAMPLES)?,
+                depth: self.depth(w, h, SAMPLES, stencil)?,
+                stencil,
                 resolved: self.texture(w, h, 1, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, D3D11_BIND_SHADER_RESOURCE.0 as u32)?,
                 layers: None,
             });
         }
-        if view.style == Style::Transparent && self.targets.as_ref().is_some_and(|t| t.layers.is_none()) {
+        if view.see_through() && self.targets.as_ref().is_some_and(|t| t.layers.is_none()) {
             let layers = [
                 self.target(w, h, SAMPLES, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?,
                 self.target(w, h, SAMPLES, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?,
@@ -739,7 +910,7 @@ impl Renderer {
 
     /// Draws the picture. Get it with `image`, or use the texture that is returned.
     pub fn draw(&mut self, scene: &mut Scene, view: &View) -> Result<ID3D11Texture2D> {
-        self.prepare(scene, &view.camera)?;
+        self.prepare(scene, view)?;
         self.targets(view)?;
         let prepared = scene.prepared.as_ref().expect("prepared above");
         let targets = self.targets.as_ref().expect("made above");
@@ -750,7 +921,7 @@ impl Renderer {
         // SAFETY: all objects bound here belong to this device and live until the end of the call.
         unsafe {
             c.ClearRenderTargetView(&targets.color.view, &[r, g, b, 1.]);
-            c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0, 1., 0);
+            c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0, 1., 0);
             self.begin(0., 0., view);
             let above = view.floor.is_some_and(|f| f.cell[0].cross(f.cell[1]).dot(view.camera.axes.z_axis) > 0.);
             if above {
@@ -764,14 +935,21 @@ impl Renderer {
                 c.OMSetBlendState(None, None, u32::MAX);
                 self.surfaces(scene, prepared, &self.surface_ps);
             }
-            if let (true, Some([sum, hidden])) = (transparent, &targets.layers) {
-                self.set_frame(prepared, scene, view, 2);
+            self.caps(scene, prepared, view, &color, &targets.depth, &self.cap_ps);
+            if let (true, Some([sum, hidden])) = (view.see_through(), &targets.layers) {
                 c.ClearRenderTargetView(&sum.view, &[0.; 4]);
                 c.ClearRenderTargetView(&hidden.view, &[1.; 4]);
                 c.OMSetRenderTargets(Some(&[Some(sum.view.clone()), Some(hidden.view.clone())]), &targets.depth);
                 c.OMSetDepthStencilState(&self.depth_read, 0);
                 c.OMSetBlendState(&self.layers, None, u32::MAX);
-                self.surfaces(scene, prepared, &self.layers_ps);
+                if transparent {
+                    self.set_frame(prepared, scene, view, 2);
+                    self.surfaces(scene, prepared, &self.layers_ps);
+                }
+                if let Some(Section { ghost: true, .. }) = view.section {
+                    self.set_frame_of(prepared, scene, view, 0, true);
+                    self.surfaces(scene, prepared, &self.layers_ps);
+                }
 
                 c.OMSetRenderTargets(Some(&color), None);
                 c.OMSetDepthStencilState(&self.depth_off, 0);
@@ -806,21 +984,23 @@ impl Renderer {
 
     /// The same for a part of the picture, which may stick out of it.
     pub fn ids_in(&mut self, scene: &mut Scene, view: &View, (left, top): (i32, i32), width: u32, height: u32) -> Result<Ids> {
-        self.prepare(scene, &view.camera)?;
+        self.prepare(scene, view)?;
         let prepared = scene.prepared.as_ref().expect("prepared above");
         let target = self.target(width, height, 1, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_FLAG(0))?;
-        let depth = self.depth(width, height, 1)?;
+        let depth = self.depth(width, height, 1, view.section.is_some())?;
         let c = &self.context;
         // SAFETY: as in `draw`.
         unsafe {
             c.ClearRenderTargetView(&target.view, &[0.; 4]);
-            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0, 1., 0);
+            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0, 1., 0);
             self.begin(-(left as f32), -(top as f32), view);
             self.set_frame(prepared, scene, view, 0);
-            c.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &depth);
+            let color = [Some(target.view.clone())];
+            c.OMSetRenderTargets(Some(&color), &depth);
             c.OMSetDepthStencilState(&self.depth_write, 0);
             c.OMSetBlendState(None, None, u32::MAX);
             self.surfaces(scene, prepared, &self.id_ps);
+            self.caps(scene, prepared, view, &color, &depth, &self.cap_id_ps);
             c.OMSetRenderTargets(None, None);
         }
         Ok(Ids { width, height, data: self.read(&target.texture, width, height, DXGI_FORMAT_R32G32_UINT)? })
@@ -840,8 +1020,8 @@ impl Renderer {
         let edge = scene.near_edge(view, faces, pixel, f64::from(reach), front);
         Ok(edge.or_else(|| {
             let (body, face) = ids.iter().nth(ids.data.len() / 2)??;
-            let point = scene.hit((body, face), view.camera.point(pixel, view.width, view.height), view.camera.axes.z_axis)?;
-            Some(Pick { id: Id::Face(body, face), point })
+            let point = scene.hit((body, face), view.camera.point(pixel, view.width, view.height), view.camera.axes.z_axis, view.section)?;
+            Some(Pick { id: if face == CAP { Id::Body(body) } else { Id::Face(body, face) }, point })
         }))
     }
 
@@ -895,6 +1075,13 @@ impl Renderer {
     }
 
     unsafe fn set_frame(&self, prepared: &Prepared, scene: &Scene, view: &View, pass: u32) {
+        // SAFETY: the same.
+        unsafe { self.set_frame_of(prepared, scene, view, pass, false) };
+    }
+
+    /// `ghost` is what the section cuts away.
+    unsafe fn set_frame_of(&self, prepared: &Prepared, scene: &Scene, view: &View, pass: u32, ghost: bool) {
+        let side = if ghost { -1. } else { 1. };
         let camera = &view.camera;
         let pixels_per_mm = f64::from(view.height) / camera.height;
         let (near, far) = camera.depths(prepared.balls.iter().copied(), view.aspect());
@@ -910,7 +1097,12 @@ impl Renderer {
             finish: u32::from(scene.show.colors == Colors::Realistic),
             // Seen through each other, full-strength edges would hide the shape.
             edge_strength: if view.style == Style::Transparent { 0.3 } else { 0.85 },
-            pad: [0.; 3],
+            veil: if ghost { 0.2 } else { 1. },
+            pad: [0.; 2],
+            cut: view.section.map_or([0., 0., 0., 1.], |s| {
+                let (normal, offset) = prepared.cut(&s);
+                (normal * side).extend(offset * side).as_vec4().to_array()
+            }),
             floor: view.floor.map_or([[0.; 4]; 2], |f| floor_lines(&f, view).map(|line| line.map(|v| v as f32))),
         };
         // SAFETY: the buffer is exactly one `Frame` long.
@@ -940,7 +1132,7 @@ impl Renderer {
             c.IASetInputLayout(&self.surface_layout);
             c.VSSetShader(&self.surface_vs, None);
             c.PSSetShader(pixel_shader, None);
-            self.runs(scene, prepared, |body, run| {
+            self.runs(scene, prepared, (&prepared.order, &prepared.runs), |body, run| {
                 c.DrawIndexedInstanced(body.indices, run.count, body.first_index, body.first_vertex, run.first);
             });
         }
@@ -953,21 +1145,50 @@ impl Renderer {
             c.IASetInputLayout(&self.edge_layout);
             c.VSSetShader(&self.edge_vs, None);
             c.PSSetShader(&self.edge_ps, None);
-            self.runs(scene, prepared, |body, run| {
+            self.runs(scene, prepared, (&prepared.order, &prepared.runs), |body, run| {
                 c.DrawInstanced(body.segments * 6, run.count, 0, run.first);
             });
         }
     }
 
-    unsafe fn runs(&self, scene: &Scene, prepared: &Prepared, mut draw: impl FnMut(&Loaded, &Run)) {
+    /// Fills what the section has cut open.
+    unsafe fn caps(&self, scene: &Scene, prepared: &Prepared, view: &View, color: &[Option<ID3D11RenderTargetView>], depth: &ID3D11DepthStencilView, pixel_shader: &ID3D11PixelShader) {
+        let (Some(cuts), Some(_)) = (&prepared.cuts, view.section) else { return };
+        let c = &self.context;
+        // SAFETY: as in `surfaces`. `numbers` has one number for each cap.
+        unsafe {
+            self.set_frame(prepared, scene, view, 0);
+            c.OMSetBlendState(None, None, u32::MAX);
+            for (runs, caps) in &cuts.groups {
+                c.OMSetRenderTargets(None, depth);
+                c.OMSetDepthStencilState(&self.find_inside, 0);
+                c.IASetInputLayout(&self.surface_layout);
+                c.VSSetShader(&self.inside_vs, None);
+                c.PSSetShader(&self.inside_ps, None);
+                self.runs(scene, prepared, (&cuts.order, runs), |body, run| {
+                    c.DrawIndexedInstanced(body.indices, run.count, body.first_index, body.first_vertex, run.first);
+                });
+                c.OMSetRenderTargets(Some(color), depth);
+                c.OMSetDepthStencilState(&self.fill_inside, 0);
+                c.IASetInputLayout(&self.edge_layout);
+                c.VSSetShader(&self.cap_vs, None);
+                c.PSSetShader(pixel_shader, None);
+                c.VSSetShaderResources(0, Some(slice::from_ref(&cuts.caps)));
+                c.IASetVertexBuffers(3, 1, Some(&Some(cuts.numbers.clone())), Some(&4), Some(&0));
+                c.DrawInstanced(6, caps.len() as u32, 0, caps.start);
+            }
+        }
+    }
+
+    unsafe fn runs(&self, scene: &Scene, prepared: &Prepared, (order, runs): (&ID3D11Buffer, &[Run]), mut draw: impl FnMut(&Loaded, &Run)) {
         let mut bound: Option<&Arc<Batch>> = None;
-        for run in &prepared.runs {
+        for run in runs {
             let Some(body) = &scene.loaded[run.body] else { continue };
             if bound.is_none_or(|b| !Arc::ptr_eq(b, &body.batch)) {
                 let [colors, points, segments] = body.batch.tables.clone();
                 let tables = [prepared.instances.clone(), prepared.highlights.clone(), colors, points, segments];
                 let [positions, normals, faces] = body.batch.vertices.clone();
-                let buffers = [positions, normals, faces, Some(prepared.order.clone())];
+                let buffers = [positions, normals, faces, Some(order.clone())];
                 // SAFETY: all of them belong to this device, and the strides match the layouts.
                 unsafe {
                     self.context.VSSetShaderResources(0, Some(&tables));

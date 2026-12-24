@@ -7,6 +7,7 @@ pub mod load;
 pub mod measure;
 pub mod model;
 pub mod render;
+pub mod section;
 pub mod shot;
 
 /// The product's name. Change it here and in `PRODUCT_CLI` in kernel/CMakeLists.txt.

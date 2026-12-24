@@ -730,6 +730,7 @@ fn properties(ui: &mut Ui, app: &App) {
         Id::Body(_) => "Body",
         Id::Face(..) => "Face",
         Id::Edge(..) => "Edge",
+        Id::Cut(..) => "Edge of the cut",
     });
     let mut facts = vec![("ID", id.to_string())];
     let geometry = document.scene.geometry(id.body());

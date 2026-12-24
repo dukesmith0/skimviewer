@@ -129,10 +129,11 @@ struct Placed<'a> {
     geometry: &'a Geometry,
 }
 
-fn placed<'a>(model: &'a Model, scene: &Scene, id: Id) -> Result<Placed<'a>, String> {
+fn placed<'a>(model: &'a Model, scene: &'a Scene, id: Id) -> Result<Placed<'a>, String> {
     shot::check(model, scene, id)?;
     let instance = &scene.instances[id.body() as usize];
-    let geometry = model.geometry[instance.body].as_ref().filter(|g| g.header.stage == FINE).ok_or("This part is still loading")?;
+    let geometry = if let Id::Cut(b, _) = id { scene.outline.get(&b).map(|(_, g)| g) } else { model.geometry[instance.body].as_ref() };
+    let geometry = geometry.filter(|g| g.header.stage == FINE).ok_or("This part is still loading")?;
     Ok(Placed { world: instance.world, scale: scale(&instance.world), geometry })
 }
 
@@ -163,7 +164,7 @@ impl Placed<'_> {
                     _ => None,
                 }
             }
-            Id::Edge(_, i) => {
+            Id::Edge(_, i) | Id::Cut(_, i) => {
                 let Edge { kind, center, axis, .. } = self.geometry.edges()[i as usize];
                 (EDGE_KINDS[kind as usize] != "freeform").then(|| Form::Axis(self.point(center), self.direction(axis)))
             }
@@ -177,7 +178,7 @@ impl Placed<'_> {
                 let face = self.geometry.faces()[i as usize];
                 matches!(FACE_KINDS[face.kind as usize], "sphere" | "torus").then(|| self.point(face.origin))
             }
-            Id::Edge(_, i) => {
+            Id::Edge(_, i) | Id::Cut(_, i) => {
                 let edge = self.geometry.edges()[i as usize];
                 (EDGE_KINDS[edge.kind as usize] == "circle").then(|| self.point(edge.center))
             }
@@ -185,7 +186,7 @@ impl Placed<'_> {
     }
 
     fn spot(&self, id: Id, spot: Spot) -> Result<DVec3, String> {
-        let Id::Edge(_, i) = id else {
+        let (Id::Edge(_, i) | Id::Cut(_, i)) = id else {
             let center = self.center(id).filter(|_| spot == Spot::Center);
             return center.ok_or_else(|| format!("{id} has no such point. Edges have .start, .end and .middle, and circles, spheres and rings have .center"));
         };
@@ -212,7 +213,7 @@ impl Placed<'_> {
         match id {
             Id::Body(_) => Basis::Exact,
             Id::Face(_, i) => Basis::of(self.geometry.faces()[i as usize].flags),
-            Id::Edge(_, i) => Basis::of(self.geometry.edges()[i as usize].flags),
+            Id::Edge(_, i) | Id::Cut(_, i) => Basis::of(self.geometry.edges()[i as usize].flags),
         }
     }
 }
@@ -268,7 +269,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
                 _ => {}
             }
         }
-        Id::Edge(_, i) => {
+        Id::Edge(_, i) | Id::Cut(_, i) => {
             let edge = part.geometry.edges()[i as usize];
             let radius = edge.radius * part.scale;
             out.push(Value { basis: if basis == Basis::Fitted { basis } else { Basis::Exact }, ..length("length", edge.length * part.scale) });
@@ -302,7 +303,7 @@ pub fn two(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Two, String
             let part = placed(model, scene, id)?;
             let basis = part.basis(id);
             let line = match id {
-                Id::Edge(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis == Basis::Exact).map(|e| [part.point(e.start), part.point(e.end)]),
+                Id::Edge(_, i) | Id::Cut(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis == Basis::Exact).map(|e| [part.point(e.start), part.point(e.end)]),
                 _ => None,
             };
             Ok::<_, String>((part.form(id), part.center(id), line, basis, Basis::Exact))
@@ -406,7 +407,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
                 }
             }
             Id::Face(_, i) => readable(id, &part.geometry.faces()[i as usize])?,
-            Id::Edge(..) => {}
+            Id::Edge(..) | Id::Cut(..) => {}
         }
         if part.basis(id) == Basis::Fitted {
             return Err(triangles());
@@ -416,6 +417,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
             Id::Body(_) => format!("b{body}"),
             Id::Face(_, i) => format!("f{body}.{i}"),
             Id::Edge(_, i) => format!("e{body}.{i}"),
+            Id::Cut(b, i) => format!("c{body}.{i}:{}", scene.outline[&b].0),
         };
         Ok((name, part.world))
     };

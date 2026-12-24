@@ -9,11 +9,14 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BinTools.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 
+#include <cmath>
 #include <cstdio>
 #include <cwchar>
 #include <fstream>
@@ -32,6 +35,22 @@ std::vector<TopoDS_Shape> read(const std::filesystem::path& exact) {
   return bodies;
 }
 
+// The curves where a plane, written "0,0,1,10", cuts a body.
+std::vector<TopoDS_Edge> cut(const TopoDS_Shape& body, const wchar_t* plane) {
+  double a, b, c, d;
+  if (std::swscanf(plane, L"%lf,%lf,%lf,%lf", &a, &b, &c, &d) != 4) throw std::runtime_error("a plane needs four numbers");
+  BRepAlgoAPI_Section section(body, gp_Pln(a, b, c, -d), false);
+  section.Approximation(true);
+  section.SetRunParallel(true);
+  section.Build();
+  if (!section.IsDone()) throw std::runtime_error("the outline of this cut could not be worked out");
+  ShapeMap found;
+  TopExp::MapShapes(section.Shape(), TopAbs_EDGE, found);
+  std::vector<TopoDS_Edge> lines;
+  for (const TopoDS_Shape& line : found) lines.push_back(TopoDS::Edge(line));
+  return lines;
+}
+
 TopoDS_Shape find(const std::vector<TopoDS_Shape>& bodies, const std::wstring& item) {
   gp_XYZ p;
   if (std::swscanf(item.c_str(), L"p%lf,%lf,%lf", &p.ChangeCoord(1), &p.ChangeCoord(2), &p.ChangeCoord(3)) == 3)
@@ -40,6 +59,10 @@ TopoDS_Shape find(const std::vector<TopoDS_Shape>& bodies, const std::wstring& i
   unsigned body = 0, index = 0;
   const int read = std::swscanf(item.c_str(), L"%c%u.%u", &kind, &body, &index);
   if (read >= 2 && body < bodies.size()) {
+    if (const size_t plane = item.find(L':'); kind == L'c' && read == 3 && plane != std::wstring::npos) {
+      const std::vector<TopoDS_Edge> lines = cut(bodies[body], item.c_str() + plane + 1);
+      if (index < lines.size()) return lines[index];
+    }
     if (kind == L'b' && read == 2) return bodies[body];
     const Numbered numbered = number(bodies[body]);
     const ShapeMap& shapes = kind == L'f' ? numbered.faces : numbered.edges;
@@ -100,4 +123,21 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
   char line[400];
   std::snprintf(line, sizeof line, "{\"distance\":%.17g,\"points\":[[%.17g,%.17g,%.17g],[%.17g,%.17g,%.17g]]}", value, p.X(), p.Y(), p.Z(), q.X(), q.Y(), q.Z());
   return line;
+}
+
+void outlines(const std::filesystem::path& exact, const std::vector<std::wstring>& cuts) {
+  const std::vector<TopoDS_Shape> bodies = read(exact);
+  for (size_t i = 0; i < cuts.size(); i++) {
+    std::vector<TopoDS_Edge> lines;
+    double allowed_error = 1;
+    attempt([&] {
+      const size_t body = std::stoul(cuts[i]), plane = cuts[i].find(L':');
+      if (body >= bodies.size() || plane == std::wstring::npos) return;
+      Bnd_Box box;
+      BRepBndLib::Add(bodies[body], box, false);
+      allowed_error = std::sqrt(box.SquareExtent()) * 0.0002;
+      lines = cut(bodies[body], cuts[i].c_str() + plane + 1);
+    });
+    send(Record::body, pack(int(i), lines, allowed_error)); // without lines, if there are none
+  }
 }

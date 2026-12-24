@@ -11,6 +11,7 @@ use skimview_core::camera::Camera;
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{self, Renderer, Scene, Style};
+use skimview_core::section::Section;
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::{load, shot::graphics};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ struct RenderRequest {
     /// Draw the box around the model, with its three sizes in mm
     #[serde(default)]
     envelope: bool,
+    /// Cut the model open with a plane, to see inside: a direction x, y, z, and the plane's distance from the origin along it in mm. The side that the direction points to is removed. [0, 0, 1, 25] removes everything above z = 25. Look from that side
+    section: Option<[f64; 4]>,
     /// Zoom in on these IDs, such as ["b3"] or ["b3.f17"]
     #[serde(default)]
     fit: Vec<String>,
@@ -346,8 +349,10 @@ fn shot(request: &RenderRequest) -> Result<Shot, String> {
         }
         _ => return Err("Use either view, or azimuth and elevation.".into()),
     };
+    let section = request.section.map(|[x, y, z, offset]| Section::new([x, y, z], offset).ok_or("The first three numbers of the section are a direction, and cannot all be 0."));
     Ok(Shot {
         camera,
+        section: section.transpose()?,
         fit: ids(&request.fit)?,
         width: request.width.unwrap_or(1024),
         height: request.height.unwrap_or(1024),

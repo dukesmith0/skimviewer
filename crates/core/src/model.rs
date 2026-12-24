@@ -440,11 +440,13 @@ pub enum Id {
     Body(u32),
     Face(u32, u32),
     Edge(u32, u32),
+    /// An edge of the outline where the section cuts a body, written `b3.c5`. It is gone when the section moves.
+    Cut(u32, u32),
 }
 
 impl Id {
     pub fn body(self) -> u32 {
-        let (Id::Body(b) | Id::Face(b, _) | Id::Edge(b, _)) = self;
+        let (Id::Body(b) | Id::Face(b, _) | Id::Edge(b, _) | Id::Cut(b, _)) = self;
         b
     }
 }
@@ -455,6 +457,7 @@ impl std::fmt::Display for Id {
             Id::Body(b) => write!(f, "b{}", b + 1),
             Id::Face(b, i) => write!(f, "b{}.f{}", b + 1, i + 1),
             Id::Edge(b, i) => write!(f, "b{}.e{}", b + 1, i + 1),
+            Id::Cut(b, i) => write!(f, "b{}.c{}", b + 1, i + 1),
         }
     }
 }

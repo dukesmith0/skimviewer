@@ -39,7 +39,7 @@ fn drawn(model: &Model, view: &View, show: impl FnOnce(&mut Show)) -> Image {
 fn view(name: &str, model: &Model) -> View {
     let mut camera = Camera::named(name).unwrap();
     camera.fit(Scene::of(model).points(&[]), 1.);
-    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1., floor: None }
+    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1., floor: None, section: None }
 }
 
 /// Any shade of it: a face turned away from the light is much darker.
@@ -258,7 +258,7 @@ fn a_pick_sees_what_the_picture_shows() {
         // The point on the surface is where the pointer is, and on the box around the body.
         if let Some(id) = part.iter().nth(4).unwrap() {
             let pixel = DVec2::new(f64::from(left) + 1.5, f64::from(top) + 1.5);
-            let point = scene.hit(id, view.camera.point(pixel, 400, 400), view.camera.axes.z_axis).unwrap();
+            let point = scene.hit(id, view.camera.point(pixel, 400, 400), view.camera.axes.z_axis, None).unwrap();
             assert!(view.camera.pixel(point, 400, 400).distance(pixel) < 1e-6);
             let (low, high, _) = scene.envelope(id.0).unwrap();
             assert!((point - point.clamp(low, high)).length() < 1e-3, "{point} is outside b{}", id.0 + 1);

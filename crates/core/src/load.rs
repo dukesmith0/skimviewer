@@ -2,6 +2,7 @@
 
 use crate::cache::{self, Cache};
 use crate::model::{self, Geometry, Model, Structure, Summary};
+use crate::section::Section;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
@@ -116,6 +117,37 @@ pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut 
         None => Err(STOPPED.into()),
     });
     answer.map(|(payload, _)| payload)
+}
+
+/// Lets the kernel work out where planes cut bodies. A cut is the body's number in the file, and the plane in the body's
+/// own coordinates. `take` gets the number of a cut and its outline, which has edges but no faces, and `None` in between.
+/// It returns whether to go on.
+pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: &mut dyn FnMut(Option<(usize, Geometry)>) -> bool) -> Result<(), String> {
+    const MOST: usize = 200; // a command line has an end
+    for (part, cuts) in cuts.chunks(MOST).enumerate() {
+        let names: Vec<String> = cuts.iter().map(|(body, plane)| format!("{body}:{plane}")).collect();
+        let mut arguments = vec!["section".as_ref(), exact.as_os_str()];
+        arguments.extend(names.iter().map(OsStr::new));
+        let mut next = |record| -> Result<Option<()>, &'static str> {
+            let found = match record {
+                None => None,
+                Some(Record { kind: 2, payload }) => {
+                    let length = payload.len();
+                    let outline = Geometry::parse(payload, 0..length)?;
+                    let cut = outline.header.body as usize;
+                    if cut >= cuts.len() || !outline.faces().is_empty() {
+                        return Err("an outline of nothing");
+                    }
+                    Some((part * MOST + cut, outline))
+                }
+                Some(Record { kind: 3, .. }) => return Ok(Some(())),
+                Some(_) => return Err("records in the wrong order"),
+            };
+            Ok(if take(found) { None } else { Err(STOPPED)? })
+        };
+        run(kernel, &arguments, &mut |record| next(record).map_err(str::to_string))?;
+    }
+    Ok(())
 }
 
 /// Also returns whether another try would give the same. With more memory, faces that failed may work.

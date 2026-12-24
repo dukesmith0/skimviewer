@@ -9,6 +9,7 @@ use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{self, Image, Renderer, Scene, Style};
+use skimview_core::section::Section;
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::load;
 use std::io::Write;
@@ -111,6 +112,9 @@ struct Picture {
     /// Draw the box around the model, with its sizes in mm
     #[arg(long)]
     envelope: bool,
+    /// Cut the model with a plane and take away the side that the normal points to. The offset is the plane's distance from the origin in mm: 0,0,1,25 removes everything above z = 25
+    #[arg(long, value_name = "NX,NY,NZ,OFFSET", value_parser = plane, allow_hyphen_values = true)]
+    section: Option<Section>,
 }
 
 fn body(text: &str) -> Result<u32, String> {
@@ -128,6 +132,12 @@ fn angles(text: &str) -> Result<(f64, f64), String> {
         (Some(_), Some(_)) => Err("the elevation goes from -90 to 90".into()),
         _ => Err("use two numbers, such as 45,30".into()),
     }
+}
+
+fn plane(text: &str) -> Result<Section, String> {
+    let numbers: Vec<f64> = text.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().unwrap_or_default();
+    let [x, y, z, offset] = numbers[..] else { return Err("use four numbers, such as 0,0,1,25".into()) };
+    Section::new([x, y, z], offset).ok_or_else(|| "the first three numbers are a direction, and cannot all be 0".into())
 }
 
 fn size(text: &str) -> Result<(u32, u32), String> {
@@ -212,6 +222,7 @@ fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Render
         hide: args.hide.clone(),
         isolate: args.isolate.clone(),
         highlight: args.highlight.clone(),
+        section: args.section,
         labels: Labels::named(&args.labels).expect("checked by clap"),
         envelope: args.envelope,
         ..shot

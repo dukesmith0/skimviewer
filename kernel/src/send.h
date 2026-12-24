@@ -3,6 +3,7 @@
 #include "reader.h"
 
 #include <NCollection_IndexedMap.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 
 #include <string>
@@ -29,3 +30,6 @@ Numbered number(const TopoDS_Shape& body);
 
 // Mesh, edge lines and, at the fine stage, the exact face and edge tables.
 std::vector<char> pack(int index, const Body& body, Stage stage);
+
+// The same for lines without faces, such as the outline of a cut.
+std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error);

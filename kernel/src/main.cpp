@@ -211,15 +211,22 @@ int wmain(int argc, wchar_t** argv) {
   std::cout.rdbuf(nullptr);
   _setmode(_fileno(stdout), _O_BINARY);
   const bool measure = argc == 6 && std::wstring(argv[1]) == L"measure";
-  if (!measure && (argc < 3 || (std::wstring(argv[1]) != L"load" && std::wstring(argv[1]) != L"bench"))) {
+  const bool section = argc >= 4 && std::wstring(argv[1]) == L"section";
+  if (!measure && !section && (argc < 3 || (std::wstring(argv[1]) != L"load" && std::wstring(argv[1]) != L"bench"))) {
     std::fputs("usage: load|bench FILE [--preview] [--exact OUT] [--repair light|full] [--threads N] [--coarse X] [--fine X]\n"
-               "       measure EXACT ITEM ITEM PLACE\n", stderr);
+               "       measure EXACT ITEM ITEM PLACE\n"
+               "       section EXACT CUT...\n", stderr);
     return 1;
   }
   try {
     if (measure) {
       const std::string found = distance(argv[2], argv[3], argv[4], argv[5]);
       send(Record::done, {found.begin(), found.end()});
+      return 0;
+    }
+    if (section) {
+      outlines(argv[2], {argv + 3, argv + argc});
+      send(Record::done, {});
       return 0;
     }
     return run(parse(argc, argv));

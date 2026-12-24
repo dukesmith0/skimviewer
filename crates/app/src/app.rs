@@ -532,7 +532,7 @@ impl App {
     pub fn view(&self) -> View {
         let [_, _, width, height] = self.place;
         let floor = self.document.as_ref().filter(|_| self.floor).and_then(|d| floor(d.extent()?, self.up));
-        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor }
+        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor, section: None }
     }
 
     pub fn length(&self, mm: f64) -> String {

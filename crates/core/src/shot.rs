@@ -3,7 +3,8 @@
 use crate::annotate::{self, Anchor, Pen, Place};
 use crate::camera::{Camera, corners, extent};
 use crate::model::{FACE_FAILED, Id, Model};
-use crate::render::{Ids, Image, Renderer, Scene, Show, Style, View};
+use crate::render::{self, Ids, Image, Renderer, Scene, Show, Style, View};
+use crate::section::Section;
 use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -27,6 +28,7 @@ pub struct Shot {
     pub labels: Labels,
     /// The box around everything that is shown, with its sizes.
     pub envelope: bool,
+    pub section: Option<Section>,
     /// Written in the corner.
     pub title: &'static str,
 }
@@ -60,6 +62,7 @@ impl Default for Shot {
             highlight: Vec::new(),
             labels: Labels::None,
             envelope: false,
+            section: None,
             title: "",
         }
     }
@@ -79,6 +82,7 @@ pub fn check(model: &Model, scene: &Scene, id: Id) -> Result<(), String> {
         Id::Body(_) => return Ok(()),
         Id::Face(_, n) => ("f", n, geometry.faces().len()),
         Id::Edge(_, n) => ("e", n, geometry.edges().len()),
+        Id::Cut(b, n) => ("c", n, scene.outline.get(&b).map_or(0, |(_, g)| g.edges().len())),
     };
     if (number as usize) < count {
         return Ok(());
@@ -143,6 +147,16 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     }
     scene.set_show(Show { hidden, highlighted: shot.highlight.clone(), ..Default::default() });
 
+    if let Some(section) = shot.section {
+        // How far the plane would have to move until it touches the first and the last corner.
+        let above: Vec<f64> = scene.points(&[]).into_iter().map(|p| section.above(p)).collect();
+        let (low, high) = above.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &v| (low.min(v), high.max(v)));
+        if low >= 0. {
+            let [low, high] = [low, high].map(|v| annotate::number(v + section.offset, 3));
+            return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} mm. What lies beyond the offset is removed."));
+        }
+    }
+
     let mut camera = shot.camera;
     let around = shot.envelope.then(|| shown_envelope(scene)).flatten();
     let points = match around {
@@ -150,7 +164,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         _ => scene.points(&shot.fit),
     };
     camera.fit(points, f64::from(shot.width) / f64::from(shot.height));
-    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: true, background: [1.; 3], scale: 1., floor: None };
+    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: true, background: [1.; 3], scale: 1., floor: None, section: shot.section };
     let large = shot.width * shot.height > 4096 * 4096; // gigabytes, on the graphics card
     let failed = |e| if large { format!("{}. Try a smaller picture", graphics(e)) } else { graphics(e) };
     renderer.draw(scene, &view).map_err(failed)?;
@@ -178,6 +192,10 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         "warnings": model.structure.warnings(),
         "hidden_in_file": names(&hidden_in_file),
     });
+    if let Some(section) = shot.section {
+        let (cut, open) = scene.cuts();
+        facts["section"] = json!({ "normal": section.normal().to_array(), "offset": section.offset, "cut": names(&cut), "left_open": names(&open) });
+    }
     let mut seen = vec![false; scene.instances.len()];
     if details || shot.labels == Labels::Bodies {
         if !solid {
@@ -209,6 +227,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         let faces = shot.labels == Labels::Faces;
         let mut anchors = annotate::anchors(&ids, |(body, face)| (body, if faces { face } else { 0 }));
         if faces {
+            anchors.retain(|a| a.key.1 != render::CAP);
             // Along the outline of a body, hidden faces show up as a line one pixel wide. Naming them would mislead.
             anchors.retain(|a| a.room > 1 || faces_viewer(scene, &camera, a.key));
         }

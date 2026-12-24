@@ -6,6 +6,7 @@
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRep_Tool.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <Poly_Connect.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -182,6 +183,14 @@ void describe(const TopoDS_Edge& edge, EdgeRecord& record) {
   }
 }
 
+// From its points, if the curve itself cannot be used.
+void describe_or_guess(const TopoDS_Edge& edge, const std::vector<gp_Pnt>& points, EdgeRecord& record) {
+  if (attempt([&] { describe(edge, record); })) return;
+  record = {0, record.first_point, record.point_count, approximate};
+  for (size_t i = record.first_point + 1; i < points.size(); i++) record.length += points[i].Distance(points[i - 1]);
+  if (record.length > 0) set(record.start, points[record.first_point]), set(record.end, points.back());
+}
+
 // Asks the surface, because the face also looks at its triangles, if it has any. Numbers must not depend on that.
 bool visible(const TopoDS_Edge& edge, const TopoDS_Face& face) {
   TopLoc_Location place;
@@ -211,6 +220,42 @@ Numbered number(const TopoDS_Shape& body) {
   return found;
 }
 
+static std::vector<char> assemble(int index, Stage stage, const std::vector<FaceRecord>& faces, const std::vector<EdgeRecord>& edges,
+                                  const std::vector<gp_Pnt>& points, const std::vector<float>& normals, const std::vector<gp_Pnt>& edge_points,
+                                  const std::vector<uint32_t>& indices, const std::vector<uint32_t>& face_edges, const Bnd_Box& box) {
+  std::vector<char> result;
+  // Vertices are stored in 32 bits, so measure them from the middle of the body, not from a far-away origin.
+  gp_XYZ low(0, 0, 0), high(0, 0, 0);
+  for (size_t i = 0; i < points.size(); i++)
+    for (int axis = 1; axis <= 3; axis++) {
+      const double v = points[i].Coord(axis);
+      low.SetCoord(axis, i ? std::min(low.Coord(axis), v) : v);
+      high.SetCoord(axis, i ? std::max(high.Coord(axis), v) : v);
+    }
+  const gp_XYZ origin = (low + high) * 0.5;
+  const auto shrink = [&](const std::vector<gp_Pnt>& from) {
+    std::vector<float> to;
+    to.reserve(from.size() * 3);
+    for (const gp_Pnt& p : from)
+      to.insert(to.end(), {float(p.X() - origin.X()), float(p.Y() - origin.Y()), float(p.Z() - origin.Z())});
+    return to;
+  };
+
+  BodyHeader header{uint32_t(index), uint32_t(stage), uint32_t(points.size()), uint32_t(indices.size()), uint32_t(faces.size()),
+                    uint32_t(edges.size()), uint32_t(edge_points.size()), uint32_t(face_edges.size()), {}, {}, {}};
+  set(header.origin, gp_Pnt(origin));
+  if (stage == Stage::fine && !box.IsVoid()) set(header.low, box.CornerMin()), set(header.high, box.CornerMax());
+  append(result, std::vector{header});
+  append(result, faces);
+  append(result, edges);
+  append(result, shrink(points));
+  append(result, normals);
+  append(result, shrink(edge_points));
+  append(result, indices);
+  append(result, face_edges);
+  return result;
+}
+
 std::vector<char> pack(int index, const Body& body, Stage stage) {
   std::vector<gp_Pnt> points;
   std::vector<float> normals, positions, line;
@@ -218,7 +263,6 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   std::vector<FaceRecord> faces;
   std::vector<EdgeRecord> edges;
   std::vector<gp_Pnt> edge_points;
-  std::vector<char> result;
 
   const auto [face_map, edge_map] = number(body.shape);
   for (const TopoDS_Shape& shape : face_map) {
@@ -270,16 +314,10 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       occ::handle<Poly_Triangulation> beside; // of any face at this edge, as this one may have failed
       TopLoc_Location place;
       BRep_Tool::PolygonOnTriangulation(edge, polygon, beside, place);
-      double length = 0;
-      for (int i = 1; !polygon.IsNull() && i <= polygon->NbNodes(); i++) {
+      for (int i = 1; !polygon.IsNull() && i <= polygon->NbNodes(); i++)
         edge_points.push_back(beside->Node(polygon->Node(i)).Transformed(place.Transformation()));
-        if (i > 1) length += edge_points.back().Distance(*(edge_points.end() - 2));
-      }
       line_record.point_count = uint32_t(edge_points.size()) - line_record.first_point;
-      if (stage == Stage::fine && !attempt([&] { describe(edge, line_record); })) {
-        line_record = {0, line_record.first_point, line_record.point_count, approximate, length};
-        if (length > 0) set(line_record.start, edge_points[line_record.first_point]), set(line_record.end, edge_points.back());
-      }
+      if (stage == Stage::fine) describe_or_guess(edge, edge_points, line_record);
       edges.push_back(line_record);
     }
     record.edge_count = uint32_t(face_edges.size()) - record.first_edge;
@@ -295,36 +333,27 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   lost.flags = failed | bad_geometry, lost.first_index = uint32_t(indices.size()), lost.first_edge = uint32_t(face_edges.size());
   faces.insert(faces.end(), body.lost_faces, lost);
 
-  // Vertices are stored in 32 bits, so measure them from the middle of the body, not from a far-away origin.
-  gp_XYZ low(0, 0, 0), high(0, 0, 0);
-  for (size_t i = 0; i < points.size(); i++)
-    for (int axis = 1; axis <= 3; axis++) {
-      const double v = points[i].Coord(axis);
-      low.SetCoord(axis, i ? std::min(low.Coord(axis), v) : v);
-      high.SetCoord(axis, i ? std::max(high.Coord(axis), v) : v);
-    }
-  const gp_XYZ origin = (low + high) * 0.5;
-  const auto shrink = [&](const std::vector<gp_Pnt>& from) {
-    std::vector<float> to;
-    to.reserve(from.size() * 3);
-    for (const gp_Pnt& p : from)
-      to.insert(to.end(), {float(p.X() - origin.X()), float(p.Y() - origin.Y()), float(p.Z() - origin.Z())});
-    return to;
-  };
+  return assemble(index, stage, faces, edges, points, normals, edge_points, indices, face_edges, body.box);
+}
 
-  BodyHeader header{uint32_t(index), uint32_t(stage), uint32_t(points.size()), uint32_t(indices.size()), uint32_t(faces.size()),
-                    uint32_t(edges.size()), uint32_t(edge_points.size()), uint32_t(face_edges.size()), {}, {}, {}};
-  set(header.origin, gp_Pnt(origin));
-  if (stage == Stage::fine && !body.box.IsVoid()) set(header.low, body.box.CornerMin()), set(header.high, body.box.CornerMax());
-  append(result, std::vector{header});
-  append(result, faces);
-  append(result, edges);
-  append(result, shrink(points));
-  append(result, normals);
-  append(result, shrink(edge_points));
-  append(result, indices);
-  append(result, face_edges);
-  return result;
+std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error) {
+  std::vector<EdgeRecord> edges;
+  std::vector<gp_Pnt> points;
+  for (const TopoDS_Edge& line : lines) {
+    EdgeRecord record{};
+    record.first_point = uint32_t(points.size());
+    const BRepAdaptor_Curve curve(line);
+    attempt([&] {
+      const GCPnts_TangentialDeflection walk(curve, 0.1, allowed_error);
+      for (int i = 1; i <= walk.NbPoints(); i++) points.push_back(walk.Value(i));
+    });
+    record.point_count = uint32_t(points.size()) - record.first_point;
+    describe_or_guess(line, points, record);
+    // Where two curved surfaces meet, OCCT can only follow the line from point to point.
+    if (curve.GetType() >= GeomAbs_BezierCurve && !(record.flags & recognized)) record.flags |= approximate;
+    edges.push_back(record);
+  }
+  return assemble(index, Stage::fine, {}, edges, {}, {}, points, {}, {}, {});
 }
 
 static std::string quoted(const std::string& s) {

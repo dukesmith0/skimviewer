@@ -1,0 +1,41 @@
+#pragma once
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_TShape.hxx>
+
+#include <array>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using Color = std::array<float, 4>; // sRGB + opacity
+
+// One unique body. Repeats are Nodes that point at the same body.
+struct Body {
+  TopoDS_Shape shape; // identity location, millimetres
+  std::string name;
+  std::optional<Color> color;
+  std::unordered_map<const TopoDS_TShape*, Color> face_colors;
+  double precision = 1e-4; // the file's stated uncertainty, used as the repair tolerance
+};
+
+struct Node {
+  std::string name;
+  int parent = -1;
+  int body = -1; // index into Model::bodies, -1 for assemblies
+  TopLoc_Location world;
+  std::optional<Color> color; // overrides the body's own color
+  bool hidden = false;
+};
+
+struct Model {
+  std::vector<Body> bodies;
+  std::vector<Node> nodes; // parents come before children
+  int missing_parts = 0;   // parts named in the file with no geometry in it, e.g. external references
+  double parse_ms = 0, build_ms = 0;
+};
+
+// Throws std::exception with a readable message. Never opens any file but `path`.
+Model read_step(const std::filesystem::path& path);

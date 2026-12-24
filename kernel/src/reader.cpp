@@ -1,0 +1,454 @@
+#include "reader.h"
+
+#include <BRep_Builder.hxx>
+#include <Geom_Axis2Placement.hxx>
+#include <Interface_EntityIterator.hxx>
+#include <Interface_Graph.hxx>
+#include <Interface_InterfaceModel.hxx>
+#include <NCollection_HSequence.hxx>
+#include <Quantity_Color.hxx>
+#include <Quantity_ColorRGBA.hxx>
+#include <STEPConstruct_RenderingProperties.hxx>
+#include <STEPConstruct_Styles.hxx>
+#include <STEPConstruct_UnitContext.hxx>
+#include <STEPControl_Reader.hxx>
+#include <StepBasic_Product.hxx>
+#include <StepBasic_ProductDefinition.hxx>
+#include <StepBasic_ProductDefinitionFormation.hxx>
+#include <StepBasic_ProductDefinitionRelationship.hxx>
+#include <StepData_Factors.hxx>
+#include <StepData_StepModel.hxx>
+#include <StepGeom_Axis2Placement3d.hxx>
+#include <StepGeom_CartesianTransformationOperator3d.hxx>
+#include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
+#include <StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext.hxx>
+#include <StepRepr_GlobalUncertaintyAssignedContext.hxx>
+#include <StepRepr_GlobalUnitAssignedContext.hxx>
+#include <StepRepr_ItemDefinedTransformation.hxx>
+#include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <StepRepr_ProductDefinitionShape.hxx>
+#include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
+#include <StepShape_ContextDependentShapeRepresentation.hxx>
+#include <StepShape_ShapeDefinitionRepresentation.hxx>
+#include <StepShape_ShapeRepresentation.hxx>
+#include <StepToGeom.hxx>
+#include <StepVisual_Colour.hxx>
+#include <StepVisual_OverRidingStyledItem.hxx>
+#include <StepVisual_PresentationStyleByContext.hxx>
+#include <StepVisual_StyledItem.hxx>
+#include <TCollection_HAsciiString.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TransferBRep.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <Transfer_Binder.hxx>
+#include <Transfer_TransientProcess.hxx>
+#include <XSControl_TransferReader.hxx>
+#include <XSControl_WorkSession.hxx>
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace {
+
+constexpr int max_depth = 200;
+constexpr size_t max_nodes = 1'000'000; // a small file can nest assemblies into billions of parts
+
+using Entity = const Standard_Transient*;
+using Product = occ::handle<StepBasic_ProductDefinition>;
+using Clock = std::chrono::steady_clock;
+
+double ms_since(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+std::string text(const occ::handle<TCollection_HAsciiString>& s) {
+  return !s.IsNull() && s->UsefullLength() > 0 ? s->ToCString() : "";
+}
+
+template <class T> occ::handle<T> as(const occ::handle<Standard_Transient>& e) {
+  return occ::down_cast<T>(e);
+}
+
+struct Units {
+  StepData_Factors factors;
+  double precision = 1e-4;
+};
+
+struct Placed {
+  Product child;
+  std::string name;
+  gp_Trsf transform;
+  std::optional<Color> color;
+};
+
+class Importer {
+public:
+  Importer(STEPControl_Reader& reader)
+      : reader_(reader), model_(reader.StepModel()), graph_(reader.WS()->Graph()),
+        transfer_(reader.WS()->TransferReader()->TransientProcess()) {}
+
+  Model run() {
+    index_assembly();
+    transfer_shapes();
+    read_styles();
+    for (const auto& root : roots_)
+      walk({root, product_name(root), {}, {}}, -1, {}, {}, 0);
+    if (out_.bodies.empty()) // no product structure at all: take whatever shapes the file has
+      loose_shapes();
+    return std::move(out_);
+  }
+
+private:
+  // One pass over the file. OCCT's own reader rescans all of an assembly's relationships for every
+  // instance in it, which takes 20 s for 10,000 screws.
+  void index_assembly() {
+    std::unordered_set<Entity> used;
+    std::vector<occ::handle<StepShape_ContextDependentShapeRepresentation>> placements;
+    for (int i = 1; i <= model_->NbEntities(); i++) {
+      const auto entity = model_->Value(i);
+      if (auto pd = as<StepBasic_ProductDefinition>(entity)) {
+        products_.push_back(pd);
+      } else if (auto use = as<StepRepr_NextAssemblyUsageOccurrence>(entity)) {
+        if (use->RelatingProductDefinition().IsNull() || use->RelatedProductDefinition().IsNull())
+          continue;
+        used.insert(use->RelatedProductDefinition().get());
+        std::string name = use->HasDescription() ? text(use->Description()) : "";
+        if (name.empty()) name = text(use->Name());
+        if (name.empty()) name = text(use->Id());
+        auto& siblings = children_[use->RelatingProductDefinition().get()];
+        use_[use.get()] = {use->RelatingProductDefinition().get(), siblings.size()};
+        siblings.push_back({use->RelatedProductDefinition(), name, {}, {}});
+      } else if (auto sdr = as<StepShape_ShapeDefinitionRepresentation>(entity)) {
+        auto definition = sdr->Definition().PropertyDefinition();
+        if (definition.IsNull() || sdr->UsedRepresentation().IsNull()) continue;
+        if (auto product = definition->Definition().ProductDefinition(); !product.IsNull()) {
+          product_of_.try_emplace(sdr->UsedRepresentation().get(), product.get());
+          representation_of_.try_emplace(product.get(), sdr->UsedRepresentation());
+        }
+      } else if (auto placement = as<StepShape_ContextDependentShapeRepresentation>(entity)) {
+        placements.push_back(placement);
+      }
+    }
+    for (const auto& pd : products_)
+      if (!used.contains(pd.get())) roots_.push_back(pd);
+    for (const auto& placement : placements) place(placement);
+  }
+
+  Placed* find_use(const occ::handle<StepRepr_ProductDefinitionShape>& shape) {
+    if (shape.IsNull()) return nullptr;
+    auto found = use_.find(shape->Definition().ProductDefinitionRelationship().get());
+    return found == use_.end() ? nullptr : &children_[found->second.first][found->second.second];
+  }
+
+  void place(const occ::handle<StepShape_ContextDependentShapeRepresentation>& placement) {
+    Placed* use = find_use(placement->RepresentedProductRelation());
+    auto relation = as<StepRepr_ShapeRepresentationRelationshipWithTransformation>(
+      placement->RepresentationRelation());
+    if (!use || relation.IsNull() || relation->Rep1().IsNull() || relation->Rep2().IsNull()) return;
+    use->transform = transform(relation);
+    // Some exporters write the relationship from parent to child.
+    auto from = product_of_.find(relation->Rep1().get()), to = product_of_.find(relation->Rep2().get());
+    if (to != product_of_.end() && to->second == use->child.get() &&
+        (from == product_of_.end() || from->second != use->child.get()))
+      use->transform.Invert();
+  }
+
+  const std::unordered_set<Entity>& items_of(const occ::handle<StepRepr_Representation>& rep) {
+    auto [entry, added] = items_.try_emplace(rep.get());
+    if (added)
+      for (int i = 1; i <= rep->NbItems(); i++) entry->second.insert(rep->ItemsValue(i).get());
+    return entry->second;
+  }
+
+  gp_Trsf transform(const occ::handle<StepRepr_ShapeRepresentationRelationshipWithTransformation>& relation) {
+    gp_Trsf result;
+    auto op = relation->TransformationOperator();
+    if (auto cartesian = as<StepGeom_CartesianTransformationOperator3d>(op.Value())) {
+      StepToGeom::MakeTransformation3d(cartesian, result, units(relation->Rep2()).factors);
+      return result;
+    }
+    auto item = op.ItemDefinedTransformation();
+    if (item.IsNull()) return result;
+    auto from = as<StepGeom_Axis2Placement3d>(item->TransformItem1());
+    auto to = as<StepGeom_Axis2Placement3d>(item->TransformItem2());
+    if (from.IsNull() || to.IsNull()) return result;
+    // Some exporters write the two placements the wrong way round.
+    const auto &first = items_of(relation->Rep1()), &second = items_of(relation->Rep2());
+    if (!(first.contains(from.get()) && second.contains(to.get())) &&
+        first.contains(to.get()) && second.contains(from.get()))
+      std::swap(from, to);
+    auto a = StepToGeom::MakeAxis2Placement(from, units(relation->Rep1()).factors);
+    auto b = StepToGeom::MakeAxis2Placement(to, units(relation->Rep2()).factors);
+    if (!a.IsNull() && !b.IsNull()) result.SetTransformation(gp_Ax3(b->Ax2()), gp_Ax3(a->Ax2()));
+    return result;
+  }
+
+  const Units& units(const occ::handle<StepRepr_Representation>& rep) {
+    occ::handle<StepRepr_RepresentationContext> context;
+    if (!rep.IsNull()) context = rep->ContextOfItems();
+    auto [entry, added] = units_.try_emplace(context.get());
+    Units& result = entry->second;
+    if (!added) return result;
+    result.factors.SetCascadeUnit(1.0); // millimetres
+    occ::handle<StepRepr_GlobalUnitAssignedContext> assigned;
+    occ::handle<StepRepr_GlobalUncertaintyAssignedContext> uncertainty;
+    if (auto c = as<StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx>(context)) {
+      assigned = c->GlobalUnitAssignedContext();
+      uncertainty = c->GlobalUncertaintyAssignedContext();
+    } else if (auto g = as<StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext>(context)) {
+      assigned = g->GlobalUnitAssignedContext();
+    }
+    STEPConstruct_UnitContext unit;
+    if (!assigned.IsNull()) {
+      unit.ComputeFactors(assigned, result.factors);
+      result.factors.InitializeFactors(unit.LengthFactor(), unit.PlaneAngleFactor(), unit.SolidAngleFactor());
+    }
+    if (!uncertainty.IsNull()) unit.ComputeTolerance(uncertainty);
+    if (unit.HasUncertainty()) result.precision = unit.Uncertainty() * unit.LengthFactor();
+    return result;
+  }
+
+  // Each product on its own: the assembly above already knows where everything goes.
+  void transfer_shapes() {
+    auto& parameters = model_->InternalParameters;
+    parameters.ReadAssemblyLevel = DESTEP_Parameters::ReadMode_AssemblyLevel_Shape;
+    std::unordered_set<Entity> roots;
+    for (const auto& root : roots_) roots.insert(root.get());
+    for (const auto& pd : products_) {
+      parameters.ReadRootTransformation = roots.contains(pd.get());
+      reader_.TransferEntity(pd);
+    }
+  }
+
+  TopoDS_Shape shape_of(const occ::handle<Standard_Transient>& entity) const {
+    auto binder = entity.IsNull() ? occ::handle<Transfer_Binder>() : transfer_->Find(entity);
+    return binder.IsNull() ? TopoDS_Shape() : TransferBRep::ShapeResult(binder);
+  }
+
+  void read_styles() {
+    STEPConstruct_Styles styles(reader_.WS());
+    if (!styles.LoadStyles()) return;
+    occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> invisible =
+      new NCollection_HSequence<occ::handle<Standard_Transient>>;
+    styles.LoadInvisStyles(invisible);
+    for (int i = 1; i <= invisible->Length(); i++) invisible_.insert(invisible->Value(i).get());
+    // Root styles first: they can be overridden by the leaf ones.
+    for (int i = 1; i <= styles.NbRootStyles(); i++)
+      if (!overridden(styles.RootStyle(i), true)) apply_style(styles, styles.RootStyle(i), 0);
+    for (int i = 1; i <= styles.NbStyles(); i++)
+      if (!overridden(styles.Style(i), false)) apply_style(styles, styles.Style(i), 0);
+  }
+
+  bool overridden(const occ::handle<StepVisual_StyledItem>& style, bool root) const {
+    for (auto it = graph_.Sharings(style); it.More(); it.Next()) {
+      auto other = as<StepVisual_OverRidingStyledItem>(it.Value());
+      if (!other.IsNull() && (!root || !as<StepShape_ShapeRepresentation>(other->ItemAP242().Value()).IsNull()))
+        return true;
+    }
+    return false;
+  }
+
+  void apply_style(const STEPConstruct_Styles& styles, const occ::handle<StepVisual_StyledItem>& style, int depth) {
+    if (style.IsNull() || depth > max_depth) return;
+    if (auto overriding = as<StepVisual_OverRidingStyledItem>(style))
+      apply_style(styles, overriding->OverRiddenStyle(), depth + 1);
+
+    occ::handle<StepVisual_Colour> surface, boundary, curve;
+    STEPConstruct_RenderingProperties rendering;
+    bool component = false;
+    styles.GetColors(style, surface, boundary, curve, rendering, component);
+    std::optional<Color> color;
+    double r, g, b;
+    if (rendering.IsDefined()) {
+      const auto rgba = rendering.GetRGBAColor();
+      rgba.GetRGB().Values(r, g, b, Quantity_TOC_sRGB);
+      color = {float(r), float(g), float(b), rgba.Alpha()};
+    } else if (Quantity_Color rgb; !surface.IsNull() && STEPConstruct_Styles::DecodeColor(surface, rgb)) {
+      rgb.Values(r, g, b, Quantity_TOC_sRGB);
+      color = {float(r), float(g), float(b), 1.f};
+    }
+
+    if (Placed* use = styled_use(style)) {
+      if (color) use->color = color;
+      return;
+    }
+    const TopoDS_Shape shape = shape_of(style->ItemAP242().Value());
+    if (shape.IsNull()) return;
+    if (color) color_of_[shape.TShape().get()] = *color;
+    if (invisible_.contains(style.get())) hidden_.insert(shape.TShape().get());
+  }
+
+  // The instance a style applies to, if it is for one placement rather than for the part.
+  Placed* styled_use(const occ::handle<StepVisual_StyledItem>& style) {
+    for (int i = 1; i <= style->NbStyles(); i++) {
+      auto by_context = as<StepVisual_PresentationStyleByContext>(style->StylesValue(i));
+      if (by_context.IsNull()) continue;
+      auto context = by_context->StyleContext().Representation();
+      if (context.IsNull()) continue;
+      for (auto it = graph_.Sharings(context); it.More(); it.Next())
+        if (auto sdr = as<StepShape_ShapeDefinitionRepresentation>(it.Value()))
+          if (Placed* use = find_use(as<StepRepr_ProductDefinitionShape>(sdr->Definition().PropertyDefinition())))
+            return use;
+    }
+    return nullptr;
+  }
+
+  static std::string product_name(const Product& pd) {
+    if (pd->Formation().IsNull() || pd->Formation()->OfProduct().IsNull()) return "";
+    auto product = pd->Formation()->OfProduct();
+    std::string name = text(product->Name());
+    return name.empty() ? text(product->Id()) : name;
+  }
+
+  int add_node(Node node) {
+    if (out_.nodes.size() >= max_nodes) throw std::runtime_error("the assembly has more than 1,000,000 parts");
+    out_.nodes.push_back(std::move(node));
+    return int(out_.nodes.size()) - 1;
+  }
+
+  void walk(const Placed& use, int parent, const TopLoc_Location& above, std::optional<Color> inherited, int depth) {
+    if (depth > max_depth) throw std::runtime_error("the assembly is nested too deeply or contains itself");
+    TopLoc_Location world = above;
+    if (use.transform.Form() != gp_Identity) world = above * TopLoc_Location(use.transform);
+    const std::string part = product_name(use.child);
+    const std::string& name = use.name.empty() ? part : use.name;
+    const auto children = children_.find(use.child.get());
+    const TopoDS_Shape shape = shape_of(use.child);
+    const bool assembly = children != children_.end() && !children->second.empty();
+
+    if (!shape.IsNull())
+      if (auto own = color_of_.find(shape.TShape().get()); own != color_of_.end() && assembly) inherited = own->second;
+    if (use.color) inherited = use.color;
+
+    if (!assembly) {
+      if (!add_bodies(shape, name, part, use, parent, world, inherited)) out_.missing_parts++;
+      return;
+    }
+    const int node = add_node({name, parent, -1, world, {}, false});
+    for (const auto& child : children->second) walk(child, node, world, inherited, depth + 1);
+    if (!shape.IsNull()) add_bodies(shape, name, part, use, node, world, inherited);
+  }
+
+  bool add_bodies(const TopoDS_Shape& shape, const std::string& name, const std::string& part, const Placed& use,
+                  int parent, const TopLoc_Location& world, const std::optional<Color>& inherited) {
+    if (shape.IsNull()) return false;
+    std::vector<TopoDS_Shape> found;
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) found.push_back(it.Current());
+    for (TopExp_Explorer it(shape, TopAbs_SHELL, TopAbs_SOLID); it.More(); it.Next()) found.push_back(it.Current());
+    if (TopExp_Explorer it(shape, TopAbs_FACE, TopAbs_SHELL); it.More()) {
+      auto& loose = loose_faces_[shape.TShape().get()]; // one body, shared by repeats of this part
+      if (loose.IsNull()) {
+        TopoDS_Compound faces;
+        BRep_Builder().MakeCompound(faces);
+        for (; it.More(); it.Next()) BRep_Builder().Add(faces, it.Current().Located(shape.Location().Inverted() * it.Current().Location()));
+        loose = faces;
+      }
+      found.push_back(loose.Located(shape.Location()));
+    }
+    if (found.empty()) return false;
+    if (found.size() > 1) parent = add_node({name, parent, -1, world, {}, false});
+    std::optional<Color> part_color;
+    if (auto own = color_of_.find(shape.TShape().get()); own != color_of_.end()) part_color = own->second;
+
+    const double precision = precision_of(use.child);
+    for (size_t i = 0; i < found.size(); i++) {
+      const TopoDS_TShape* key = found[i].TShape().get();
+      auto [entry, added] = body_of_.try_emplace(key, int(out_.bodies.size()));
+      if (added) out_.bodies.push_back(make_body(found[i], part, part_color, precision));
+      const Body& body = out_.bodies[entry->second];
+      Node node{found.size() > 1 ? name + " " + std::to_string(i + 1) : name, parent, entry->second,
+                world * found[i].Location(), {}, hidden_.contains(key) || hidden_.contains(shape.TShape().get())};
+      if (use.color || !body.color) node.color = inherited;
+      add_node(std::move(node));
+    }
+    return true;
+  }
+
+  double precision_of(const Product& pd) {
+    auto rep = pd.IsNull() ? representation_of_.end() : representation_of_.find(pd.get());
+    return rep == representation_of_.end() ? 1e-4 : units(rep->second).precision;
+  }
+
+  Body make_body(const TopoDS_Shape& shape, const std::string& name, std::optional<Color> color, double precision) {
+    Body body{shape.Located(TopLoc_Location()), name, color, {}, precision};
+    auto find = [&](const TopoDS_Shape& s) -> std::optional<Color> {
+      auto it = color_of_.find(s.TShape().get());
+      return it == color_of_.end() ? std::nullopt : std::optional(it->second);
+    };
+    if (auto own = find(shape)) body.color = own;
+    auto face_color = [&](const TopoDS_Shape& face, const std::optional<Color>& shell) {
+      auto own = find(face);
+      if (own || shell) body.face_colors[face.TShape().get()] = own ? *own : *shell;
+    };
+    for (TopExp_Explorer shell(body.shape, TopAbs_SHELL); shell.More(); shell.Next())
+      for (TopExp_Explorer face(shell.Current(), TopAbs_FACE); face.More(); face.Next())
+        face_color(face.Current(), find(shell.Current()));
+    for (TopExp_Explorer face(body.shape, TopAbs_FACE, TopAbs_SHELL); face.More(); face.Next())
+      face_color(face.Current(), {});
+    return body;
+  }
+
+  void loose_shapes() {
+    out_.nodes.clear();
+    out_.missing_parts = 0;
+    model_->InternalParameters.ReadAssemblyLevel = DESTEP_Parameters::ReadMode_AssemblyLevel_All;
+    model_->InternalParameters.ReadAllShapes = true;
+    reader_.ClearShapes();
+    reader_.TransferRoots();
+    for (int i = 1; i <= reader_.NbShapes(); i++)
+      add_bodies(reader_.Shape(i), "", "", {}, -1, {}, {});
+  }
+
+  STEPControl_Reader& reader_;
+  occ::handle<StepData_StepModel> model_;
+  const Interface_Graph& graph_;
+  occ::handle<Transfer_TransientProcess> transfer_;
+  Model out_;
+
+  std::vector<Product> products_, roots_;
+  std::unordered_map<Entity, std::vector<Placed>> children_;
+  std::unordered_map<Entity, std::pair<Entity, size_t>> use_;
+  std::unordered_map<Entity, Entity> product_of_;
+  std::unordered_map<Entity, occ::handle<StepRepr_Representation>> representation_of_;
+  std::unordered_map<Entity, std::unordered_set<Entity>> items_;
+  std::unordered_map<Entity, Units> units_;
+  std::unordered_map<const TopoDS_TShape*, Color> color_of_;
+  std::unordered_set<const TopoDS_TShape*> hidden_;
+  std::unordered_set<Entity> invisible_;
+  std::unordered_map<const TopoDS_TShape*, int> body_of_;
+  std::unordered_map<const TopoDS_TShape*, TopoDS_Shape> loose_faces_;
+};
+
+} // namespace
+
+Model read_step(const std::filesystem::path& path) {
+  auto start = Clock::now();
+  std::ifstream file(path, std::ios::binary);
+  if (!file) throw std::runtime_error("cannot open the file");
+  char head[256] = {};
+  file.read(head, sizeof head);
+  if (std::string_view(head, size_t(file.gcount())).find("ISO-10303-21") == std::string_view::npos)
+    throw std::runtime_error("this is not a STEP file");
+  file.clear();
+  file.seekg(0);
+
+  STEPControl_Reader reader;
+  if (reader.ReadStream("model.step", file) != IFSelect_RetDone || reader.StepModel().IsNull())
+    throw std::runtime_error("the STEP file is damaged or incomplete");
+  const double parse_ms = ms_since(start);
+
+  start = Clock::now();
+  // Repair is ours to schedule, per body. OCCT ignores this call if it comes before ReadStream.
+  reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
+  Model model = Importer(reader).run();
+  model.parse_ms = parse_ms;
+  model.build_ms = ms_since(start);
+  if (model.bodies.empty()) throw std::runtime_error("the STEP file has no solids or surfaces to show");
+  return model;
+}

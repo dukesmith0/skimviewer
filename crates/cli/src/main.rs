@@ -104,9 +104,8 @@ fn open(file: &Path) -> Result<(Model, Scene), String> {
         1 => eprintln!("warning: 1 face could not be displayed"),
         n => eprintln!("warning: {n} faces could not be displayed"),
     }
-    match model.structure.missing_parts {
-        0 => {}
-        n => eprintln!("warning: {n} parts are in other files, or have no shape, and are missing"),
+    for warning in model.structure.warnings() {
+        eprintln!("warning: {warning}");
     }
     Ok((model, scene))
 }

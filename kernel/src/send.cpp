@@ -65,6 +65,16 @@ uint32_t surface_kind(GeomAbs_SurfaceType type) {
   }
 }
 
+// OCCT throws on some broken geometry. One bad face or edge must not lose the whole file.
+template <class Work> bool attempt(const Work& work) {
+  try {
+    work();
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 void describe(const TopoDS_Face& face, FaceRecord& record) {
   const BRepAdaptor_Surface surface(face);
   record.kind = surface_kind(surface.GetType());
@@ -159,11 +169,13 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
 
     TopLoc_Location location;
     const auto mesh = BRep_Tool::Triangulation(face, location);
-    if (mesh.IsNull() || mesh->NbTriangles() == 0) {
-      record.flags |= failed;
-    } else {
+    const auto shade = [&] {
       Poly_Connect connect(mesh);
       BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh, connect);
+    };
+    if (mesh.IsNull() || mesh->NbTriangles() == 0 || !attempt(shade)) {
+      record.flags |= failed;
+    } else {
       const gp_Trsf place = location.Transformation();
       const uint32_t first = uint32_t(points.size());
       for (int i = 1; i <= mesh->NbNodes(); i++) {
@@ -190,12 +202,19 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       if (id <= known) continue;
       EdgeRecord line_record{};
       line_record.first_point = uint32_t(edge_points.size());
-      if (!mesh.IsNull())
-        if (const auto polygon = BRep_Tool::PolygonOnTriangulation(edge, mesh, location); !polygon.IsNull())
-          for (int i = 1; i <= polygon->NbNodes(); i++)
-            edge_points.push_back(mesh->Node(polygon->Node(i)).Transformed(location.Transformation()));
+      occ::handle<Poly_PolygonOnTriangulation> polygon;
+      occ::handle<Poly_Triangulation> beside; // of any face at this edge, as this one may have failed
+      TopLoc_Location place;
+      BRep_Tool::PolygonOnTriangulation(edge, polygon, beside, place);
+      double length = 0;
+      for (int i = 1; !polygon.IsNull() && i <= polygon->NbNodes(); i++) {
+        edge_points.push_back(beside->Node(polygon->Node(i)).Transformed(place.Transformation()));
+        if (i > 1) length += edge_points.back().Distance(*(edge_points.end() - 2));
+      }
       line_record.point_count = uint32_t(edge_points.size()) - line_record.first_point;
-      if (stage == Stage::fine) describe(edge, line_record);
+      if (stage == Stage::fine && !attempt([&] { describe(edge, line_record); })) {
+        line_record = {0, line_record.first_point, line_record.point_count, 0, length};
+      }
       edges.push_back(line_record);
     }
     record.edge_count = uint32_t(face_edges.size()) - record.first_edge;
@@ -203,9 +222,15 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       record.flags |= approximate;
       for (size_t i = record.first_index; i < indices.size(); i += 3)
         record.area += gp_Vec(points[indices[i]], points[indices[i + 1]]).Crossed(gp_Vec(points[indices[i]], points[indices[i + 2]])).Magnitude() / 2;
-    } else if (stage == Stage::fine) describe(face, record);
+    } else if (stage == Stage::fine && !attempt([&] { describe(face, record); })) {
+      record.kind = 0;
+      record.flags |= approximate;
+    }
     faces.push_back(record);
   }
+  FaceRecord lost{};
+  lost.flags = failed, lost.first_index = uint32_t(indices.size()), lost.first_edge = uint32_t(face_edges.size());
+  faces.insert(faces.end(), body.lost_faces, lost);
 
   // Vertices are stored in 32 bits, so measure them from the middle of the body, not from a far-away origin.
   gp_XYZ low(0, 0, 0), high(0, 0, 0);
@@ -239,7 +264,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   return result;
 }
 
-std::string quoted(const std::string& s) {
+static std::string quoted(const std::string& s) {
   std::string out = "\"";
   for (const char c : s) {
     if (c == '"' || c == '\\') out += '\\', out += c;
@@ -260,7 +285,8 @@ std::vector<char> structure_json(const Model& model) {
     {"organization", f.organization}, {"system", f.system}, {"preprocessor", f.preprocessor}, {"date", f.date}, {"unit", f.unit}};
   const char* comma = "";
   for (const auto& [key, value] : fields) out += comma + quoted(key) + ":" + quoted(value), comma = ",";
-  out += "},\"missing_parts\":" + std::to_string(model.missing_parts);
+  out += "},\"missing_parts\":" + std::to_string(model.missing_parts) + ",\"unplaced_parts\":" + std::to_string(model.unplaced_parts) +
+         ",\"lost_faces\":" + std::to_string(model.lost_faces);
 
   const auto color = [](const std::optional<Color>& c) { return c ? std::to_string(rgba8(*c)) : std::string("0"); };
   out += ",\"bodies\":[";

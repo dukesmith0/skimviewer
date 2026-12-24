@@ -38,6 +38,8 @@
 #include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
+#include <StepShape_Face.hxx>
+#include <StepShape_OrientedFace.hxx>
 #include <StepShape_ShapeDefinitionRepresentation.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
 #include <StepToGeom.hxx>
@@ -97,6 +99,7 @@ struct Placed {
   std::string name;
   gp_Trsf transform;
   std::optional<Color> color;
+  bool placed = false;
 };
 
 class Importer {
@@ -112,9 +115,10 @@ public:
     read_layers();
     read_header();
     for (const auto& root : roots_)
-      walk({root, product_name(root), {}, {}}, -1, {}, {}, 0);
+      walk({root, product_name(root), {}, {}, true}, -1, {}, {}, 0);
     if (out_.bodies.empty()) // no product structure at all: take whatever shapes the file has
       loose_shapes();
+    count_lost_faces();
     return std::move(out_);
   }
 
@@ -137,7 +141,7 @@ private:
         if (name.empty()) name = text(use->Id());
         auto& siblings = children_[use->RelatingProductDefinition().get()];
         use_[use.get()] = {use->RelatingProductDefinition().get(), siblings.size()};
-        siblings.push_back({use->RelatedProductDefinition(), name, {}, {}});
+        siblings.push_back({use->RelatedProductDefinition(), name, {}, {}, false});
       } else if (auto sdr = as<StepShape_ShapeDefinitionRepresentation>(entity)) {
         auto definition = sdr->Definition().PropertyDefinition();
         if (definition.IsNull() || sdr->UsedRepresentation().IsNull()) continue;
@@ -253,6 +257,7 @@ private:
       placement->RepresentationRelation());
     if (!use || relation.IsNull() || relation->Rep1().IsNull() || relation->Rep2().IsNull()) return;
     use->transform = transform(relation);
+    use->placed = true;
     // Some exporters write the relationship from parent to child.
     auto from = product_of_.find(relation->Rep1().get()), to = product_of_.find(relation->Rep2().get());
     if (to != product_of_.end() && to->second == use->child.get() &&
@@ -428,19 +433,39 @@ private:
       if (auto own = color_of_.find(shape.TShape().get()); own != color_of_.end() && assembly) inherited = own->second;
     if (use.color) inherited = use.color;
 
+    std::vector<TopoDS_Shape> own = bodies_in(shape);
     if (!assembly) {
-      if (!add_bodies(shape, name, part, use, parent, world, inherited)) out_.missing_parts++;
+      if (own.empty()) out_.missing_parts++;
+      add_bodies(own, shape, name, part, use, parent, world, inherited);
       return;
     }
     const int node = add_node({name, parent, -1, world, {}, false});
-    for (const auto& child : children->second) walk(child, node, world, inherited, depth + 1);
-    if (!shape.IsNull()) add_bodies(shape, name, part, use, node, world, inherited);
+    for (Placed child : children->second) {
+      if (!child.placed && !find_place(child, own)) {
+        out_.unplaced_parts++;
+        if (!own.empty()) continue; // most likely in there already, in the right place
+      }
+      walk(child, node, world, inherited, depth + 1);
+    }
+    add_bodies(own, shape, name, part, use, node, world, inherited);
   }
 
-  bool add_bodies(const TopoDS_Shape& shape, const std::string& name, const std::string& part, const Placed& use,
-                  int parent, const TopLoc_Location& world, const std::optional<Color>& inherited) {
-    if (shape.IsNull()) return false;
+  // Some files give no place for a part, and instead repeat its shape inside the shape of the assembly.
+  bool find_place(Placed& child, std::vector<TopoDS_Shape>& own) {
+    const std::vector<TopoDS_Shape> parts = bodies_in(shape_of(child.child));
+    if (parts.empty()) return false;
+    const auto same = [](const TopoDS_Shape& a) { return [&a](const TopoDS_Shape& b) { return a.TShape() == b.TShape(); }; };
+    const auto first = std::find_if(own.begin(), own.end(), same(parts[0]));
+    if (first == own.end()) return false;
+    child.transform = (first->Location() * parts[0].Location().Inverted()).Transformation();
+    for (const TopoDS_Shape& part : parts)
+      if (const auto copy = std::find_if(own.begin(), own.end(), same(part)); copy != own.end()) own.erase(copy);
+    return true;
+  }
+
+  std::vector<TopoDS_Shape> bodies_in(const TopoDS_Shape& shape) {
     std::vector<TopoDS_Shape> found;
+    if (shape.IsNull()) return found;
     for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) found.push_back(it.Current());
     for (TopExp_Explorer it(shape, TopAbs_SHELL, TopAbs_SOLID); it.More(); it.Next()) found.push_back(it.Current());
     if (TopExp_Explorer it(shape, TopAbs_FACE, TopAbs_SHELL); it.More()) {
@@ -453,7 +478,13 @@ private:
       }
       found.push_back(loose.Located(shape.Location()));
     }
-    if (found.empty()) return false;
+    return found;
+  }
+
+  // `found` are the bodies in `shape`.
+  void add_bodies(const std::vector<TopoDS_Shape>& found, const TopoDS_Shape& shape, const std::string& name, const std::string& part,
+                  const Placed& use, int parent, const TopLoc_Location& world, const std::optional<Color>& inherited) {
+    if (found.empty()) return;
     if (found.size() > 1) parent = add_node({name, parent, -1, world, {}, false});
     std::optional<Color> part_color;
     if (auto own = color_of_.find(shape.TShape().get()); own != color_of_.end()) part_color = own->second;
@@ -472,7 +503,26 @@ private:
       if (use.color || !body.color) node.color = inherited;
       add_node(std::move(node));
     }
-    return true;
+  }
+
+  // OCCT leaves out a face that it cannot read, and carries on. Find the body it belongs to.
+  void count_lost_faces() {
+    for (int i = 1; i <= model_->NbEntities(); i++) {
+      const auto face = as<StepShape_Face>(model_->Value(i));
+      if (face.IsNull() || !as<StepShape_OrientedFace>(face).IsNull() || !shape_of(face).IsNull()) continue;
+      std::vector<occ::handle<Standard_Transient>> above{face};
+      std::unordered_set<Entity> seen;
+      int* lost = nullptr;
+      for (size_t next = 0; next < above.size() && lost != &out_.lost_faces; next++)
+        for (auto it = graph_.Sharings(above[next]); it.More(); it.Next()) {
+          if (!as<StepShape_ShapeRepresentation>(it.Value()).IsNull()) lost = &out_.lost_faces; // so it is meant to be seen
+          else if (seen.insert(it.Value().get()).second && !as<StepRepr_RepresentationItem>(it.Value()).IsNull()) above.push_back(it.Value());
+        }
+      if (!lost) continue;
+      for (const auto& entity : above)
+        if (const auto body = body_of_.find(shape_of(entity).TShape().get()); body != body_of_.end()) lost = &out_.bodies[body->second].lost_faces;
+      ++*lost;
+    }
   }
 
   void describe(Body& body, const Product& pd, const TopoDS_Shape& part, const TopoDS_Shape& solid) {
@@ -516,13 +566,13 @@ private:
 
   void loose_shapes() {
     out_.nodes.clear();
-    out_.missing_parts = 0;
+    out_.missing_parts = out_.unplaced_parts = 0;
     model_->InternalParameters.ReadAssemblyLevel = DESTEP_Parameters::ReadMode_AssemblyLevel_All;
     model_->InternalParameters.ReadAllShapes = true;
     reader_.ClearShapes();
     reader_.TransferRoots();
     for (int i = 1; i <= reader_.NbShapes(); i++)
-      add_bodies(reader_.Shape(i), "", "", {}, -1, {}, {});
+      add_bodies(bodies_in(reader_.Shape(i)), reader_.Shape(i), "", "", {}, -1, {}, {});
   }
 
   STEPControl_Reader& reader_;

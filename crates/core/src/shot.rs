@@ -140,7 +140,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
             "picture_height": camera.height,
         },
         "failed_faces": names(&failed_faces),
-        "missing_parts": model.structure.missing_parts,
+        "warnings": model.structure.warnings(),
         "hidden_in_file": names(&hidden_in_file),
     });
     if details {
@@ -213,7 +213,7 @@ pub fn info(model: &Model, scene: &Scene) -> Value {
         "body_count": bodies.len(),
         "unique_shapes": structure.bodies.len(),
         "failed_faces": names(&failed_faces(model, scene)),
-        "missing_parts": structure.missing_parts,
+        "warnings": structure.warnings(),
         "bodies": bodies,
     })
 }

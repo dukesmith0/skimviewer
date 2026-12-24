@@ -10,10 +10,10 @@
 
 enum class Repair { light, full };
 
-// Adds the 2D edge curves that meshing needs, and fixes what else is wrong. Face colors follow.
+// Adds the 2D edge curves that meshing needs, and fixes what else is wrong. Face colors follow. Counts lost faces.
 void repair(Body& body, Repair level);
 
-struct MeshCount {
+struct MeshCount { // lost faces are failed faces
   int faces = 0, failed_faces = 0, triangles = 0;
 };
 

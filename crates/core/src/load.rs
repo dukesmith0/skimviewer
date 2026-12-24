@@ -18,7 +18,9 @@ use windows::core::PCWSTR;
 /// How long the kernel may stay silent before it is stopped. One hard body can take minutes.
 const SILENCE: Duration = Duration::from_secs(300);
 /// One body larger than this is refused. A body of a million triangles is about 50 MB.
-const LARGEST_RECORD: usize = 1 << 30;
+const LARGEST_BODY: usize = 1 << 30;
+/// All names and placements together. A million placed parts, the most that the kernel sends, take about 350 MB.
+const LARGEST_STRUCTURE: usize = 512 << 20;
 
 /// What arrives while a file is being converted. A cached file sends nothing.
 pub enum Event {
@@ -62,21 +64,26 @@ pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Mod
 
 pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
     let cannot = |e: io::Error| format!("cannot open {}: {e}", path.display());
-    let key = Cache::key(File::open(path).map_err(cannot)?, File::open(&kernel.program).map_err(cannot)?).map_err(cannot)?;
+    let key_now = || Cache::key(File::open(path)?, File::open(&kernel.program)?);
+    let key = key_now().map_err(cannot)?;
     if let Some(model) = cache.load(&key) {
         return Ok(model);
     }
     // The cache only saves time. Without it, for example on a full disk, the file must still open.
     let exact = cache.prepare(&key).ok();
     let result = convert(kernel, path, preview, exact.as_deref(), on);
+    // If the file was saved in the meantime, nobody knows which version this is.
+    let keep = result.is_ok() && key_now().is_ok_and(|now| now == key);
     if let Some(exact) = exact {
-        if result.is_ok() {
+        if keep {
             let _ = cache.publish(&exact, &key, cache::EXACT);
         }
         let _ = std::fs::remove_file(&exact);
     }
     let model = result?;
-    let _ = cache.store(&key, &model);
+    if keep {
+        let _ = cache.store(&key, &model);
+    }
     Ok(model)
 }
 
@@ -123,6 +130,7 @@ fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on
                     return model.ok_or_else(|| "the STEP converter sent no model".to_string());
                 }
             }
+            Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => return Err("one part of this file is too large to show".into()),
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return Err("the STEP converter stopped responding".into()),
         }
@@ -164,7 +172,7 @@ fn read_record(from: &mut impl Read) -> io::Result<Option<Record>> {
     }
     from.read_exact(&mut head[first..])?;
     let [kind, length]: [u32; 2] = bytemuck::cast(head);
-    if length as usize > LARGEST_RECORD {
+    if length as usize > if kind == 1 { LARGEST_STRUCTURE } else { LARGEST_BODY } {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Some(Record { kind, payload: model::aligned(length as usize, |to| from.read_exact(to))? }))
@@ -182,14 +190,15 @@ fn accept(model: &mut Option<Model>, record: Record, on: &mut dyn FnMut(Event)) 
         (2, Some(model)) => {
             let geometry = Geometry::parse(record.payload, 0..length)?;
             let slot = model.geometry.get_mut(geometry.header.body as usize).ok_or("a body that is not in the list")?;
+            if slot.as_ref().is_some_and(|had| had.header.stage >= geometry.header.stage) {
+                return Err("a body that is no better than the one before".into());
+            }
             on(Event::Body(geometry.clone()));
             *slot = Some(geometry);
         }
         (3, Some(model)) => {
             model.summary = Summary::parse(&record.payload)?;
-            if model.geometry.iter().any(|g| g.as_ref().is_none_or(|g| g.header.stage != model::FINE)) {
-                return Err("some bodies never arrived".into());
-            }
+            model.check_complete()?;
             return Ok(true);
         }
         _ => return Err("records in the wrong order".into()),
@@ -237,7 +246,7 @@ mod tests {
     use super::*;
     use crate::model::tests::block;
 
-    const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a"}],"nodes":[{"name":"a","parent":-1,"body":0}]}"#;
+    const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a","color":0,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[{"name":"a","parent":-1,"body":0}]}"#;
 
     fn stream(records: &[(u32, &[u8])]) -> Vec<u8> {
         records.iter().flat_map(|(kind, data)| [&kind.to_le_bytes()[..], &(data.len() as u32).to_le_bytes(), data].concat()).collect()
@@ -271,6 +280,8 @@ mod tests {
             ("a body that is not in the list", stream(&[(1, STRUCTURE), (2, &other_body)])),
             ("the end without all bodies", stream(&[(1, STRUCTURE), (3, done)])),
             ("the end with only a coarse body", stream(&[(1, STRUCTURE), (2, &coarse), (3, done)])),
+            ("the same body again", stream(&[(1, STRUCTURE), (2, &block()), (2, &block()), (3, done)])),
+            ("a body that gets coarser", stream(&[(1, STRUCTURE), (2, &block()), (2, &coarse), (3, done)])),
             ("an endless record", [&1u32.to_le_bytes()[..], &u32::MAX.to_le_bytes()].concat()),
             ("a cut-off record", stream(&[(1, STRUCTURE)])[..20].to_vec()),
         ] {

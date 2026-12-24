@@ -23,6 +23,7 @@ struct Body {
   std::string part_id, description, material;
   std::vector<std::string> layers;
   std::vector<std::pair<std::string, std::string>> properties;
+  int lost_faces = 0; // in the file, but impossible to read, or thrown away by the repair
   Bnd_Box box; // exact, once finely meshed
 };
 
@@ -44,6 +45,8 @@ struct Model {
   std::vector<Body> bodies;
   std::vector<Node> nodes; // parents come before children
   int missing_parts = 0;   // parts named in the file with no geometry in it, e.g. external references
+  int unplaced_parts = 0;  // the file does not say where they go
+  int lost_faces = 0;      // impossible to read, in a body that is not there either
   double parse_ms = 0, build_ms = 0;
 };
 

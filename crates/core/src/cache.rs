@@ -70,7 +70,11 @@ impl Cache {
         let file = open_unchanging(&path).ok()?;
         match map(&file) {
             Ok(model) => {
-                let _ = file.set_modified(SystemTime::now()); // the oldest is removed first
+                // The oldest is removed first, and a model without its exact geometry cannot be measured.
+                let exact = OpenOptions::new().write(true).open(self.path(key, EXACT));
+                for file in [Ok(file), exact].into_iter().flatten() {
+                    let _ = file.set_modified(SystemTime::now());
+                }
                 Some(model)
             }
             Err(_) => {
@@ -81,9 +85,11 @@ impl Cache {
         }
     }
 
-    /// Opens one cache file by its path and leaves it alone if it is damaged.
+    /// Opens one cache file by its path and leaves it alone if it is damaged. Copied into memory, because a mapped
+    /// file on a stick or a network drive that goes away would end the program.
     pub fn load_file(path: &Path) -> Result<Model, String> {
-        map(&open_unchanging(path).map_err(|e| e.to_string())?)
+        let copy = |mut file: File| crate::model::aligned(file.metadata()?.len() as usize, |to| io::Read::read_exact(&mut file, to));
+        read(File::open(path).and_then(copy).map_err(|e| e.to_string())?)
     }
 
     pub fn store(&self, key: &str, model: &Model) -> io::Result<()> {
@@ -230,14 +236,16 @@ fn read(bytes: Bytes) -> Result<Model, String> {
         return Err("body counts differ".into());
     }
     let geometry = table
-        .chunks_exact(16)
+        .as_chunks::<16>().0.iter()
         .map(|entry| {
             let [start, length]: [u64; 2] = bytemuck::pod_read_unaligned(entry);
             let end = start.checked_add(length).ok_or("body block is outside the file")?;
-            if length == 0 { Ok(None) } else { Geometry::parse(bytes.clone(), start as usize..end as usize).map(Some) }
+            Geometry::parse(bytes.clone(), start as usize..end as usize).map(Some)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Model { structure, summary, geometry })
+    let model = Model { structure, summary, geometry };
+    model.check_complete()?;
+    Ok(model)
 }
 
 #[cfg(test)]
@@ -260,7 +268,10 @@ mod tests {
     }
 
     fn in_memory(bytes: &[u8]) -> Bytes {
-        crate::model::aligned(bytes.len(), |to| Ok(to.copy_from_slice(bytes))).unwrap()
+        crate::model::aligned(bytes.len(), |to| {
+            let _: () = to.copy_from_slice(bytes);
+            Ok(())
+        }).unwrap()
     }
 
     fn same(a: &Model, b: &Model) -> bool {
@@ -315,6 +326,52 @@ mod tests {
                 let _ = read(in_memory(&bytes));
             }
         }
+    }
+
+    #[test]
+    fn only_whole_models_are_accepted() {
+        let folder = Folder::new("whole");
+        let path = folder.0.join("a.skim");
+        fs::create_dir_all(&folder.0).unwrap();
+        let check = |what: &str, change: &dyn Fn(&mut Model)| {
+            let mut model = sample();
+            change(&mut model);
+            let _ = fs::remove_file(&path);
+            write(&path, &model).unwrap();
+            assert!(read(in_memory(&fs::read(&path).unwrap())).is_err(), "accepted {what}");
+        };
+        check("a body without geometry", &|m| m.geometry[1] = None);
+        check("bodies in the wrong order", &|m| m.geometry.swap(0, 1));
+        check("a coarse body", &|m| {
+            let mut bytes = m.geometry[0].as_ref().unwrap().block().to_vec();
+            bytes[4] = 1;
+            m.geometry[0] = Some(Geometry::parse(in_memory(&bytes), 0..bytes.len()).unwrap());
+        });
+    }
+
+    #[test]
+    fn a_file_opened_by_its_path_is_not_held() {
+        let folder = Folder::new("held");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        cache.store("k", &sample()).unwrap();
+        let path = cache.path("k", EXTENSION);
+        let model = Cache::load_file(&path).unwrap();
+        fs::write(&path, b"changed").expect("the file is still mapped"); // it may be on a stick that is pulled out
+        assert!(same(&model, &sample()));
+    }
+
+    #[test]
+    fn a_model_and_its_exact_geometry_stay_together() {
+        let folder = Folder::new("together");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        cache.store("k", &sample()).unwrap();
+        fs::write(cache.path("k", EXACT), b"exact").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(1000);
+        for extension in [EXTENSION, EXACT] {
+            File::options().write(true).open(cache.path("k", extension)).unwrap().set_modified(old).unwrap();
+        }
+        cache.load("k").unwrap();
+        assert!(fs::metadata(cache.path("k", EXACT)).unwrap().modified().unwrap() > old, "the exact geometry goes first");
     }
 
     #[test]

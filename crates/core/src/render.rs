@@ -673,7 +673,7 @@ impl Renderer {
         // SAFETY: all objects bound here belong to this device and live until the end of the call.
         unsafe {
             c.ClearRenderTargetView(&targets.color.view, &[r, g, b, 1.]);
-            c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+            c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0, 1., 0);
             self.begin(view.width, view.height);
 
             if !transparent || !scene.show.highlighted.is_empty() {
@@ -726,7 +726,7 @@ impl Renderer {
         // SAFETY: as in `draw`.
         unsafe {
             c.ClearRenderTargetView(&target.view, &[0.; 4]);
-            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0, 1., 0);
             self.begin(width, height);
             self.set_frame(prepared, scene, view, 0);
             c.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &depth);

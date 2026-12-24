@@ -38,12 +38,19 @@ double ms_since(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
+int cores() {
+  SYSTEM_LOGICAL_PROCESSOR_INFORMATION found[512];
+  DWORD bytes = sizeof found;
+  if (!GetLogicalProcessorInformation(found, &bytes)) return std::max(1, int(std::thread::hardware_concurrency()) / 2);
+  return std::max(1, int(std::count_if(found, found + bytes / sizeof *found, [](const auto& one) { return one.Relationship == RelationProcessorCore; })));
+}
+
 struct Options {
   std::filesystem::path file, exact;
   bool send = false;    // write records to stdout, instead of one line of numbers at the end
   bool preview = false; // send quick versions first
   Repair repair = Repair::light;
-  int threads = std::max(1, int(std::thread::hardware_concurrency()) / 2); // more than one per core gained nothing
+  int threads = cores(); // more than one per core gained nothing
   double coarse = 0.005, fine = 0.0005; // allowed error, as a fraction of the model's diagonal
 };
 
@@ -126,35 +133,35 @@ int run(const Options& options) {
     preview_ms = ms_since(began);
   }
 
+  // The result must not depend on whether there was a preview, or face IDs would differ between the app and the CLI.
   std::vector<MeshCount> counts(model.bodies.size());
-  const Stage first = options.preview ? Stage::coarse : Stage::fine;
-  const double deflection = size * (options.preview ? options.coarse : options.fine);
-  each_body([&](int i, Body& body) {
-    repair(body, options.repair);
-    counts[i] = mesh(body, deflection, inside);
-    if (counts[i].failed_faces && options.repair == Repair::light) {
+  const auto finish = [&](int i, Body& body) {
+    counts[i] = mesh(body, options.fine * size, inside);
+    if (counts[i].failed_faces > body.lost_faces && options.repair == Repair::light) {
       Body again = body;
       repair(again, Repair::full);
-      if (const MeshCount count = mesh(again, deflection, inside); count.failed_faces < counts[i].failed_faces) {
+      if (const MeshCount count = mesh(again, options.fine * size, inside); count.failed_faces < counts[i].failed_faces) {
         body = std::move(again);
         counts[i] = count;
       }
     }
-    if (first == Stage::fine) body.box = exact_box(body);
-    emit(Record::body, pack(i, body, first));
+    body.box = exact_box(body);
+    emit(Record::body, pack(i, body, Stage::fine));
+  };
+  each_body([&](int i, Body& body) {
+    repair(body, options.repair);
+    if (!options.preview) return finish(i, body);
+    mesh(body, options.coarse * size, inside);
+    emit(Record::body, pack(i, body, Stage::coarse));
+    BRepTools::Clean(body.shape);
   });
   const double repaired_ms = ms_since(began);
-  if (options.preview)
-    each_body([&](int i, Body& body) {
-      counts[i] = mesh(body, options.fine * size, inside);
-      body.box = exact_box(body);
-      emit(Record::body, pack(i, body, Stage::fine));
-    });
+  if (options.preview) each_body(finish);
 
   const Bnd_Box box = exact_box(model);
   if (box.IsVoid()) throw std::runtime_error("nothing in the file could be turned into a mesh");
   const auto placed = std::count_if(model.nodes.begin(), model.nodes.end(), [](const Node& n) { return n.body >= 0; });
-  MeshCount total;
+  MeshCount total{model.lost_faces, model.lost_faces, 0};
   for (const auto& count : counts) {
     total.faces += count.faces;
     total.failed_faces += count.failed_faces;
@@ -164,10 +171,10 @@ int run(const Options& options) {
   char line[1024];
   std::snprintf(line, sizeof line,
                 "{\"parse_ms\":%.1f,\"build_ms\":%.1f,\"preview_ms\":%.1f,\"first_image_ms\":%.1f,\"total_ms\":%.1f,"
-                "\"bodies\":%d,\"unique_bodies\":%d,\"faces\":%d,\"failed_faces\":%d,\"triangles\":%d,\"missing_parts\":%d,"
+                "\"bodies\":%d,\"unique_bodies\":%d,\"faces\":%d,\"failed_faces\":%d,\"triangles\":%d,\"missing_parts\":%d,\"unplaced_parts\":%d,"
                 "\"envelope\":[[%.17g,%.17g,%.17g],[%.17g,%.17g,%.17g]]}",
                 model.parse_ms, model.build_ms, preview_ms, repaired_ms, ms_since(began), int(placed), int(model.bodies.size()),
-                total.faces, total.failed_faces, total.triangles, model.missing_parts, low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z());
+                total.faces, total.failed_faces, total.triangles, model.missing_parts, model.unplaced_parts, low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z());
   if (!options.exact.empty()) {
     TopoDS_Compound all;
     BRep_Builder().MakeCompound(all);

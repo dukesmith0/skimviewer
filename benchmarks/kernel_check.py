@@ -2,7 +2,7 @@
 
     python benchmarks/kernel_check.py [path/to/skimview-kernel.exe]
 """
-import json, shutil, subprocess, sys, tempfile, unittest
+import json, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -89,6 +89,61 @@ class KnownAnswers(unittest.TestCase):
                 self.assertEqual(size(got["envelope"]), [10, 20, 30])
 
 
+    def changed_block(self, *changes, extra=""):
+        """block.step with some of its lines replaced."""
+        text = (MODELS / "block.step").read_text()
+        for old, new in changes:
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        file = folder / "changed.step"
+        file.write_text(text.replace("ENDSEC;\nEND-ISO", extra + "ENDSEC;\nEND-ISO"))
+        run = bench(file)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_a_face_that_cannot_be_read_counts_as_failed(self):
+        got = self.changed_block(("#17 = ADVANCED_FACE('',(#18),#32,.F.);", "#17 = ADVANCED_FACE('',(#18),#9000,.F.);"),
+                                 extra="#9000 = BOUNDED_SURFACE('');\n")
+        self.assertEqual((got["faces"], got["failed_faces"]), (6, 1))
+
+    def test_an_edge_without_a_curve_does_not_lose_the_rest(self):
+        got = self.changed_block(("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"))
+        self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 6, 2))
+
+    def test_parts_placed_as_mapped_items(self):
+        """Another way to write an assembly: the parent's own shape repeats the part, and the relations carry no place."""
+        got = self.changed_block(extra="""#9001 = PRODUCT('top','top','',(#8));
+#9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
+#9003 = PRODUCT_DEFINITION('design','',#9002,#9);
+#9004 = PRODUCT_DEFINITION_SHAPE('','',#9003);
+#9005 = SHAPE_DEFINITION_REPRESENTATION(#9004,#9006);
+#9006 = SHAPE_REPRESENTATION('',(#9010,#9011),#345);
+#9007 = REPRESENTATION_MAP(#11,#10);
+#9010 = MAPPED_ITEM('',#9007,#9020);
+#9011 = MAPPED_ITEM('',#9007,#9021);
+#9020 = AXIS2_PLACEMENT_3D('',#9022,#9024,#9025);
+#9021 = AXIS2_PLACEMENT_3D('',#9023,#9024,#9025);
+#9022 = CARTESIAN_POINT('',(100.,0.,0.));
+#9023 = CARTESIAN_POINT('',(200.,0.,0.));
+#9024 = DIRECTION('',(0.,0.,1.));
+#9025 = DIRECTION('',(1.,0.,0.));
+#9030 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9003,#5,$);
+#9031 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#9003,#5,$);
+""")
+        self.assertEqual((got["bodies"], got["unique_bodies"]), (2, 1))
+        for g, w in zip(sum(got["envelope"], []), (95, -10, -15, 205, 10, 15), strict=True):
+            self.assertAlmostEqual(g, w, delta=1e-6)
+
+    def test_parts_without_a_place_are_mentioned(self):
+        got = self.changed_block(extra="""#9001 = PRODUCT('top','top','',(#8));
+#9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
+#9003 = PRODUCT_DEFINITION('design','',#9002,#9);
+#9030 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9003,#5,$);
+""")
+        self.assertEqual((got["bodies"], got["unplaced_parts"]), (1, 1))
+
     def test_preview_survives_faces_without_a_size(self):
         """Before repair, faces can be empty or endless. The owner's file is not in git, so skip without it."""
         file = ROOT / "benchmarks/speed/KR600_R2830-4.stp"
@@ -117,13 +172,13 @@ class BadInput(unittest.TestCase):
             with self.subTest(name):
                 self.assert_clean_error(self.dir / name)
 
-    def test_truncated_never_crashes(self):
+    def test_truncated(self):
         whole = (MODELS / "nested_boxes.step").read_bytes()
-        for percent in (10, 50, 90):
+        for percent in (10, 50, 90, 99):
             with self.subTest(percent):
                 path = self.dir / "cut.step"
                 path.write_bytes(whole[: len(whole) * percent // 100])
-                self.assertIn(bench(path).returncode, (0, 2))
+                self.assert_clean_error(path)
 
     def test_unicode_and_spaces_in_path(self):
         path = self.dir / "Teil größe 部品.step"

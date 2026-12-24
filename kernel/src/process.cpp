@@ -42,21 +42,24 @@ void repair(Body& body, Repair level) {
   ShapeProcess::OperationsFlags operations;
   operations.set(ShapeProcess::Operation::FixShape);
   XSAlgo_ShapeProcessor processor(fix);
-  const TopoDS_Shape repaired = processor.ProcessShape(body.shape, operations, {});
+  TopoDS_Shape repaired;
+  try {
+    repaired = processor.ProcessShape(body.shape, operations, {});
+  } catch (const std::exception&) {
+  }
   if (repaired.IsNull()) return; // keep what we had; its bad faces will be reported
 
   std::unordered_map<const TopoDS_TShape*, Color> colors;
-  if (!body.face_colors.empty()) {
-    const auto& changed = processor.GetContext()->Map();
-    for (TopExp_Explorer face(body.shape, TopAbs_FACE); face.More(); face.Next()) {
-      const auto color = body.face_colors.find(face.Current().TShape().get());
-      if (color == body.face_colors.end()) continue;
-      const TopoDS_Shape key = face.Current().Located(TopLoc_Location());
-      const TopoDS_Shape* replacement = changed.Seek(key);
-      if (!replacement) replacement = &key;
-      for (TopExp_Explorer now(*replacement, TopAbs_FACE); now.More(); now.Next())
-        colors[now.Current().TShape().get()] = color->second;
-    }
+  const auto& changed = processor.GetContext()->Map();
+  for (TopExp_Explorer face(body.shape, TopAbs_FACE); face.More(); face.Next()) {
+    const TopoDS_Shape key = face.Current().Located(TopLoc_Location());
+    const TopoDS_Shape* replacement = changed.Seek(key);
+    if (!replacement) replacement = &key; // unchanged
+    TopExp_Explorer now(*replacement, TopAbs_FACE);
+    body.lost_faces += !now.More();
+    const auto color = body.face_colors.find(key.TShape().get());
+    if (color == body.face_colors.end()) continue;
+    for (; now.More(); now.Next()) colors[now.Current().TShape().get()] = color->second;
   }
   body.face_colors = std::move(colors);
   body.shape = repaired;
@@ -90,7 +93,10 @@ std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) 
 } // namespace
 
 void quick_mesh(const Body& body, double deflection, bool parallel) {
-  BRepMesh_IncrementalMesh(body.shape, std::max(deflection, smallest_step), false, 0.5, parallel);
+  try {
+    BRepMesh_IncrementalMesh(body.shape, std::max(deflection, smallest_step), false, 0.5, parallel);
+  } catch (const std::exception&) { // faces without triangles are reported
+  }
 }
 
 MeshCount mesh(const Body& body, double deflection, bool parallel) {
@@ -101,7 +107,7 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
     double finest = deflection;
     for (const auto& [size, face] : missing) finest = std::min(finest, size);
     if (finest < deflection && finest >= deflection / 10) {
-      BRepMesh_IncrementalMesh(body.shape, finest, false, 0.5, parallel);
+      quick_mesh(body, finest, parallel);
       missing = unmeshed(body.shape);
     }
     // Whether a boundary crosses itself, which defeats the mesher, depends on the exact step. So try others,
@@ -113,7 +119,7 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
         if (meshed(face)) break;
       }
   }
-  MeshCount count;
+  MeshCount count{body.lost_faces, body.lost_faces, 0};
   for (TopExp_Explorer it(body.shape, TopAbs_FACE); it.More(); it.Next()) {
     int triangles = 0;
     count.faces++;
@@ -160,7 +166,13 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
         const double now = side < 3 ? -result.CornerMin().Coord(side + 1) : result.CornerMax().Coord(side - 2);
         if (next.reach[side] <= now) break;
       }
-      if (!next.done) BRepBndLib::AddOptimal(next.face, result, false, false);
+      if (!next.done) {
+        try {
+          BRepBndLib::AddOptimal(next.face, result, false, false);
+        } catch (const std::exception&) {
+          BRepBndLib::Add(next.face, result, true);
+        }
+      }
       next.done = true;
     }
   }

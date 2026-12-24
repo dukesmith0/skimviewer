@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a"}],"nodes":[{"name":"a","parent":-1,"body":0}]}"#;
+const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a","color":0,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[{"name":"a","parent":-1,"body":0}]}"#;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -22,6 +22,8 @@ fn main() {
     pretend(&folder);
     two_at_once(&folder);
     damaged_and_missing(&folder);
+    changed_while_reading(&folder);
+    preview(&folder);
     memory_limit(&folder);
     killed(&folder);
     std::fs::remove_dir_all(&folder).unwrap();
@@ -76,7 +78,7 @@ fn pretend(folder: &Path) {
         ("shouts", "nonsense"),
         ("stops in a record", "crashed"),
         ("sends garbage", "unreadable"),
-        ("promises 4 GB", "stopped responding"),
+        ("promises 4 GB", "too large"),
         ("finishes early", "unreadable"),
         ("goes silent", "stopped responding"),
     ] {
@@ -125,6 +127,46 @@ fn damaged_and_missing(folder: &Path) {
     for file in [write("empty.step", b""), write("text.step", b"hello"), write("cut.step", &whole[..whole.len() / 20]), folder.join("missing.step"), folder.to_path_buf()] {
         let error = open(&kernel, folder, &file).err().unwrap_or_else(|| panic!("{}: accepted", file.display()));
         assert!(!error.contains("crashed"), "{}: {error}", file.display());
+    }
+}
+
+/// A program saves a new version just after we started. What we show is then not what the key says.
+fn changed_while_reading(folder: &Path) {
+    let kernel = common::kernel();
+    let file = folder.join("changing.step");
+    std::fs::copy(generated("nested_boxes.step"), &file).unwrap();
+    let before = cached(folder);
+    let cache = Cache::new(folder.join("cache"), LIMIT);
+    open_with(&kernel, &cache, &file, false, &mut |event| {
+        if matches!(event, Event::Structure(_)) {
+            std::fs::copy(generated("block.step"), &file).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(cached(folder), before, "a model was kept under the key of another one");
+}
+
+/// Quick versions first, and in the end exactly what comes without them.
+fn preview(folder: &Path) {
+    let file = generated("bodies_1000_unique.step");
+    if !file.exists() {
+        return println!("skipped the preview: {} is not here", file.display());
+    }
+    let open = |preview: bool, name: &str| {
+        let mut stages = vec![Vec::new(); 1000];
+        let model = open_with(&common::kernel(), &Cache::new(folder.join(name), LIMIT), &file, preview, &mut |event| {
+            if let Event::Body(g) = event {
+                stages[g.header.body as usize].push(g.header.stage);
+            }
+        });
+        (model.unwrap(), stages)
+    };
+    let (with, stages) = open(true, "with");
+    assert!(stages.iter().all(|s| *s == [0, 1, 2]), "{:?}", stages[0]);
+    let (without, stages) = open(false, "without");
+    assert!(stages.iter().all(|s| *s == [2]));
+    for (a, b) in with.geometry.iter().flatten().zip(without.geometry.iter().flatten()) {
+        assert!(a.block() == b.block(), "body {} depends on how it was opened", a.header.body);
     }
 }
 

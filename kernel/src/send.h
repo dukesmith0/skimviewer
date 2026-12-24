@@ -6,7 +6,7 @@
 #include <vector>
 
 // What the kernel writes to stdout: `u32 kind, u32 bytes`, then that many bytes. Little-endian.
-// crates/core/src/kernel.rs reads it, and trusts none of it.
+// crates/core/src/load.rs reads it, and trusts none of it.
 enum class Record : uint32_t { structure = 1, body = 2, done = 3 };
 enum class Stage : uint32_t { preview = 0, coarse = 1, fine = 2 };
 
@@ -18,5 +18,3 @@ std::vector<char> structure_json(const Model& model);
 
 // Mesh, edge lines and, at the fine stage, the exact face and edge tables.
 std::vector<char> pack(int index, const Body& body, Stage stage);
-
-std::string quoted(const std::string& s);

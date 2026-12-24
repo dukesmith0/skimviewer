@@ -17,6 +17,9 @@ pub const FACE_REVERSED: u32 = 2;
 /// The file gives triangles for this face and no surface, so its area is not exact.
 pub const FACE_APPROXIMATE: u32 = 4;
 
+/// Deeper than the kernel ever nests, and shallow enough for code that calls itself per level.
+pub const MOST_LEVELS: usize = 256;
+
 /// `Header::stage` of a finished body. Lower stages are replaced later.
 pub const FINE: u32 = 2;
 
@@ -136,15 +139,20 @@ impl Geometry {
             return Err("body block is not aligned");
         }
 
-        let within = |first: u32, count: u32, total: u32| first.checked_add(count).is_some_and(|end| end <= total);
+        // Each range must start where the last one ended. If they could overlap, a small file could ask for gigabytes.
+        let follows = |next: &mut u32, first: u32, count: u32| std::mem::replace(next, first.saturating_add(count)) == first;
+        let (mut index, mut face_edge, mut point) = (0, 0, 0);
         let finite = |values: &[f32]| values.iter().all(|v| v.is_finite());
         let finite64 = |values: &[f64]| values.iter().all(|v| v.is_finite());
         for f in this.faces() {
-            if !within(f.first_index, f.index_count, header.indices) || f.index_count % 3 != 0 {
-                return Err("a face points outside the triangle list");
+            if !follows(&mut index, f.first_index, f.index_count) || f.index_count % 3 != 0 {
+                return Err("a face has the wrong triangles");
             }
-            if !within(f.first_edge, f.edge_count, header.face_edges) {
-                return Err("a face points outside the edge list");
+            if !follows(&mut face_edge, f.first_edge, f.edge_count) {
+                return Err("a face has the wrong edges");
+            }
+            if f.index_count == 0 && f.flags & FACE_FAILED == 0 {
+                return Err("a face is empty and does not say why");
             }
             if f.kind as usize >= FACE_KINDS.len() {
                 return Err("a face has an unknown type");
@@ -154,8 +162,8 @@ impl Geometry {
             }
         }
         for e in this.edges() {
-            if !within(e.first_point, e.point_count, header.edge_points) {
-                return Err("an edge points outside the point list");
+            if !follows(&mut point, e.first_point, e.point_count) {
+                return Err("an edge has the wrong points");
             }
             if e.kind as usize >= EDGE_KINDS.len() {
                 return Err("an edge has an unknown type");
@@ -163,6 +171,9 @@ impl Geometry {
             if !finite64(bytemuck::cast_slice(&bytemuck::bytes_of(e)[16..])) {
                 return Err("an edge has a number that is not finite");
             }
+        }
+        if (index, face_edge, point) != (header.indices, header.face_edges, header.edge_points) {
+            return Err("some triangles or edges belong to nothing");
         }
         if this.indices().iter().any(|&i| i >= header.vertices) {
             return Err("a triangle uses a vertex that does not exist");
@@ -240,7 +251,6 @@ pub struct FileInfo {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct Part {
     pub name: String,
     pub color: u32,
@@ -288,8 +298,15 @@ impl Node {
 pub struct Structure {
     #[serde(default)]
     pub file: FileInfo,
+    /// Named in the file without any shape, for example because they are in a file of their own.
     #[serde(default)]
     pub missing_parts: u32,
+    /// The file does not say where they go.
+    #[serde(default)]
+    pub unplaced_parts: u32,
+    /// Faces that cannot be read, in bodies that are not there either.
+    #[serde(default)]
+    pub lost_faces: u32,
     pub bodies: Vec<Part>,
     pub nodes: Vec<Node>,
 }
@@ -298,9 +315,14 @@ impl Structure {
     pub fn parse(json: &[u8]) -> Result<Self, String> {
         // Names come from the CAD file and may not be valid UTF-8.
         let this: Self = serde_json::from_str(&String::from_utf8_lossy(json)).map_err(|e| e.to_string())?;
+        let mut levels: Vec<usize> = Vec::with_capacity(this.nodes.len());
         for (i, node) in this.nodes.iter().enumerate() {
             if node.parent < -1 || node.parent >= i as i32 {
                 return Err(format!("part {i} comes before its parent"));
+            }
+            levels.push(usize::try_from(node.parent).map_or(0, |p| levels[p]) + 1);
+            if levels[i] > MOST_LEVELS {
+                return Err(format!("part {i} is nested too deeply"));
             }
             if node.body < -1 || node.body >= this.bodies.len() as i32 {
                 return Err(format!("part {i} uses a body that does not exist"));
@@ -310,6 +332,23 @@ impl Structure {
             }
         }
         Ok(this)
+    }
+
+    /// What people must know about the file as a whole, in full sentences.
+    pub fn warnings(&self) -> Vec<String> {
+        let count = |n: u32, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            _ => Some(format!("{n} {many}")),
+        };
+        [
+            count(self.missing_parts, "part is in another file, or has no shape, and is missing", "parts are in other files, or have no shape, and are missing"),
+            count(self.unplaced_parts, "part has no position in the file and may be missing or in the wrong place", "parts have no position in the file and may be missing or in the wrong place"),
+            count(self.lost_faces, "face could not be read, and neither could its body", "faces could not be read, and neither could their bodies"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Every placed body, in ID order.
@@ -370,6 +409,12 @@ impl Model {
     pub fn new(structure: Structure) -> Self {
         let geometry = vec![None; structure.bodies.len()];
         Self { structure, summary: Summary::default(), geometry }
+    }
+
+    /// Whether every body is there, in its place and finished.
+    pub fn check_complete(&self) -> Result<(), String> {
+        let finished = |(i, g): (usize, &Option<Geometry>)| g.as_ref().is_some_and(|g| g.header.body as usize == i && g.header.stage == FINE);
+        if self.geometry.iter().enumerate().all(finished) { Ok(()) } else { Err("some bodies never arrived".into()) }
     }
 }
 
@@ -440,18 +485,27 @@ pub(crate) mod tests {
         out
     }
 
-    /// Two placed bodies, one of which is still missing its geometry.
+    /// Two placed bodies.
     pub fn sample() -> Model {
-        let json = r#"{"bodies":[{"name":"a","color":255},{"name":"größe"}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0},{"name":"y","parent":0,"body":1}]}"#;
+        let json = r#"{"bodies":[{"name":"a","color":255,"part_id":"","description":"","material":"","layers":[],"properties":[]},{"name":"größe","color":0,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0},{"name":"y","parent":0,"body":1}]}"#;
         Model {
             structure: Structure::parse(json.as_bytes()).unwrap(),
             summary: Summary { envelope: Some([[0.; 3], [1.; 3]]) },
-            geometry: vec![Some(parse(&block()).unwrap()), None],
+            geometry: [0, 1]
+                .map(|body| {
+                    let mut bytes = block();
+                    bytes[0] = body;
+                    Some(parse(&bytes).unwrap())
+                })
+                .into(),
         }
     }
 
     fn parse(bytes: &[u8]) -> Result<Geometry, &'static str> {
-        Geometry::parse(aligned(bytes.len(), |to| Ok(to.copy_from_slice(bytes))).unwrap(), 0..bytes.len())
+        Geometry::parse(aligned(bytes.len(), |to| {
+            let _: () = to.copy_from_slice(bytes);
+            Ok(())
+        }).unwrap(), 0..bytes.len())
     }
 
     #[test]
@@ -491,6 +545,9 @@ pub(crate) mod tests {
             ("normal", positions + 72, f32::INFINITY.to_le_bytes()),
             ("index", indices, 6u32.to_le_bytes()),
             ("face edge index", indices + 24, 1u32.to_le_bytes()),
+            ("face that shares triangles with another", faces + 128 + 4, 0u32.to_le_bytes()),
+            ("face that leaves triangles out", faces + 128 + 8, 0u32.to_le_bytes()),
+            ("edge that leaves points out", edges + 8, 1u32.to_le_bytes()),
         ] {
             let mut bytes = block();
             bytes[at..at + 4].copy_from_slice(&value);
@@ -499,21 +556,36 @@ pub(crate) mod tests {
         let mut bytes = block();
         bytes[faces + 32..faces + 40].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(parse(&bytes).is_err(), "accepted a NaN area");
+
+        // A face without triangles is only honest if it says that it failed.
+        let mut bytes = block();
+        bytes[faces + 8..faces + 12].copy_from_slice(&6u32.to_le_bytes());
+        bytes[faces + 128 + 4..faces + 128 + 8].copy_from_slice(&6u32.to_le_bytes());
+        bytes[faces + 128 + 8..faces + 128 + 12].copy_from_slice(&0u32.to_le_bytes());
+        assert!(parse(&bytes).is_err(), "accepted an empty face");
+        bytes[faces + 128 + 24..faces + 128 + 28].copy_from_slice(&FACE_FAILED.to_le_bytes());
+        assert_eq!(parse(&bytes).unwrap().failed_faces(), 1);
     }
 
     #[test]
     fn structure_rejects_bad_references() {
-        let ok = r#"{"bodies":[{"name":"a"}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0}]}"#;
+        let ok = r#"{"bodies":[{"name":"a","color":0,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0}]}"#;
         assert_eq!(Structure::parse(ok.as_bytes()).unwrap().nodes.len(), 2);
         for (from, to) in [(r#""parent":0"#, r#""parent":1"#), (r#""parent":0"#, r#""parent":-2"#), (r#""body":0"#, r#""body":1"#)] {
             assert!(Structure::parse(ok.replace(from, to).as_bytes()).is_err(), "{to}");
         }
         assert!(Structure::parse(b"\xff\xfe").is_err());
+        assert!(Structure::parse(br#"{"bodies":[{}],"nodes":[]}"#).is_err(), "three bytes must not become a hundred");
+        let deep = |levels: i32| {
+            let nodes: Vec<String> = (0..levels).map(|i| format!(r#"{{"name":"","parent":{},"body":-1}}"#, i - 1)).collect();
+            Structure::parse(format!(r#"{{"bodies":[],"nodes":[{}]}}"#, nodes.join(",")).as_bytes())
+        };
+        assert!(deep(MOST_LEVELS as i32).is_ok() && deep(MOST_LEVELS as i32 + 1).is_err());
     }
 
     #[test]
     fn color_and_visibility_come_from_the_nearest_owner() {
-        let json = r#"{"bodies":[{"name":"a","color":7}],"nodes":[
+        let json = r#"{"bodies":[{"name":"a","color":7,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[
             {"name":"top","parent":-1,"body":-1},
             {"name":"red","parent":0,"body":-1,"color":1,"hidden":true},
             {"name":"x","parent":1,"body":0},

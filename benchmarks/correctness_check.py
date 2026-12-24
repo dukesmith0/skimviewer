@@ -28,11 +28,13 @@ def examine(file, folder, pictures):
     failed = {(ids[f.split(".")[0]], f.split(".")[1]) for f in info["failed_faces"]}
     facts = {
         "bodies": info["body_count"], "shapes": info["unique_shapes"], "faces": sum(b["faces"] for b in shapes.values()),
-        "failed_faces": len(failed), "colors": sorted({b["color"] for b in info["bodies"] if b["color"]}),
+        "failed_faces": len(failed), "warnings": info["warnings"], "colors": sorted({b["color"] for b in info["bodies"] if b["color"]}),
         "envelope": [round(v, 5) for v in info["envelope"]["size"]],
     }
     problems = []
-    if full.returncode == 0 and len(failed) > json.loads(full.stdout)["failed_faces"]:
+    if full.returncode:
+        problems.append(f"full repair fails: {full.stderr.decode(errors='replace').strip()}")
+    elif len(failed) > json.loads(full.stdout)["failed_faces"]:
         problems.append(f"{len(failed)} failed faces, more than with full repair")
     if not info["file"]["schema"]:
         problems.append("no schema")
@@ -63,9 +65,13 @@ def main():
                 problems.append(f"changed from {known.get(name)}")
             bad += bool(problems)
             print("BAD " if problems else "ok  ", name.split("/", 1)[1], facts, *problems, sep="  ")
+    gone = [] if args.accept else sorted(known.keys() - found.keys())
+    bad += len(gone) + (not files)
+    for name in gone:
+        print("BAD ", name, "is not here")
     if args.accept and not bad:
         BASELINE.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(f"{len(files) - bad} of {len(files)} files are fine")
+    print(f"{len(files)} files, {bad} problems")
     sys.exit(bool(bad))
 
 

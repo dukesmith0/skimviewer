@@ -30,6 +30,7 @@ Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one en
 | `just accept` | Saves the pictures as references. Only after looking at every one |
 | `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses. 1 to 2 minutes, in the background |
 | `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. In the background |
+| `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything. Half a minute, in the background |
 | `just bench` | Heavy tier. Background only, never wait on it. Results: `benchmarks/results/latest.json` |
 
 The tools are not on the PATH. In Git Bash:

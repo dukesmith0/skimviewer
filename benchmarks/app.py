@@ -164,7 +164,7 @@ def close(process, window):
 
 
 def named(window, file, limit=60):
-    """Waits until the title names the file. The app does that when the complete model is on screen."""
+    """Waits until the title names the file. The app does that after its first picture: all of a cached model, but only the tree of a new STEP file."""
     text, began = ctypes.create_unicode_buffer(300), time.perf_counter()
     while u32.GetWindowTextW(window, text, 300) and Path(file).name not in text.value:
         assert time.perf_counter() - began < limit, f"the title stays {text.value}"

@@ -4,7 +4,7 @@ env := env_var_or_default("SKIMVIEW_ENV", env_var("USERPROFILE") / "miniforge3/e
 
 # One-time setup: OCCT 8.0.2 and build tools in a conda environment. Needs the network
 setup:
-    conda create -y -n skimviewer -c conda-forge --override-channels "occt=8.0.2=*novtk*" cmake ninja just cargo-deny
+    conda create -y -n skimviewer -c conda-forge --override-channels "occt=8.0.2=*novtk*" mimalloc=3.7.3 cmake ninja just cargo-deny
 
 # Build the C++ kernel into target/kernel, with the DLLs it needs beside it
 kernel:

@@ -465,6 +465,31 @@ fn bodies_that_arrive_later_are_cut_too() {
     assert!(loaded.rgba == renderer.image().unwrap().rgba, "the same picture as if it had been there at once");
 }
 
+/// The kernel sends the hidden ones last, so this can take seconds in a large file.
+#[test]
+fn a_hidden_body_can_be_shown_before_it_arrives() {
+    let mut model = model("nested_assembly_colors");
+    let view = view("iso", &model);
+    let mut renderer = Renderer::new(true).unwrap();
+    let mut picture = |scene: &mut Scene| {
+        renderer.draw(scene, &view).unwrap();
+        renderer.image().unwrap().rgba
+    };
+    let whole = picture(&mut Scene::of(&model));
+    for instance in model.structure.instances().iter().filter(|i| i.body == 0) {
+        model.structure.nodes[instance.node].hidden = true;
+    }
+    let mut scene = Scene::new(&model.structure);
+    model.geometry[1..].iter().flatten().for_each(|g| scene.add(g.clone()));
+    let without = picture(&mut scene);
+    let mut show = scene.show().clone();
+    show.hidden.fill(false);
+    scene.set_show(show);
+    assert!(picture(&mut scene) == without, "it is not there yet, and the others look the same");
+    scene.add(model.geometry[0].clone().unwrap());
+    assert!(picture(&mut scene) == whole && whole != without);
+}
+
 #[test]
 fn a_plane_beside_the_model_changes_nothing() {
     for style in [Style::Solid, Style::Transparent] {

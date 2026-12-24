@@ -9,9 +9,55 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
+## Step 5b: ideas that won (2026-12-24)
+
+**mimalloc 3.7.3 in the kernel program: in.** It takes the place of Windows' own memory management, which all threads have to share. Median / 95th percentile of 10 runs with the DLLs that are shipped, in turns with the kernel before it.
+
+| Model | | First body | All bodies | Everything | Failed faces | Peak MB |
+|---|---|---|---|---|---|---|
+| KR600_R2830-4.stp | before | 1074 / 1600 | 1999 / 3102 | 3606 / 5821 | 8 of 4123 | 153 |
+| | mimalloc | **780** / 1121 | 1601 / 2350 | 3187 / 4650 | 8 of 4123 | 167 |
+| RC_Buggy_2_front_suspension.stp | before | 1351 / 2310 | 2789 / 4562 | 5146 / 7805 | 0 of 5744 | 174 |
+| | mimalloc | **948** / 1341 | 2190 / 3091 | 4511 / 6629 | 0 of 5744 | 199 |
+| 11752.stp | before | 781 / 1313 | 781 / 1313 | 1295 / 2214 | 0 of 1018 | 148 |
+| | mimalloc | **666** / 768 | 666 / 768 | 1153 / 1375 | 0 of 1018 | 198 |
+| as1-oc-214.stp, 6 and 7 quiet runs | before | 180 / 260 | 218 / 300 | 286 / 364 | 0 of 53 | 67 |
+| | mimalloc | **132** / 145 | 162 / 178 | 217 / 238 | 0 of 53 | 126 |
+
+- Structure, finished bodies and exact shapes of 53 files (speed, NIST, generated) are the same to the byte with both kernels: `python benchmarks/same.py OLD NEW`
+- It costs 14 to 59 MB. Stopping at the memory limit still works, and has a test
+- The research agent measured the same with its own build on three more models, first body: `bodies_1000_unique` 2548 to 1829, `screws_10000` 482 to 377, `Ventilator` 554 to 447
+
+**Hidden bodies last: in.** A copy of `RC_Buggy` with 30 of its 91 bodies hidden (`random:0.33`), both kernels with mimalloc, median / slowest of 10 runs in turns.
+
+| | First body | Everything visible is finished | Everything |
+|---|---|---|---|
+| largest first, hidden or not | 928 / 958 | 4246 / 4380 | 4351 / 4485 |
+| hidden bodies last | 918 / 947 | **3313** / 3413 | 4021 / 4080 |
+
+- The hidden ones skip both quick versions, which also makes the whole file faster
+- The price: who shows a hidden body while the file still loads waits for it until the end. The research agent measured up to 4.9 s instead of 1.6 s
+- The result is the same to the byte for all 53 files and for this one. Files without hidden bodies load as before
+
+**One thread for each logical processor, not for each core: in.** On this PC 16 instead of 8. Before mimalloc this gained nothing. Both kernels with mimalloc and hidden bodies last, median / slowest of 8 runs in turns, times in ms.
+
+| Model | Threads | First body | All repaired once | Everything | Peak MB |
+|---|---|---|---|---|---|
+| KR600_R2830-4.stp | 8 | 742 / 817 | 1559 / 1596 | 3056 / 3138 | 167 |
+| | 16 | 738 / 835 | 1563 / 1631 | 3073 / 3158 | 232 |
+| RC_Buggy_2_front_suspension.stp | 8 | 934 / 937 | 2170 / 2194 | 4441 / 4498 | 199 |
+| | 16 | 927 / 956 | 1922 / 2022 | **3699** / 3783 | 263 |
+| bodies_1000_unique.step | 8 | 1775 / 1920 | 2472 / 2595 | 2826 / 2950 | 229 |
+| | 16 | 1770 / 1856 | 2315 / 2420 | **2568** / 2707 | 230 |
+
+- `11752`, `Ventilator` and `as1` stay the same, within what runs differ from each other
+- The whole app, 5 runs from launch until the model is in the cache: `RC_Buggy` 4696 / 4708 to **4016** / 4137, `KR600` 3197 / 3297 and 3299 / 3488. The window answers just as fast meanwhile: 0.1 ms, 6 ms for the slowest one in a hundred
+- It costs up to 65 MB, and 9 to 15 % more processor time on the two large assemblies
+- The kernel asks Windows for the number, so a PC with 4 threads uses 4. The result is the same to the byte for all 53 files
+
 ## Step 5b: ideas that lost (2026-12-24)
 
-Measured by research agents with throwaway prototypes, commit 317d331. The main session read the reports, and did not repeat these runs, because nothing here goes into the program. mimalloc and "hidden bodies last" won, and get their own section when they are checked.
+Measured by research agents with throwaway prototypes, commit 317d331. The main session read the reports, and did not repeat these runs, because nothing here goes into the program.
 
 **Several kernel processes: skip.** Median / slowest of 5 runs. "2x8" is 2 processes with 8 threads each, today is 1x8. The results were the same to the byte. The first body comes later in every variant, because each process has to read the file again.
 
@@ -26,7 +72,7 @@ Measured by research agents with throwaway prototypes, commit 317d331. The main 
 | | 4x2 | 1588 / 1683 | 3047 / 3203 | 5313 / 5480 | 441 |
 | | 2x8 | 1505 / 1538 | 2669 / 2767 | 4456 / 4571 | 302 |
 
-Open: 2x8 finished `RC_Buggy` 14 % sooner. It uses 16 threads, so one process with 16 threads has to be tried before the processes get the credit.
+2x8 finished `RC_Buggy` 14 % sooner, but only because it uses 16 threads. One process with 16 threads gains 17 %, see above.
 
 **meshoptimizer: skip.** Another order of the triangles, in ms per picture on the graphics card, median of 132 pictures of 1920 x 1200 from 12 directions.
 

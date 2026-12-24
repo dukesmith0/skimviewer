@@ -7,13 +7,14 @@ Written on 2026-12-24 for a session with no other context. Read in this order: `
 | | |
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer` |
-| Branch to open | `main`, then a new branch `step-5b-speed` |
-| `main` | Steps 0 to 5, complete, all checks passed. Pushed |
-| Not committed yet | `crates/core/src/stl.rs`, a start on Step 6: reads STL files, counts their defects and makes a body from them. All 12 real files match `expected.json`. Not used by anything yet. The plan for Step 6 is in `docs/superpowers/plans` |
+| Branch to open | `step-6-stl`, in the worktree `.claude/worktrees/step-6` |
+| `main` | Steps 0 to 5b, complete, all checks passed. Pushed |
+| Not committed yet | Step 6, in that worktree: the STL reader, STL files in the app, the CLI and over MCP, export and preferences. The plan is `docs/superpowers/plans/2026-12-24-step-6-stl-export-preferences.md` |
+| Prepared, not committed | `.claude/worktrees/later`, branch `steps-6b-6c-7`: plans for 6a, 6b, 6c and 7, and first code for the thumbnails, the theme colors, the installer, the license list and the README. None of it is built yet, because it needs Step 6 |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
-| Running in the background | Nothing. The research agents are done, see "Experiments" below. Three worktrees in `.claude/worktrees` can go after Step 5b, whose plan is `docs/superpowers/plans/2026-12-24-step-5b-speed.md` |
+| Running in the background | Nothing. The research agents are done, see "Experiments" below |
 
-**Current step: 5b, speed experiments.** Then 6 (STL, export, preferences), 6a (analysis in the CLI and MCP), 6b (Explorer thumbnails), 6c (icons and themes) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo. The owner decided on 2026-12-24 that our own work comes first.
+**Current step: 6, STL, export and preferences.** Then 6a (analysis in the CLI and MCP), 6b (Explorer thumbnails), 6c (icons and themes) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo. The owner decided on 2026-12-24 that our own work comes first.
 
 ## The brief, in short
 
@@ -26,7 +27,7 @@ The owner approved `DESIGN.md`, and on 2026-12-24 its changes for speed and anal
 
 ## Next action
 
-Task 1 of `docs/superpowers/plans/2026-12-24-step-5b-speed.md`: find out whether the unsigned DLL that comes with mimalloc can be trusted. Nothing of Step 5b is in the code yet.
+Finish Step 6 in the worktree: all twelve files of `benchmarks/stl` opened and looked at, the stress test with 9.5 million triangles, timings against the targets in DESIGN.md Step 6, then the checks under "Before a merge".
 
 **Settled in Step 5, in case somebody asks:** pictures without a section are the same to the byte as before. 8 bodies in `KR600` really are open: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and one only sees it in a section, because `b12` is open and its cut is not filled.
 
@@ -36,16 +37,14 @@ The owner asked for these on 2026-12-24, and to check the agents' work. An idea 
 
 | Question | Report |
 |---|---|
-| Ottogeo: which features of this MCP server are worth having? | `docs/ottogeo-report.md`, done. Confirmed in its source so far: volume and area without a precision, boxes too large around curved faces, thickness measured in the wrong direction. Still to repeat before Step 6a: the answers and times. It does not finish `plate_5000_holes` within 2 minutes either. Its server and scripts are in `ottogeo` in the temporary folder below, and the 20-question tests need them |
-| mimalloc in the kernel, and the first body in under 1 s | `mimalloc/report.md`, done. Says: adopt. Not checked yet |
-| Several kernel processes, and visible bodies first | `workers/report.md`, done. Says: skip the processes, adopt hidden bodies last (`order.patch`). Not checked yet. First try `--threads 16` with today's kernel |
+| Ottogeo: which features of this MCP server are worth having? | `docs/ottogeo-report.md`, done. Confirmed in its source so far: volume and area without a precision, boxes too large around curved faces, thickness measured in the wrong direction. Still to repeat before Step 6a: the answers and times. It does not finish `plate_5000_holes` within 2 minutes either. Its server and scripts are in `benchmarks/results/tools/ottogeo`, and the 20-question tests need them |
+| mimalloc in the kernel, and the first body in under 1 s | `mimalloc/report.md`, done, repeated and **built** |
+| Several kernel processes, and visible bodies first | `workers/report.md`, done. The processes lost. Hidden bodies last is **built** |
 | meshoptimizer for STEP and STL meshes | `meshopt/report.md`, done. Skipped, and recorded in `docs/perf.md` |
 
-The last three, and Ottogeo itself, are in `C:\Users\craigs\AppData\Local\Temp\claude\s\643215637585\scratchpad`, a temporary folder. Copy the results into `docs/perf.md` before it is cleaned.
+The reports, the prototypes and earlier kernels to compare with are in `benchmarks/results/tools`, which git ignores. So are Ottogeo itself, and for the comparison at the end F3D 4.0.1 (`f3d-download`), Foxtrot's source (`foxtrot`, not built) and Papa's viewer (`papa`). `benchmarks/viewers.py` times them all in the same way, but has not run yet.
 
-For the comparison at the end, F3D 4.0.1 (`f3d-download`), Foxtrot's source (`foxtrot`, not built) and Papa's viewer (`papa`) are in the same folder. `benchmarks/viewers.py` times them all in the same way, but has not run yet.
-
-Every build and every timing takes the lock `benchmarks/results/.lock` first, so that they never overlap. `benchmarks/bench.py` does that by itself. For everything else there is `locked.py` in the same folder: `python locked.py LOCKFILE PROGRAM ARGS...`. It stops a program that keeps the lock for more than 20 minutes (`LOCK_LIMIT`, in seconds)
+Every build and every timing takes the lock `benchmarks/results/.lock` first, so that they never overlap. `benchmarks/bench.py` does that by itself, and refuses to start inside `locked.py`. For everything else there is `benchmarks/results/tools/locked.py`: `python locked.py LOCKFILE PROGRAM ARGS...`. It stops a program that keeps the lock for more than 20 minutes (`LOCK_LIMIT`, in seconds)
 
 ## Decisions from the chat that are not in DESIGN.md or CLAUDE.md
 
@@ -58,6 +57,7 @@ Every build and every timing takes the lock `benchmarks/results/.lock` first, so
 - Look up a library in Context7 or in its unpacked sources before writing code against it
 - STL benchmarks, Explorer thumbnails, icons, themes, speed experiments and analysis came later in the chat. All are written into DESIGN.md (sections 3, 5, 9, 10, 12 and Steps 5b, 6, 6a, 6b, 6c)
 - Try to meet the speed targets, but quality comes first
+- 2026-12-24: icons instead of words for the tools in the bottom bar (pointer, hand, dashed box, ruler), in one style, and a UI review with the skill `ui-ux-pro-max:ui-ux-pro-max`. Both in Step 6c, see its plan
 - Geometry code taken from Ottogeo goes into our kernel program and is credited in `THIRD_PARTY_NOTICES.md`. Its Node server stays out
 - From the reference page for the thumbnails (Papa's Best STL Viewer): Left and Right for the next file, Esc to close, and remembering the window's place are built
 
@@ -70,7 +70,8 @@ Nothing now. The icon set is complete since 2026-12-24. Making the repository or
 ## Known misses and open points
 
 - Step 6a: a volume good to 1e-6 needs OCCT's precision at 1e-9, not 1e-6. On `Ventilator` even that does not settle (3.8e-5 between three settings, while OCCT reports less than 1e-7). From the Ottogeo report, not repeated yet. So `inspect` must not promise 1e-6 for every file
-- First body of a new large file: 1.05 s (`KR600`) and 1.28 s (`RC_Buggy`), target 1 s. The numbers came from a throwaway script that read the kernel's output and noted when the first body record arrived
+- First body of a new large file: 0.78 s (`KR600`) and 0.95 s (`RC_Buggy`), target 1 s. Slowest runs 1.1 and 1.3 s. `benchmarks/results/tools/mimalloc/compare.py` measures it
+- Step 7: `THIRD_PARTY_NOTICES.md` needs mimalloc's MIT text too, because its two DLLs are shipped
 - MCP picture of 10,000 bodies with face labels: 60 ms median, target 50 ms. Both extra ideas are used
 - `plate_5000_holes` never finishes. The time limit stops it, as DESIGN.md expects
 - Screen readers get nothing from the app. egui's accesskit support was left out

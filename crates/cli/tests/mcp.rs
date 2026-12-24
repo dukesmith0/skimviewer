@@ -217,10 +217,9 @@ fn links_must_stay_in_the_folder() {
         std::fs::create_dir_all(folder.join(part)).unwrap();
         std::fs::copy(fixtures().join("block.skim"), folder.join(part).join("block.skim")).unwrap();
     }
-    for (link, to) in [("in", "allowed\\real"), ("out", "outside"), ("round", "allowed\\round")] {
-        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(allowed.join(link)).arg(folder.join(to)).stdout(Stdio::null()).status().unwrap();
-        assert!(made.success());
-    }
+    // In one go, because starting a process is the slow part.
+    let links = "mklink /J allowed\\in allowed\\real && mklink /J allowed\\out outside && mklink /J allowed\\round allowed\\round";
+    assert!(Command::new("cmd").arg("/c").args(links.split(' ')).current_dir(&folder).stdout(Stdio::null()).status().unwrap().success());
     let mut session = Session::start(&allowed);
     assert_eq!(session.facts("inspect", json!({"file": "in/block.skim"}))["body_count"], 1);
     for file in ["out/block.skim", "in/../out/block.skim", "round/block.skim"] {

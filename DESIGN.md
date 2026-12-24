@@ -151,7 +151,7 @@ Each one is a prototype, compared with the current version on the owner's PC by 
 
 meshoptimizer is C++, and C++ stays in the kernel program. So try a port in pure Rust first. If none is good enough, STEP meshes can be done in the kernel, and STL goes without.
 
-**Results so far (2026-12-24, `docs/perf.md`):** 1 and 4 lost and are not built. 2 and 3 won in the prototypes, and go in once the main claims are confirmed in Step 5b.
+**Results (2026-12-24, `docs/perf.md`):** 1 and 4 lost and are not built. 2 and 3 won, were confirmed in Step 5b and are built. What made experiment 1 look good on one file was its 16 threads: one process now uses one for each logical processor, and not for each core.
 
 ### Kernel process rules
 

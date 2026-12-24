@@ -11,6 +11,11 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Most lost faces are lost by meshing, not by repair.** A face not much larger than the allowed error collapses to nothing. Meshing it again with a smaller error took `RC_Buggy` from 8 lost faces to 2, and `KR600` from 11 to 8. Stronger repair did not bring them back
 - **Skipping repair loses 47 to 97 % of the faces** (measured on Linux). The result looks fast and is useless
 - **Threads help if no two of them work on bodies that share geometry.** `KR600` went from 5.2 to 1.8 s with 8 threads. On Linux, threads were no faster on 2 cores, and about 2x slower in another test. The Windows segment heap is on too, and how much it adds is not measured yet
+- **Threads wait for each other when they ask for memory.** mimalloc instead of Windows' own memory management brought the first body of `KR600` from 1074 to 780 ms, for 14 MB more. The results are the same to the byte
+- **Measure again after a bottleneck is gone.** More threads than cores gained nothing before mimalloc. With it, 16 instead of 8 on 8 cores finish `RC_Buggy` in 3.7 instead of 4.4 s
+- **The window title is no sign that a new file is loaded.** It comes with the tree, before any body. A timing that waited for it closed every window at "0 of 60 bodies", and the owner saw it first. The file in the cache folder is the sign
+- **Starting a program is what makes a test slow.** `links_must_stay_in_the_folder` ran `cmd` three times and once took 209 of its 200 ms. One `cmd` for all three links: 91 instead of 148 ms
+- **The number of threads never changes the result.** 1, 2, 4 and 16 threads, and 16 threads on a single processor, gave the same bytes for five large files. One processor takes 10 s for `KR600` instead of 3
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
 - **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
@@ -25,6 +30,9 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is gone after 0.14 s. The kernel had that, its stand-in in the tests did not, and a safety test failed
 - **Only looking at `\\server\share` sends the user's sign-in details to that server.** Check a path as text before touching the disk
 - **A memory-mapped file on a stick or network drive ends the program when the drive goes away.** Map only our own cache, and copy everything else
+- **`subprocess.run(["some/folder/x.exe"])` fails with "file not found"**, although the file is there. Windows starts no program by a relative path with `/`. Resolve it first
+- **`command | tail || exit` never exits**, because only `tail` counts. A failed build went unnoticed, and the old kernel was compared with itself. Use `set -o pipefail`, and check that the two files to compare differ
+- **mimalloc ignores `_set_new_handler` and `_set_new_mode`.** Stopping at the memory limit needs `mi_register_error`
 - **The first start of a new program file is slow**, because Windows scans it: about half a second in tests. Start it once before timing
 - **About 140 ms of each `skimview render` is the AMD driver starting**, out of 158 to 250 ms for a cached model
 - **From inside the Claude desktop app, changes under HKCU and new folders in `%LOCALAPPDATA%` are private copies.** Test the installer and thumbnails from a normal terminal

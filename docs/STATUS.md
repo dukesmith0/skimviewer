@@ -10,7 +10,7 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | 3. App window | done |
 | 4. Measuring | done |
 | 5. Section view | done |
-| 5b. Speed experiments (added by the owner on 2026-12-24) | prototypes measured. Two won and have to be confirmed: mimalloc, and hidden bodies last. The others lost, see `docs/perf.md` |
+| 5b. Speed experiments (added by the owner on 2026-12-24) | done. mimalloc, "hidden bodies last" and a thread for each logical processor are in, the others lost, see `docs/perf.md` |
 | 6. STL, export, preferences | |
 | 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
@@ -41,7 +41,7 @@ Release build on the owner's PC, with other programs running. `docs/perf.md` has
 | Window visible after launch | under 100 ms | 57 to 64 ms, 81 ms. The very first start after a build took 125 ms, while Windows looked through the new program | met |
 | Reopen a cached file in the app | under 200 ms | `as1` 166 ms, `KR600` 170 ms, `RC_Buggy` 180 ms, 194 ms | met |
 | CLI render of a cached file | under 300 ms | 158 to 250 ms | met |
-| Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 1.05 s (`KR600`) and 1.28 s (`RC_Buggy`), a quick version of all of them 0.1 s later. Reading the text alone takes OCCT 0.7 to 0.9 s, on one core | **missed** by 0.1 and 0.3 s |
+| Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 0.78 s (`KR600`) and 0.95 s (`RC_Buggy`), a quick version of all of them 0.1 s later. One run in twenty takes 1.1 to 1.3 s. It was 1.07 and 1.35 s before mimalloc | met, except for the slowest runs |
 | MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
 | Dragging a section | 60 pictures a second, 16.7 ms each | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
 | Processor use when nothing happens | none | 0.0 % | met |
@@ -49,10 +49,10 @@ Release build on the owner's PC, with other programs running. `docs/perf.md` has
 
 ## Step 0: what was chosen
 
-**Light repair, one thread per processor core, in one kernel process.** If faces still fail, that body gets full repair. No file loses more faces than with full repair.
+**Light repair, on several threads in one kernel process.** One per logical processor since Step 5b, one per core before. If faces still fail, that body gets full repair. No file loses more faces than with full repair.
 
 - Splitting repair across processes was slower than threads on every file
-- More threads than cores gained nothing
+- More threads than cores gained nothing then, because they waited for each other to get memory. With mimalloc they do
 - Unlike the quick test in DESIGN.md, threading per body does help here, because this kernel gives each thread bodies that share no geometry, and uses the Windows segment heap
 
 Two findings changed the picture:
@@ -95,6 +95,7 @@ Two findings changed the picture:
 | Quality comes before speed: an experiment that loses a face, moves an ID or changes a measured value is dropped, however fast it is | The owner, on 2026-12-24: meet the speed targets, but be wary of what it does to quality |
 | Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture. Comes with Step 6a, today both use 1024 |
 | A spline recognized as a cylinder, plane and so on counts as "fitted" in the replies, with its largest deviation. What the app calls "about" is "sampled" | The owner's three marks are exact, sampled and fitted. Recognized shapes are within 0.0001 mm, but not exact |
+| mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
 | The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
 
 ## Missed or open
@@ -102,11 +103,11 @@ Two findings changed the picture:
 - Compared with other programs so far: the quality of Ottogeo's answers, and the tokens of one kind of answer. Everything else comes after Step 7, as the owner decided. `docs/benchmarks.md` has the state
 - **`inspect` is far too long for an AI on real assemblies:** 9,365 tokens for the first 50 bodies of `KR600`, 12,024 for `RC_Buggy`. Step 6a makes it a summary under 2 KB
 - Sizes over MCP are up to 0.0000002 mm too large, such as 50.0000002 for a ring of 50 mm. That is within the promised 1e-6 mm, but costs tokens and looks odd. Round it in Step 6a
-- The first body of a new large file takes 1.1 to 1.3 s instead of 1. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
+- The first body of a new large file takes 0.8 to 0.95 s, but one run in twenty 1.1 to 1.3 s. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
 - An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
 - The design asks for more than the CLI and MCP do today: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a
-- Bodies that the file hides are not built last yet. The prototype won, and goes in with Step 5b
+- A body that the file hides comes at the very end. Who shows it while the file still loads waits longer for it than before, see `docs/perf.md`
 - `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects
 - `KR600` has 60 bodies here and 61 in DESIGN.md, with the same 4,123 faces. The file itself lists 60 solids, so 60 is right
 - `KR600` has 8 faces that cannot be displayed, all under 1.6 mm. DESIGN.md expected 10
-- Two of the 65 DLLs that conda's OCCT brings link to Windows' socket library: `TKernel` (it can ask for the computer's name) and `raw` (part of an image library we do not use). Nothing opens a connection, which is tested. The release build will leave out what is not needed
+- Two of the 67 DLLs of the kernel link to Windows' socket library: `TKernel` (it can ask for the computer's name) and `raw` (part of an image library we do not use). Nothing opens a connection, which is tested. The release build will leave out what is not needed

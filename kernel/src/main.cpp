@@ -18,6 +18,7 @@
 #include <TopoDS_Compound.hxx>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +28,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+
+#include <mimalloc.h>
 
 #include <fcntl.h>
 #include <io.h>
@@ -41,19 +44,12 @@ double ms_since(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-int cores() {
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION found[512];
-  DWORD bytes = sizeof found;
-  if (!GetLogicalProcessorInformation(found, &bytes)) return std::max(1, int(std::thread::hardware_concurrency()) / 2);
-  return std::max(1, int(std::count_if(found, found + bytes / sizeof *found, [](const auto& one) { return one.Relationship == RelationProcessorCore; })));
-}
-
 struct Options {
   std::filesystem::path file, exact;
   bool send = false;    // write records to stdout, instead of one line of numbers at the end
   bool preview = false; // send quick versions first
   Repair repair = Repair::light;
-  int threads = cores(); // more than one per core gained nothing
+  int threads = std::max(1, int(std::thread::hardware_concurrency()));
   double coarse = 0.005, fine = 0.0005; // allowed error, as a fraction of the model's diagonal
 };
 
@@ -116,19 +112,25 @@ int run(const Options& options) {
 
   ShapeAlgo::Init(); // OCCT fills global tables on first use, which is not thread-safe
   ShapeProcess_OperLibrary::Init();
-  const auto groups = independent_groups(model.bodies);
+  auto groups = independent_groups(model.bodies);
+  // Hidden bodies come last, and at once in the fine version. Nobody is waiting for them.
+  std::vector<bool> seen(model.bodies.size());
+  for (const Node& node : model.nodes)
+    if (node.body >= 0 && !node.hidden) seen[node.body] = true;
+  const auto hidden = std::stable_partition(groups.begin(), groups.end(), [&](const auto& g) { return std::any_of(g.begin(), g.end(), [&](int i) { return seen[i]; }); });
+  const int every = int(groups.size()), shown = options.preview ? int(hidden - groups.begin()) : every;
   const double size = diagonal(model);
-  const bool inside = int(groups.size()) < options.threads; // few bodies: thread inside each one
-  const auto each_body = [&](const auto& work) {
-    parallel_for(int(groups.size()), inside ? 1 : options.threads, [&](int g) {
+  const bool inside = every < options.threads; // few bodies: thread inside each one
+  const auto each_body = [&](int count, const auto& work) {
+    parallel_for(count, inside ? 1 : options.threads, [&](int g) {
       for (int i : groups[g]) work(i, model.bodies[i]);
     });
   };
 
   double preview_ms = 0;
   // Repairing one body takes about as long as previewing it, so a preview only helps when bodies have to queue.
-  if (options.preview && int(groups.size()) > options.threads) {
-    each_body([&](int i, Body& body) {
+  if (options.preview && shown > options.threads) {
+    each_body(shown, [&](int i, Body& body) {
       quick_mesh(body, options.coarse * size, inside);
       emit(Record::body, pack(i, body, Stage::preview));
       BRepTools::Clean(body.shape);
@@ -151,15 +153,21 @@ int run(const Options& options) {
     body.box = exact_box(body);
     emit(Record::body, pack(i, body, Stage::fine));
   };
-  each_body([&](int i, Body& body) {
+  std::vector<char> repaired(model.bodies.size()); // not bool, because threads write to it side by side
+  each_body(shown, [&](int i, Body& body) {
     repair(body, options.repair);
+    repaired[i] = true;
     if (!options.preview) return finish(i, body);
     mesh(body, options.coarse * size, inside);
     emit(Record::body, pack(i, body, Stage::coarse));
     BRepTools::Clean(body.shape);
   });
   const double repaired_ms = ms_since(began);
-  if (options.preview) each_body(finish);
+  if (options.preview)
+    each_body(every, [&](int i, Body& body) {
+      if (!repaired[i]) repair(body, options.repair);
+      finish(i, body);
+    });
 
   const Bnd_Box box = exact_box(model);
   if (box.IsVoid()) throw std::runtime_error("nothing in the file could be turned into a mesh");
@@ -206,6 +214,7 @@ int out_of_memory(size_t) {
 int wmain(int argc, wchar_t** argv) {
   _set_new_handler(out_of_memory);
   _set_new_mode(1); // for malloc too, which OCCT uses
+  mi_register_error([](int error, void*) { if (error == ENOMEM) out_of_memory(0); }, nullptr); // mimalloc ignores the two above
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // a crash must end the process, not open a dialog
   Message::DefaultMessenger()->ChangePrinters().Clear(); // OCCT would write to stdout, in both of these ways
   std::cout.rdbuf(nullptr);

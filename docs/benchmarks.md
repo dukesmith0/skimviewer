@@ -65,7 +65,7 @@ This comes after Step 7, when our own program is complete.
 - **`inspect` is too long for an AI on real assemblies**: 9,365 tokens for `KR600`, where Ottogeo needs 382
 - **Windows only**
 - **No STL yet.** The reader works and is tested, the app does not use it before Step 6
-- **A new large file takes longer than our goal of 1 s** until its first body: 1.05 s for `KR600` and 1.28 s for `RC_Buggy`. Everything is there after 3.4 and 4.9 s
+- **A new large file takes about a second** until its first body: 0.78 s for `KR600` and 0.95 s for `RC_Buggy`, and 1.1 to 1.3 s in one run of twenty. Everything is there after 3.1 and 3.7 s
 - **`plate_5000_holes` does not finish.** A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **8 faces of `KR600` cannot be shown**
 - **10,000 bodies cut by a section** are slower than 60 pictures a second. So is an MCP picture of 10,000 bodies with face labels: 60 ms instead of 50

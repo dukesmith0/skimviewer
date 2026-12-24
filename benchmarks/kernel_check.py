@@ -2,7 +2,7 @@
 
     python benchmarks/kernel_check.py [path/to/skimview-kernel.exe]
 """
-import json, math, re, shutil, subprocess, sys, tempfile, unittest
+import json, math, os, re, shutil, struct, subprocess, sys, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -70,6 +70,12 @@ class KnownAnswers(unittest.TestCase):
                 for g, w in zip(size(got["envelope"]), want["envelope_mm"], strict=True):
                     self.assertAlmostEqual(g, w, delta=1e-6)
 
+    def test_mimalloc(self):
+        for off, want in (("0", True), ("1", False)):  # where it cannot take over malloc, Windows' heap does the work
+            environment = os.environ | {"MIMALLOC_VERBOSE": "1", "MIMALLOC_DISABLE_REDIRECT": off}
+            run = subprocess.run([KERNEL, "bench", MODELS / "block.step"], capture_output=True, timeout=60, env=environment)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(b"malloc is redirected" in run.stderr, want)
 
     def triangles(self, *options, change=lambda text: text):
         points = [(0, 0, 0), (10, 0, 0), (0, 20, 0), (0, 0, 30)]
@@ -231,6 +237,49 @@ class KnownAnswers(unittest.TestCase):
 #9030 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9003,#5,$);
 """)
         self.assertEqual((got["bodies"], got["unplaced_parts"]), (1, 1))
+
+    def test_any_number_of_threads_gives_the_same(self):
+        """A small PC or a virtual machine has fewer threads than the PC this was made on."""
+        from same import result
+        for name in ("nested_assembly_colors.step", "nested_boxes.step", "trimmed_distance.step"):
+            expected = result(KERNEL, MODELS / name)
+            self.assertEqual(expected["exit code"], 0, name)
+            for threads in ("1", "2", "3", "64"):
+                self.assertEqual(result(KERNEL, MODELS / name, "--threads", threads), expected, f"{name} with {threads}")
+
+    def test_hidden_bodies_come_last(self):
+        """Nobody waits for them, so they come at once in the fine version. The result is the same as without that."""
+        text = (MODELS / "nested_boxes.step").read_text()
+        styles = dict(zip(("core", "middle", "outer"), re.findall(r"#\d+(?= = STYLED_ITEM)", text)))
+        self.assertEqual(len(styles), 3)
+
+        def bodies(*hidden):
+            line = f"#99999 = INVISIBILITY(({','.join(styles[name] for name in hidden)}));\n" if hidden else ""
+            with tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "hidden.step"
+                file.write_text(text.replace("ENDSEC;\nEND-ISO", f"{line}ENDSEC;\nEND-ISO"))
+                run = subprocess.run([KERNEL, "load", file, "--preview", "--threads", "1"], capture_output=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            order, fine, at = [], {}, 0
+            while at < len(run.stdout):
+                kind, length = struct.unpack_from("<II", run.stdout, at)
+                data, at = run.stdout[at + 8:at + 8 + length], at + 8 + length
+                if kind == 1:
+                    names = [body["name"] for body in json.loads(data)["bodies"]]
+                elif kind == 2:
+                    body, stage = struct.unpack_from("<II", data)
+                    order.append((names[body].split()[0], stage))
+                    if stage == 2:
+                        fine[body] = data
+            return order, fine
+
+        everything, fine = bodies()
+        self.assertEqual([stage for name, stage in everything if name == "outer"], [0, 1, 2])
+        order, same = bodies("outer")  # the largest, which would be the first
+        self.assertEqual([stage for _, stage in order], [0, 0, 1, 1, 2, 2, 2], order)
+        self.assertEqual((order[-1], len(order)), (("outer", 2), 7))
+        self.assertEqual(same, fine)
+        self.assertEqual(sorted(bodies(*styles)[0]), [("core", 2), ("middle", 2), ("outer", 2)], "a file can hide everything")
 
     def test_preview_survives_faces_without_a_size(self):
         """Before repair, faces can be empty or endless. The owner's file is not in git, so skip without it."""

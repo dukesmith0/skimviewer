@@ -90,7 +90,9 @@ pub fn aligned(length: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()
             &bytemuck::cast_slice(&self.0)[..self.1]
         }
     }
-    let mut words = vec![0u64; length.div_ceil(8)];
+    let mut words = Vec::new();
+    words.try_reserve_exact(length.div_ceil(8)).map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+    words.resize(length.div_ceil(8), 0u64);
     fill(&mut bytemuck::cast_slice_mut(&mut words)[..length])?;
     Ok(Arc::new(Aligned(words, length)))
 }

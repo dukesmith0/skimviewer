@@ -24,6 +24,7 @@ fn main() {
     damaged_and_missing(&folder);
     changed_while_reading(&folder);
     preview(&folder);
+    stopped(&folder);
     memory_limit(&folder);
     killed(&folder);
     std::fs::remove_dir_all(&folder).unwrap();
@@ -62,7 +63,7 @@ fn misbehave(how: &str) -> ! {
 }
 
 fn open(kernel: &Kernel, folder: &Path, file: &Path) -> Result<Model, String> {
-    open_with(kernel, &Cache::new(folder.join("cache"), LIMIT), file, false, &mut |_| ())
+    open_with(kernel, &Cache::new(folder.join("cache"), LIMIT), file, false, &mut |_| true)
 }
 
 fn cached(folder: &Path) -> usize {
@@ -141,6 +142,7 @@ fn changed_while_reading(folder: &Path) {
         if matches!(event, Event::Structure(_)) {
             std::fs::copy(generated("block.step"), &file).unwrap();
         }
+        true
     })
     .unwrap();
     assert_eq!(cached(folder), before, "a model was kept under the key of another one");
@@ -158,6 +160,7 @@ fn preview(folder: &Path) {
             if let Event::Body(g) = event {
                 stages[g.header.body as usize].push(g.header.stage);
             }
+            true
         });
         (model.unwrap(), stages)
     };
@@ -170,6 +173,21 @@ fn preview(folder: &Path) {
     }
 }
 
+/// Opening another file must end the work on this one, also while the kernel is silent.
+fn stopped(folder: &Path) {
+    let kernel = Kernel::at(std::env::current_exe().unwrap());
+    let file = folder.join("goes silent.step");
+    let mut waited = 0;
+    let began = Instant::now();
+    let result = open_with(&kernel, &Cache::new(folder.join("cache"), LIMIT), &file, true, &mut |event| {
+        waited += usize::from(matches!(event, Event::Waiting));
+        waited < 2
+    });
+    assert_eq!(result.err().unwrap(), "stopped");
+    assert!(began.elapsed() < Duration::from_secs(2), "took {:?}", began.elapsed());
+    assert_eq!(children(), Vec::<u32>::new(), "the kernel is still running");
+}
+
 fn memory_limit(folder: &Path) {
     let kernel = Kernel { memory: 60 << 20, ..common::kernel() };
     let file = generated("bodies_1000_unique.step");
@@ -178,6 +196,24 @@ fn memory_limit(folder: &Path) {
     }
     let error = open(&kernel, folder, &file).err().expect("60 MB cannot be enough");
     assert!(error.contains("memory"), "{error}");
+    // Just too little: all of it, or a clear error, or a model that is not kept, as another time there may be more memory.
+    let folder = &folder.join("tight");
+    for megabytes in [90, 120, 150, 180, 210, 240] {
+        let kernel = Kernel { memory: megabytes << 20, ..common::kernel() };
+        let before = cached(folder);
+        let complete = match open(&kernel, folder, &file) {
+            Ok(model) => model.geometry.iter().flatten().all(|g| g.failed_faces() == 0),
+            Err(error) => {
+                assert!(error.contains("memory"), "{megabytes} MB: {error}");
+                false
+            }
+        };
+        assert!(complete || cached(folder) == before, "{megabytes} MB: an incomplete model was kept");
+        if complete {
+            println!("{megabytes} MB is enough");
+            break;
+        }
+    }
 }
 
 fn killed(folder: &Path) {
@@ -194,6 +230,7 @@ fn killed(folder: &Path) {
                 killed |= Command::new("taskkill").args(["/F", "/PID", &id.to_string()]).output().unwrap().status.success();
             }
         }
+        true
     });
     assert!(killed, "there was no kernel to kill");
     assert!(result.err().unwrap().contains("crashed"));

@@ -71,27 +71,45 @@ class KnownAnswers(unittest.TestCase):
                     self.assertAlmostEqual(g, w, delta=1e-6)
 
 
-    def test_solid_made_of_triangles_only(self):
-        """AP242 files can hold ready-made triangles instead of exact surfaces."""
+    def triangles(self, *options, change=lambda text: text):
         points = [(0, 0, 0), (10, 0, 0), (0, 20, 0), (0, 0, 30)]
         faces = [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]
         lines = [f"#{100 + i}=TRIANGULATED_FACE('',#90,4,(),$,(),({t}));" for i, t in enumerate(faces)]
         text = TRIANGLES.replace("FACES", "\n".join(lines)).replace("POINTS", str(tuple(tuple(map(float, p)) for p in points)))
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
-        (folder / "triangles.step").write_text(text)
+        (folder / "triangles.step").write_text(change(text))
+        run = bench(folder / "triangles.step", *options)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_solid_made_of_triangles_only(self):
+        """AP242 files can hold ready-made triangles instead of exact surfaces."""
         for options in ([], ["--preview", "--threads", "1"]):
             with self.subTest(options=options):
-                run = bench(folder / "triangles.step", *options)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                got = json.loads(run.stdout)
+                got = self.triangles(*options)
                 self.assertEqual((got["bodies"], got["faces"], got["failed_faces"], got["triangles"]), (1, 4, 0, 4))
                 self.assertEqual(size(got["envelope"]), [10, 20, 30])
 
+    def test_unreadable_triangles_count_as_failed(self):
+        def strip_to_nowhere(text):
+            return text.replace("#103=TRIANGULATED_FACE('',#90,4,(),$,(),((2, 3, 4)));", "#103=COMPLEX_TRIANGULATED_FACE('',#90,4,(),$,(),((2,3,9)),());")
 
-    def changed_block(self, *changes, extra=""):
-        """block.step with some of its lines replaced."""
-        text = (MODELS / "block.step").read_text()
+        got = self.triangles(change=strip_to_nowhere)
+        self.assertEqual((got["bodies"], got["failed_faces"]), (1, 1))
+
+        def normal_without_length(text):
+            """The reader gives up on the whole second solid."""
+            second = "#12=TESSELLATED_SOLID('',(#100,#110),$);\n#110=TRIANGULATED_FACE('',#90,4,((0.,0.,0.)),$,(),((2,3,4)));\n"
+            return text.replace("(#11),#20", "(#11,#12),#20").replace("#20=", second + "#20=")
+
+        got = self.triangles(change=normal_without_length)
+        self.assertEqual(got["bodies"], 1)
+        self.assertGreaterEqual(got["failed_faces"], 1)
+
+    def changed_block(self, *changes, extra="", model="block.step"):
+        """A model with some of its lines replaced."""
+        text = (MODELS / model).read_text()
         for old, new in changes:
             self.assertEqual(text.count(old), 1, old)
             text = text.replace(old, new)
@@ -111,6 +129,65 @@ class KnownAnswers(unittest.TestCase):
     def test_an_edge_without_a_curve_does_not_lose_the_rest(self):
         got = self.changed_block(("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"))
         self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 6, 2))
+
+    def test_a_lost_hole_counts_as_failed(self):
+        """Without the edge of the hole, the reader fills the hole in and says nothing."""
+        got = self.changed_block(("#265 = EDGE_CURVE('',#266,#266,#268,.T.);", "#265 = EDGE_CURVE('',#266,#266,$,.T.);"), model="tiny.step")
+        self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 7, 2))
+
+    def test_the_same_part_loose_and_in_a_group(self):
+        """The first copy of the core in the parent's shape is not the one that belongs to the group."""
+        got = self.changed_block(model="nested_boxes.step", extra="""#9001 = PRODUCT('top','top','',(#8));
+#9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
+#9003 = PRODUCT_DEFINITION('design','',#9002,#9);
+#9004 = PRODUCT_DEFINITION_SHAPE('','',#9003);
+#9005 = SHAPE_DEFINITION_REPRESENTATION(#9004,#9006);
+#9006 = SHAPE_REPRESENTATION('',(#9010,#9011),#675);
+#9010 = MAPPED_ITEM('',#9007,#9021);
+#9011 = MAPPED_ITEM('',#9008,#9022);
+#9007 = REPRESENTATION_MAP(#11,#1362);
+#9008 = REPRESENTATION_MAP(#11,#9106);
+#9101 = PRODUCT('group','group','',(#8));
+#9102 = PRODUCT_DEFINITION_FORMATION('','',#9101);
+#9103 = PRODUCT_DEFINITION('design','',#9102,#9);
+#9104 = PRODUCT_DEFINITION_SHAPE('','',#9103);
+#9105 = SHAPE_DEFINITION_REPRESENTATION(#9104,#9106);
+#9106 = SHAPE_REPRESENTATION('',(#9110,#9111),#675);
+#9110 = MAPPED_ITEM('',#9007,#11);
+#9111 = MAPPED_ITEM('',#9107,#9023);
+#9107 = REPRESENTATION_MAP(#11,#688);
+#9021 = AXIS2_PLACEMENT_3D('',#9031,#9041,#9042);
+#9022 = AXIS2_PLACEMENT_3D('',#9032,#9041,#9042);
+#9023 = AXIS2_PLACEMENT_3D('',#9033,#9041,#9042);
+#9031 = CARTESIAN_POINT('',(100.,0.,0.));
+#9032 = CARTESIAN_POINT('',(200.,0.,0.));
+#9033 = CARTESIAN_POINT('',(0.,50.,0.));
+#9041 = DIRECTION('',(0.,0.,1.));
+#9042 = DIRECTION('',(1.,0.,0.));
+#9050 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9003,#9103,$);
+#9051 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#9003,#1357,$);
+#9052 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','','',#9103,#1357,$);
+#9053 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('4','','',#9103,#683,$);
+""")
+        # The outer shell on its own, a core at 100, and at 200 the group: a core, and a middle shell beside it.
+        self.assertEqual((got["bodies"], got["unique_bodies"], got["unplaced_parts"]), (4, 3, 0))
+        for g, w in zip(sum(got["envelope"], []), (-30, -30, -30, 220, 70, 30), strict=True):
+            self.assertAlmostEqual(g, w, delta=1e-6)
+
+    def test_an_unreadable_place_is_mentioned(self):
+        got = self.changed_block(extra="""#9001 = PRODUCT('top','top','',(#8));
+#9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
+#9003 = PRODUCT_DEFINITION('design','',#9002,#9);
+#9004 = PRODUCT_DEFINITION_SHAPE('','',#9003);
+#9005 = SHAPE_DEFINITION_REPRESENTATION(#9004,#9006);
+#9006 = SHAPE_REPRESENTATION('',(#11),#345);
+#9030 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9003,#5,$);
+#9031 = PRODUCT_DEFINITION_SHAPE('','',#9030);
+#9032 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#9033,#9031);
+#9033 = ( REPRESENTATION_RELATIONSHIP('','',#10,#9006) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#9034) SHAPE_REPRESENTATION_RELATIONSHIP() );
+#9034 = ITEM_DEFINED_TRANSFORMATION('','',$,#11);
+""")
+        self.assertEqual((got["bodies"], got["unplaced_parts"]), (1, 1))
 
     def test_parts_placed_as_mapped_items(self):
         """Another way to write an assembly: the parent's own shape repeats the part, and the relations carry no place."""

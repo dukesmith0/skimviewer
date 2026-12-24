@@ -17,7 +17,7 @@ fn main() -> Result<(), String> {
     let kernel = Kernel::at("target/kernel/skimview-kernel.exe".into());
     let scratch = Cache::new(std::env::temp_dir().join("skimview-fixtures"), LIMIT);
     for name in MODELS {
-        let model = load::open_with(&kernel, &scratch, &from.join(name).with_extension("step"), false, &mut |_| ())?;
+        let model = load::open_with(&kernel, &scratch, &from.join(name).with_extension("step"), false, &mut |_| true)?;
         cache.store(name, &model).map_err(|e| e.to_string())?;
     }
     Ok(())

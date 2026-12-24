@@ -4,6 +4,7 @@
 
 use crate::model::{Bytes, Geometry, Model, Structure, Summary};
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -48,6 +49,10 @@ impl Cache {
             local.join(crate::PRODUCT).join("cache")
         });
         Self::new(dir, LIMIT)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Changes with the file's contents, this format and the kernel program, which holds the mesh settings.
@@ -145,14 +150,22 @@ impl Cache {
     }
 
     fn trim(&self) {
-        let mut files = self.files();
-        files.sort();
-        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        // Both files of a model go together, because it cannot be measured without its exact geometry.
+        let mut models: HashMap<PathBuf, (SystemTime, Vec<(u64, PathBuf)>)> = HashMap::new();
+        let mut total = 0;
+        for (modified, size, path) in self.files() {
+            total += size;
+            let (newest, files) = models.entry(path.with_extension("")).or_insert((modified, Vec::new()));
+            *newest = modified.max(*newest);
+            files.push((size, path));
+        }
+        let mut models: Vec<_> = models.into_values().collect();
+        models.sort();
         let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
-        for (modified, size, path) in files {
-            let abandoned = path.extension().is_some_and(|x| x == "tmp") && modified < hour_ago;
-            if (total > self.limit || abandoned) && fs::remove_file(path).is_ok() {
-                total -= size;
+        for (modified, files) in models {
+            let abandoned = modified < hour_ago && files.iter().any(|f| f.1.extension().is_some_and(|x| x == "tmp"));
+            if total > self.limit || abandoned {
+                total -= files.iter().filter(|f| fs::remove_file(&f.1).is_ok()).map(|f| f.0).sum::<u64>();
             }
         }
     }

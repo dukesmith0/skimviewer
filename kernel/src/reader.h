@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using Color = std::array<float, 4>; // sRGB + opacity
@@ -23,6 +24,7 @@ struct Body {
   std::string part_id, description, material;
   std::vector<std::string> layers;
   std::vector<std::pair<std::string, std::string>> properties;
+  std::unordered_set<const TopoDS_TShape*> bad_faces; // read without one of their boundaries
   int lost_faces = 0; // in the file, but impossible to read, or thrown away by the repair
   Bnd_Box box; // exact, once finely meshed
 };

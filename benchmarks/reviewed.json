@@ -4,6 +4,7 @@
   "shapes": 1,
   "faces": 139,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -18,6 +19,7 @@
   "shapes": 2,
   "faces": 664,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [],
   "envelope": [
    680.0,
@@ -30,6 +32,7 @@
   "shapes": 1,
   "faces": 139,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -44,6 +47,7 @@
   "shapes": 2,
   "faces": 518,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#9993bf",
    "#f3feb1"
@@ -59,6 +63,7 @@
   "shapes": 2,
   "faces": 209,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [],
   "envelope": [
    527.05,
@@ -71,6 +76,7 @@
   "shapes": 1,
   "faces": 144,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -85,6 +91,7 @@
   "shapes": 1,
   "faces": 269,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#99e7fe"
   ],
@@ -99,6 +106,7 @@
   "shapes": 1,
   "faces": 270,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff"
   ],
@@ -113,6 +121,7 @@
   "shapes": 1,
   "faces": 158,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [],
   "envelope": [
    190.5,
@@ -125,6 +134,7 @@
   "shapes": 1,
   "faces": 214,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#b3b3b3"
   ],
@@ -139,6 +149,7 @@
   "shapes": 1,
   "faces": 6,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#bfbf95"
   ],
@@ -153,6 +164,7 @@
   "shapes": 1,
   "faces": 139,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#c0a9f9"
   ],
@@ -167,6 +179,7 @@
   "shapes": 1,
   "faces": 487,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#bee0fc"
   ],
@@ -181,6 +194,7 @@
   "shapes": 1,
   "faces": 139,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#dcdcdc"
   ],
@@ -195,6 +209,7 @@
   "shapes": 2,
   "faces": 406,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#68ad90"
   ],
@@ -209,6 +224,7 @@
   "shapes": 1,
   "faces": 156,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#f2e282"
   ],
@@ -223,6 +239,7 @@
   "shapes": 1,
   "faces": 117,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#c0a9f9"
   ],
@@ -237,6 +254,7 @@
   "shapes": 3,
   "faces": 637,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff",
    "#f3feb1"
@@ -252,6 +270,7 @@
   "shapes": 1,
   "faces": 120,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff"
   ],
@@ -266,6 +285,7 @@
   "shapes": 2,
   "faces": 484,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#9993bf"
   ],
@@ -280,6 +300,7 @@
   "shapes": 1,
   "faces": 156,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#f2e282"
   ],
@@ -294,6 +315,7 @@
   "shapes": 1,
   "faces": 187,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff"
   ],
@@ -308,6 +330,7 @@
   "shapes": 3,
   "faces": 306,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff",
    "#ffffff"
@@ -323,6 +346,7 @@
   "shapes": 2,
   "faces": 273,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [],
   "envelope": [
    311.59451,
@@ -335,6 +359,7 @@
   "shapes": 1,
   "faces": 247,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -349,6 +374,9 @@
   "shapes": 6,
   "faces": 163,
   "failed_faces": 0,
+  "warnings": [
+   "2 parts are in other files, or have no shape, and are missing"
+  ],
   "colors": [],
   "envelope": [
    190.5,
@@ -361,6 +389,7 @@
   "shapes": 13,
   "faces": 282,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff",
    "#f3feb1"
@@ -376,6 +405,7 @@
   "shapes": 1,
   "faces": 42,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -390,6 +420,7 @@
   "shapes": 1,
   "faces": 144,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -404,6 +435,7 @@
   "shapes": 3,
   "faces": 306,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff",
    "#ffffff"
@@ -419,6 +451,7 @@
   "shapes": 2,
   "faces": 271,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#d2d2ff",
    "#f3feb1"
@@ -434,6 +467,7 @@
   "shapes": 1,
   "faces": 125,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -448,6 +482,7 @@
   "shapes": 1,
   "faces": 256,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -462,6 +497,7 @@
   "shapes": 1,
   "faces": 1018,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#ffffff"
   ],
@@ -476,6 +512,7 @@
   "shapes": 5,
   "faces": 53,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#0000ff",
    "#00ff00",
@@ -494,6 +531,7 @@
   "shapes": 1,
   "faces": 23,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#98aaaf"
   ],
@@ -508,6 +546,7 @@
   "shapes": 60,
   "faces": 4123,
   "failed_faces": 8,
+  "warnings": [],
   "colors": [
    "#000000",
    "#333333",
@@ -526,6 +565,7 @@
   "shapes": 91,
   "faces": 5744,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [
    "#000000",
    "#505050",
@@ -552,6 +592,7 @@
   "shapes": 1,
   "faces": 305,
   "failed_faces": 0,
+  "warnings": [],
   "colors": [],
   "envelope": [
    80.0,

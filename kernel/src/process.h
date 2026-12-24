@@ -1,12 +1,28 @@
 #pragma once
 #include "reader.h"
 
+#include <Bnd_Box.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <TopoDS_Face.hxx>
 
-#include <Bnd_Box.hxx>
-
 #include <functional>
+#include <new>
 #include <vector>
+
+// OCCT throws on some broken geometry. One bad face or edge must not lose the whole file, but running out of memory
+// must, or a model with holes would look finished.
+template <class Work> bool attempt(const Work& work) {
+  try {
+    work();
+    return true;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const Standard_OutOfMemory&) {
+    throw;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
 
 enum class Repair { light, full };
 

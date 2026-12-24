@@ -38,7 +38,11 @@
 #include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
+#include <StepShape_EdgeLoop.hxx>
 #include <StepShape_Face.hxx>
+#include <StepShape_FaceBound.hxx>
+#include <StepShape_FaceSurface.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
 #include <StepShape_OrientedFace.hxx>
 #include <StepShape_ShapeDefinitionRepresentation.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
@@ -48,6 +52,9 @@
 #include <StepVisual_PresentationLayerAssignment.hxx>
 #include <StepVisual_PresentationStyleByContext.hxx>
 #include <StepVisual_StyledItem.hxx>
+#include <StepVisual_TessellatedFace.hxx>
+#include <StepVisual_TessellatedShell.hxx>
+#include <StepVisual_TessellatedSolid.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
@@ -256,8 +263,7 @@ private:
     auto relation = as<StepRepr_ShapeRepresentationRelationshipWithTransformation>(
       placement->RepresentationRelation());
     if (!use || relation.IsNull() || relation->Rep1().IsNull() || relation->Rep2().IsNull()) return;
-    use->transform = transform(relation);
-    use->placed = true;
+    use->placed = transform(relation, use->transform);
     // Some exporters write the relationship from parent to child.
     auto from = product_of_.find(relation->Rep1().get()), to = product_of_.find(relation->Rep2().get());
     if (to != product_of_.end() && to->second == use->child.get() &&
@@ -272,18 +278,17 @@ private:
     return entry->second;
   }
 
-  gp_Trsf transform(const occ::handle<StepRepr_ShapeRepresentationRelationshipWithTransformation>& relation) {
-    gp_Trsf result;
+  // Returns whether the file says it clearly.
+  bool transform(const occ::handle<StepRepr_ShapeRepresentationRelationshipWithTransformation>& relation, gp_Trsf& result) {
     auto op = relation->TransformationOperator();
     if (auto cartesian = as<StepGeom_CartesianTransformationOperator3d>(op.Value())) {
-      StepToGeom::MakeTransformation3d(cartesian, result, units(relation->Rep2()).factors);
-      return result;
+      return StepToGeom::MakeTransformation3d(cartesian, result, units(relation->Rep2()).factors);
     }
     auto item = op.ItemDefinedTransformation();
-    if (item.IsNull()) return result;
+    if (item.IsNull()) return false;
     auto from = as<StepGeom_Axis2Placement3d>(item->TransformItem1());
     auto to = as<StepGeom_Axis2Placement3d>(item->TransformItem2());
-    if (from.IsNull() || to.IsNull()) return result;
+    if (from.IsNull() || to.IsNull()) return false;
     // Some exporters write the two placements the wrong way round.
     const auto &first = items_of(relation->Rep1()), &second = items_of(relation->Rep2());
     if (!(first.contains(from.get()) && second.contains(to.get())) &&
@@ -291,8 +296,9 @@ private:
       std::swap(from, to);
     auto a = StepToGeom::MakeAxis2Placement(from, units(relation->Rep1()).factors);
     auto b = StepToGeom::MakeAxis2Placement(to, units(relation->Rep2()).factors);
-    if (!a.IsNull() && !b.IsNull()) result.SetTransformation(gp_Ax3(b->Ax2()), gp_Ax3(a->Ax2()));
-    return result;
+    if (a.IsNull() || b.IsNull()) return false;
+    result.SetTransformation(gp_Ax3(b->Ax2()), gp_Ax3(a->Ax2()));
+    return true;
   }
 
   const Units& units(const occ::handle<StepRepr_Representation>& rep) {
@@ -440,10 +446,11 @@ private:
       return;
     }
     const int node = add_node({name, parent, -1, world, {}, false});
+    const bool has_shape = !own.empty();
     for (Placed child : children->second) {
       if (!child.placed && !find_place(child, own)) {
         out_.unplaced_parts++;
-        if (!own.empty()) continue; // most likely in there already, in the right place
+        if (has_shape) continue; // most likely in there already, in the right place
       }
       walk(child, node, world, inherited, depth + 1);
     }
@@ -454,12 +461,33 @@ private:
   bool find_place(Placed& child, std::vector<TopoDS_Shape>& own) {
     const std::vector<TopoDS_Shape> parts = bodies_in(shape_of(child.child));
     if (parts.empty()) return false;
-    const auto same = [](const TopoDS_Shape& a) { return [&a](const TopoDS_Shape& b) { return a.TShape() == b.TShape(); }; };
-    const auto first = std::find_if(own.begin(), own.end(), same(parts[0]));
-    if (first == own.end()) return false;
-    child.transform = (first->Location() * parts[0].Location().Inverted()).Transformation();
-    for (const TopoDS_Shape& part : parts)
-      if (const auto copy = std::find_if(own.begin(), own.end(), same(part)); copy != own.end()) own.erase(copy);
+    for (const TopoDS_Shape& first : own) {
+      if (first.TShape() != parts[0].TShape()) continue;
+      const TopLoc_Location place = first.Location() * parts[0].Location().Inverted();
+      // The other bodies of the part must be there too. If not, this copy belongs to something else.
+      std::vector<size_t> copies;
+      for (const TopoDS_Shape& part : parts) {
+        const gp_Trsf wanted = (place * part.Location()).Transformation();
+        size_t i = 0;
+        while (i < own.size() && !(own[i].TShape() == part.TShape() && same_place(own[i].Location().Transformation(), wanted) &&
+                                   std::find(copies.begin(), copies.end(), i) == copies.end()))
+          i++;
+        if (i == own.size()) break;
+        copies.push_back(i);
+      }
+      if (copies.size() < parts.size()) continue;
+      child.transform = place.Transformation();
+      std::sort(copies.rbegin(), copies.rend());
+      for (const size_t i : copies) own.erase(own.begin() + i);
+      return true;
+    }
+    return false;
+  }
+
+  static bool same_place(const gp_Trsf& a, const gp_Trsf& b) {
+    for (int row = 1; row <= 3; row++)
+      for (int column = 1; column <= 4; column++)
+        if (std::abs(a.Value(row, column) - b.Value(row, column)) > 1e-6) return false;
     return true;
   }
 
@@ -505,11 +533,49 @@ private:
     }
   }
 
-  // OCCT leaves out a face that it cannot read, and carries on. Find the body it belongs to.
+  // OCCT also leaves out a boundary that it cannot read, which fills in the hole.
+  bool misses_boundary(const occ::handle<StepShape_FaceSurface>& face) const {
+    for (int i = 1; !face.IsNull() && i <= face->NbBounds(); i++) {
+      const auto bound = face->BoundsValue(i);
+      const auto loop = bound.IsNull() ? occ::handle<StepShape_EdgeLoop>() : as<StepShape_EdgeLoop>(bound->Bound());
+      if (!loop.IsNull() && !TopExp_Explorer(shape_of(loop), TopAbs_EDGE).More()) return true;
+    }
+    return false;
+  }
+
+  bool gave_up_on(const occ::handle<Standard_Transient>& entity) const {
+    return (!as<StepShape_ManifoldSolidBrep>(entity).IsNull() || !as<StepVisual_TessellatedSolid>(entity).IsNull() ||
+            !as<StepVisual_TessellatedShell>(entity).IsNull()) && shape_of(entity).IsNull();
+  }
+
+  // Ready-made triangles can come with an exact shape. Then only that is read.
+  bool has_exact_version(const occ::handle<Standard_Transient>& entity) const {
+    if (const auto face = as<StepVisual_TessellatedFace>(entity); !face.IsNull() && face->HasGeometricLink())
+      return !shape_of(face->GeometricLink().Face()).IsNull();
+    if (const auto shell = as<StepVisual_TessellatedShell>(entity); !shell.IsNull() && shell->HasTopologicalLink())
+      return !shape_of(shell->TopologicalLink()).IsNull();
+    if (const auto solid = as<StepVisual_TessellatedSolid>(entity); !solid.IsNull() && solid->HasGeometricLink())
+      return !shape_of(solid->GeometricLink()).IsNull();
+    return false;
+  }
+
+  // OCCT leaves out a face or a whole solid that it cannot read, and carries on. Find the body it belongs to.
   void count_lost_faces() {
+    bool gave_up = false;
+    std::unordered_set<const TopoDS_TShape*> bad;
     for (int i = 1; i <= model_->NbEntities(); i++) {
-      const auto face = as<StepShape_Face>(model_->Value(i));
-      if (face.IsNull() || !as<StepShape_OrientedFace>(face).IsNull() || !shape_of(face).IsNull()) continue;
+      gave_up = gave_up || gave_up_on(model_->Value(i));
+      if (const auto face = as<StepShape_FaceSurface>(model_->Value(i)); misses_boundary(face))
+        if (const TopoDS_Shape shape = shape_of(face); !shape.IsNull()) bad.insert(shape.TShape().get());
+    }
+    for (Body& body : out_.bodies)
+      for (TopExp_Explorer face(body.shape, TopAbs_FACE); !bad.empty() && face.More(); face.Next())
+        if (bad.contains(face.Current().TShape().get())) body.bad_faces.insert(face.Current().TShape().get());
+
+    for (int i = 1; i <= model_->NbEntities(); i++) {
+      const occ::handle<Standard_Transient> face = model_->Value(i);
+      if (as<StepVisual_TessellatedFace>(face).IsNull() && (as<StepShape_Face>(face).IsNull() || !as<StepShape_OrientedFace>(face).IsNull())) continue;
+      if (!gave_up && !shape_of(face).IsNull()) continue;
       std::vector<occ::handle<Standard_Transient>> above{face};
       std::unordered_set<Entity> seen;
       int* lost = nullptr;
@@ -518,7 +584,8 @@ private:
           if (!as<StepShape_ShapeRepresentation>(it.Value()).IsNull()) lost = &out_.lost_faces; // so it is meant to be seen
           else if (seen.insert(it.Value().get()).second && !as<StepRepr_RepresentationItem>(it.Value()).IsNull()) above.push_back(it.Value());
         }
-      if (!lost) continue;
+      if (!lost || std::any_of(above.begin(), above.end(), [&](const auto& entity) { return has_exact_version(entity); })) continue;
+      if (!shape_of(face).IsNull() && std::none_of(above.begin(), above.end(), [&](const auto& entity) { return gave_up_on(entity); })) continue;
       for (const auto& entity : above)
         if (const auto body = body_of_.find(shape_of(entity).TShape().get()); body != body_of_.end()) lost = &out_.bodies[body->second].lost_faces;
       ++*lost;

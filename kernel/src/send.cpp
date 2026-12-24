@@ -65,16 +65,6 @@ uint32_t surface_kind(GeomAbs_SurfaceType type) {
   }
 }
 
-// OCCT throws on some broken geometry. One bad face or edge must not lose the whole file.
-template <class Work> bool attempt(const Work& work) {
-  try {
-    work();
-    return true;
-  } catch (const std::exception&) {
-    return false;
-  }
-}
-
 void describe(const TopoDS_Face& face, FaceRecord& record) {
   const BRepAdaptor_Surface surface(face);
   record.kind = surface_kind(surface.GetType());
@@ -166,6 +156,7 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       record.color = rgba8(color->second);
     const bool flipped = face.Orientation() == TopAbs_REVERSED;
     if (flipped) record.flags |= reversed;
+    if (body.bad_faces.contains(face.TShape().get())) record.flags |= failed;
 
     TopLoc_Location location;
     const auto mesh = BRep_Tool::Triangulation(face, location);
@@ -214,17 +205,16 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       line_record.point_count = uint32_t(edge_points.size()) - line_record.first_point;
       if (stage == Stage::fine && !attempt([&] { describe(edge, line_record); })) {
         line_record = {0, line_record.first_point, line_record.point_count, 0, length};
+        if (length > 0) set(line_record.start, edge_points[line_record.first_point]), set(line_record.end, edge_points.back());
       }
       edges.push_back(line_record);
     }
     record.edge_count = uint32_t(face_edges.size()) - record.first_edge;
-    if (triangles_only(face)) {
+    if (triangles_only(face) || (stage == Stage::fine && !attempt([&] { describe(face, record); }))) {
       record.flags |= approximate;
+      record.kind = 0, record.area = 0;
       for (size_t i = record.first_index; i < indices.size(); i += 3)
         record.area += gp_Vec(points[indices[i]], points[indices[i + 1]]).Crossed(gp_Vec(points[indices[i]], points[indices[i + 2]])).Magnitude() / 2;
-    } else if (stage == Stage::fine && !attempt([&] { describe(face, record); })) {
-      record.kind = 0;
-      record.flags |= approximate;
     }
     faces.push_back(record);
   }

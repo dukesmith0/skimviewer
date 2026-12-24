@@ -43,13 +43,11 @@ void repair(Body& body, Repair level) {
   operations.set(ShapeProcess::Operation::FixShape);
   XSAlgo_ShapeProcessor processor(fix);
   TopoDS_Shape repaired;
-  try {
-    repaired = processor.ProcessShape(body.shape, operations, {});
-  } catch (const std::exception&) {
-  }
+  attempt([&] { repaired = processor.ProcessShape(body.shape, operations, {}); });
   if (repaired.IsNull()) return; // keep what we had; its bad faces will be reported
 
-  std::unordered_map<const TopoDS_TShape*, Color> colors;
+  decltype(body.face_colors) colors;
+  decltype(body.bad_faces) bad;
   const auto& changed = processor.GetContext()->Map();
   for (TopExp_Explorer face(body.shape, TopAbs_FACE); face.More(); face.Next()) {
     const TopoDS_Shape key = face.Current().Located(TopLoc_Location());
@@ -58,10 +56,14 @@ void repair(Body& body, Repair level) {
     TopExp_Explorer now(*replacement, TopAbs_FACE);
     body.lost_faces += !now.More();
     const auto color = body.face_colors.find(key.TShape().get());
-    if (color == body.face_colors.end()) continue;
-    for (; now.More(); now.Next()) colors[now.Current().TShape().get()] = color->second;
+    for (; now.More(); now.Next()) {
+      const TopoDS_TShape* face_now = now.Current().TShape().get();
+      if (color != body.face_colors.end()) colors[face_now] = color->second;
+      if (body.bad_faces.contains(key.TShape().get())) bad.insert(face_now);
+    }
   }
   body.face_colors = std::move(colors);
+  body.bad_faces = std::move(bad);
   body.shape = repaired;
 }
 
@@ -83,7 +85,7 @@ std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) 
     const TopoDS_Face face = TopoDS::Face(it.Current());
     if (meshed(face)) continue;
     Bnd_Box box;
-    BRepBndLib::Add(face, box, false);
+    attempt([&] { BRepBndLib::Add(face, box, false); });
     const double size = box.IsVoid() ? 0 : 0.1 * std::sqrt(box.SquareExtent());
     if (size > smallest_step && std::isfinite(size)) result.push_back({size, face});
   }
@@ -93,10 +95,8 @@ std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) 
 } // namespace
 
 void quick_mesh(const Body& body, double deflection, bool parallel) {
-  try {
-    BRepMesh_IncrementalMesh(body.shape, std::max(deflection, smallest_step), false, 0.5, parallel);
-  } catch (const std::exception&) { // faces without triangles are reported
-  }
+  // Faces without triangles are reported.
+  attempt([&] { BRepMesh_IncrementalMesh(body.shape, std::max(deflection, smallest_step), false, 0.5, parallel); });
 }
 
 MeshCount mesh(const Body& body, double deflection, bool parallel) {
@@ -115,7 +115,7 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
     for (const auto& [size, face] : missing)
       for (const double step : {size, deflection / 4, deflection * 4, deflection / 16, deflection * 10}) {
         BRepTools::Clean(face);
-        BRepMesh_IncrementalMesh(face, std::max(std::min(step, size), smallest_step), false, 0.5, false);
+        attempt([&] { BRepMesh_IncrementalMesh(face, std::max(std::min(step, size), smallest_step), false, 0.5, false); });
         if (meshed(face)) break;
       }
   }
@@ -123,7 +123,8 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
   for (TopExp_Explorer it(body.shape, TopAbs_FACE); it.More(); it.Next()) {
     int triangles = 0;
     count.faces++;
-    count.failed_faces += !meshed(TopoDS::Face(it.Current()), &triangles);
+    const bool good = meshed(TopoDS::Face(it.Current()), &triangles) && !body.bad_faces.contains(it.Current().TShape().get());
+    count.failed_faces += !good;
     count.triangles += triangles;
   }
   return count;
@@ -150,7 +151,7 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
         continue;
       }
       Bnd_Box box;
-      BRepBndLib::Add(it.Current(), box, true);
+      attempt([&] { BRepBndLib::Add(it.Current(), box, true); });
       if (box.IsVoid()) continue;
       if (!triangles.IsNull()) box.Enlarge(triangles->Deflection());
       Candidate next{{}, it.Current().Moved(location)};
@@ -166,13 +167,8 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
         const double now = side < 3 ? -result.CornerMin().Coord(side + 1) : result.CornerMax().Coord(side - 2);
         if (next.reach[side] <= now) break;
       }
-      if (!next.done) {
-        try {
-          BRepBndLib::AddOptimal(next.face, result, false, false);
-        } catch (const std::exception&) {
-          BRepBndLib::Add(next.face, result, true);
-        }
-      }
+      if (!next.done && !attempt([&] { BRepBndLib::AddOptimal(next.face, result, false, false); }))
+        BRepBndLib::Add(next.face, result, true);
       next.done = true;
     }
   }

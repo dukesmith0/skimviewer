@@ -21,9 +21,14 @@ const SILENCE: Duration = Duration::from_secs(300);
 const LARGEST_BODY: usize = 1 << 30;
 /// All names and placements together. A million placed parts, the most that the kernel sends, take about 350 MB.
 const LARGEST_STRUCTURE: usize = 512 << 20;
+const STOPPED: &str = "stopped";
 
 /// What arrives while a file is being converted. A cached file sends nothing.
+///
+/// Whoever receives it returns whether to go on. If not, the kernel is stopped and `open` returns an error.
 pub enum Event {
+    /// Nothing new, but this is a chance to stop. Several times a second.
+    Waiting,
     Structure(Structure),
     /// Replaces any earlier version of the same body.
     Body(Geometry),
@@ -55,14 +60,14 @@ impl Kernel {
 }
 
 /// Opens a STEP file, or a cache file by its own path. `preview` asks for quick versions first.
-pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(cache::EXTENSION)) {
         return Cache::load_file(path).map_err(|e| format!("cannot open {}: {e}", path.display()));
     }
     open_with(&Kernel::find()?, &Cache::user(), path, preview, on)
 }
 
-pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
     let cannot = |e: io::Error| format!("cannot open {}: {e}", path.display());
     let key_now = || Cache::key(File::open(path)?, File::open(&kernel.program)?);
     let key = key_now().map_err(cannot)?;
@@ -73,21 +78,22 @@ pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on:
     let exact = cache.prepare(&key).ok();
     let result = convert(kernel, path, preview, exact.as_deref(), on);
     // If the file was saved in the meantime, nobody knows which version this is.
-    let keep = result.is_ok() && key_now().is_ok_and(|now| now == key);
+    let keep = result.as_ref().is_ok_and(|r| r.1) && key_now().is_ok_and(|now| now == key);
     if let Some(exact) = exact {
         if keep {
             let _ = cache.publish(&exact, &key, cache::EXACT);
         }
         let _ = std::fs::remove_file(&exact);
     }
-    let model = result?;
+    let (model, _) = result?;
     if keep {
         let _ = cache.store(&key, &model);
     }
     Ok(model)
 }
 
-fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+/// Also returns whether another try would give the same. With more memory, faces that failed may work.
+fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<(Model, bool), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = Command::new(&kernel.program);
     command.arg("load").arg(path).creation_flags(CREATE_NO_WINDOW);
@@ -123,16 +129,29 @@ fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on
 
     // Every way out of here drops the job, which ends the kernel.
     let mut model: Option<Model> = None;
+    let mut heard = Instant::now();
     loop {
-        match records.recv_timeout(kernel.silence) {
+        match records.recv_timeout(kernel.silence.min(Duration::from_millis(100))) {
             Ok(Ok(record)) => {
-                if accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))? {
-                    return model.ok_or_else(|| "the STEP converter sent no model".to_string());
+                heard = Instant::now();
+                match accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))? {
+                    Next::Go => {}
+                    Next::Stop => return Err(STOPPED.into()),
+                    Next::Done => {
+                        let model = model.ok_or("the STEP converter sent no model")?;
+                        let failed = model.geometry.iter().flatten().any(|g| g.failed_faces() > 0);
+                        return Ok((model, !failed || !job.hit_the_limit(kernel.memory)));
+                    }
                 }
             }
             Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => return Err("one part of this file is too large to show".into()),
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => return Err("the STEP converter stopped responding".into()),
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() >= kernel.silence => return Err("the STEP converter stopped responding".into()),
+            Err(RecvTimeoutError::Timeout) => {
+                if !on(Event::Waiting) {
+                    return Err(STOPPED.into());
+                }
+            }
         }
     }
     let Some(code) = exit_code(&mut child, Duration::from_secs(5)) else {
@@ -178,14 +197,13 @@ fn read_record(from: &mut impl Read) -> io::Result<Option<Record>> {
     Ok(Some(Record { kind, payload: model::aligned(length as usize, |to| from.read_exact(to))? }))
 }
 
-/// Returns whether that was the last record.
-fn accept(model: &mut Option<Model>, record: Record, on: &mut dyn FnMut(Event)) -> Result<bool, String> {
+fn accept(model: &mut Option<Model>, record: Record, on: &mut dyn FnMut(Event) -> bool) -> Result<Next, String> {
     let length = record.payload.len();
     match (record.kind, model) {
         (1, model @ None) => {
             let structure = Structure::parse(&record.payload)?;
-            on(Event::Structure(structure.clone()));
-            *model = Some(Model::new(structure));
+            *model = Some(Model::new(structure.clone()));
+            Ok(if on(Event::Structure(structure)) { Next::Go } else { Next::Stop })
         }
         (2, Some(model)) => {
             let geometry = Geometry::parse(record.payload, 0..length)?;
@@ -193,17 +211,23 @@ fn accept(model: &mut Option<Model>, record: Record, on: &mut dyn FnMut(Event)) 
             if slot.as_ref().is_some_and(|had| had.header.stage >= geometry.header.stage) {
                 return Err("a body that is no better than the one before".into());
             }
-            on(Event::Body(geometry.clone()));
-            *slot = Some(geometry);
+            *slot = Some(geometry.clone());
+            Ok(if on(Event::Body(geometry)) { Next::Go } else { Next::Stop })
         }
         (3, Some(model)) => {
             model.summary = Summary::parse(&record.payload)?;
             model.check_complete()?;
-            return Ok(true);
+            Ok(Next::Done)
         }
-        _ => return Err("records in the wrong order".into()),
+        _ => Err("records in the wrong order".into()),
     }
-    Ok(false)
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Go,
+    Stop,
+    Done,
 }
 
 struct Job(HANDLE);
@@ -255,7 +279,7 @@ mod tests {
     fn receive(mut bytes: &[u8]) -> Result<(Model, bool), String> {
         let (mut model, mut done) = (None, false);
         while let Some(record) = read_record(&mut bytes).map_err(|e| e.to_string())? {
-            done |= accept(&mut model, record, &mut |_| ())?;
+            done |= accept(&mut model, record, &mut |_| true)? == Next::Done;
         }
         Ok((model.ok_or("nothing")?, done))
     }

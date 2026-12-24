@@ -2,16 +2,21 @@
 
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <Poly_Triangulation.hxx>
 #include <ShapeProcess_ShapeContext.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <XSAlgo_ShapeProcessor.hxx>
 
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <map>
 #include <mutex>
+#include <numeric>
 #include <thread>
 
 void repair(Body& body, Repair level) {
@@ -63,6 +68,34 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
       count.triangles += triangles->NbTriangles();
   }
   return count;
+}
+
+std::vector<std::vector<int>> independent_groups(const std::vector<Body>& bodies) {
+  std::vector<int> parent(bodies.size()), faces(bodies.size());
+  std::iota(parent.begin(), parent.end(), 0);
+  const auto find = [&](int i) {
+    while (parent[i] != i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  std::unordered_map<const TopoDS_TShape*, int> owner;
+  for (int i = 0; i < int(bodies.size()); i++) {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> parts;
+    TopExp::MapShapes(bodies[i].shape, parts, false, false);
+    for (const TopoDS_Shape& part : parts) {
+      faces[i] += part.ShapeType() == TopAbs_FACE;
+      auto [entry, added] = owner.try_emplace(part.TShape().get(), i);
+      if (!added) parent[find(i)] = find(entry->second);
+    }
+  }
+  std::map<int, std::vector<int>> groups;
+  for (int i = 0; i < int(bodies.size()); i++) groups[find(i)].push_back(i);
+  std::vector<std::vector<int>> result;
+  for (auto& [root, members] : groups) result.push_back(std::move(members));
+  const auto size = [&](const std::vector<int>& g) {
+    return std::accumulate(g.begin(), g.end(), 0, [&](int sum, int i) { return sum + faces[i]; });
+  };
+  std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) { return size(a) > size(b); });
+  return result;
 }
 
 void parallel_for(int count, int threads, const std::function<void(int)>& work) {

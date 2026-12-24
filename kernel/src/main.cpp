@@ -5,6 +5,8 @@
 #include <Bnd_Box.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <ShapeAlgo.hxx>
+#include <ShapeProcess_OperLibrary.hxx>
 
 #include <algorithm>
 #include <chrono>
@@ -62,14 +64,23 @@ int bench(const Options& options) {
   Model model = read_step(options.file);
   const int bodies = int(model.bodies.size());
 
+  ShapeAlgo::Init(); // OCCT fills global tables on first use, which is not thread-safe
+  ShapeProcess_OperLibrary::Init();
   auto start = Clock::now();
-  parallel_for(bodies, options.threads, [&](int i) { repair(model.bodies[i], options.repair); });
+  const auto groups = independent_groups(model.bodies);
+  parallel_for(int(groups.size()), options.threads, [&](int g) {
+    for (int i : groups[g]) repair(model.bodies[i], options.repair);
+  });
   const double repair_ms = ms_since(start);
 
   start = Clock::now();
   const double deflection = options.deflection * diagonal(model);
   std::vector<MeshCount> counts(bodies);
-  parallel_for(bodies, options.threads, [&](int i) { counts[i] = mesh(model.bodies[i], deflection, false); });
+  // Few bodies: thread inside each one. Many: one thread per body.
+  const bool inside = options.threads > 1 && int(groups.size()) < options.threads;
+  parallel_for(int(groups.size()), inside ? 1 : options.threads, [&](int g) {
+    for (int i : groups[g]) counts[i] = mesh(model.bodies[i], deflection, inside);
+  });
   const double mesh_ms = ms_since(start);
 
   MeshCount total;

@@ -119,10 +119,10 @@ def main():
                 if "error" in sample:
                     broken.add(name)  # one failure is an answer; do not repeat a timeout ten times
         noise |= set(builders_running())
-        if other_cpu / elapsed > 1.5:
+        if other_cpu / elapsed > 3:  # the idle desktop itself uses about 1.5
             noise.add(f"other programs used {other_cpu / elapsed:.1f} cores")
         key = model.relative_to(ROOT / "benchmarks").as_posix()
-        report["models"][key] = {"noisy": sorted(noise), "variants": {n: summarize(s) for n, s in samples.items()}}
+        report["models"][key] = {"noisy": sorted(noise), "other_cores": round(other_cpu / elapsed, 1), "variants": {n: summarize(s) for n, s in samples.items()}}
         (RESULTS / args.out).write_text(json.dumps(report, indent=1), encoding="utf-8")
     report["finished"] = True
     (RESULTS / args.out).write_text(json.dumps(report, indent=1), encoding="utf-8")

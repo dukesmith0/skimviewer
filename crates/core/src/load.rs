@@ -4,6 +4,7 @@ use crate::cache::{self, Cache};
 use crate::model::{self, Geometry, Model, Structure, Summary};
 use crate::section::Section;
 use crate::stl;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
@@ -26,6 +27,8 @@ const LARGEST_BODY: usize = 1 << 30;
 const LARGEST_STRUCTURE: usize = 512 << 20;
 /// Allowed error, as a share of the model's size. The usual one is a tenth of it.
 const COARSE: &str = "0.005";
+/// For a picture of a few hundred pixels.
+const ROUGH: &str = "0.01";
 const STOPPED: &str = "stopped";
 
 /// What arrives while a file is being converted. A cached file sends nothing.
@@ -45,13 +48,18 @@ pub struct Kernel {
     /// In bytes. The kernel is stopped when it needs more.
     pub memory: usize,
     pub silence: Duration,
+    /// Every other program goes first.
+    pub in_background: bool,
 }
 
 impl Kernel {
     /// The kernel that belongs to this program: in a folder beside it, or in development one level up.
     pub fn find() -> Result<Self, String> {
+        Self::near(&std::env::current_exe().map_err(|e| e.to_string())?)
+    }
+
+    pub fn near(program: &Path) -> Result<Self, String> {
         let name = format!("{}-kernel.exe", crate::CLI);
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut candidates = program.ancestors().skip(1).take(2).map(|dir| dir.join("kernel").join(&name));
         candidates.find(|p| p.is_file()).map(Self::at).ok_or_else(|| format!("{name} is missing. Reinstall {}", crate::PRODUCT))
     }
@@ -60,7 +68,7 @@ impl Kernel {
         let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: `status` is a valid structure with its size filled in.
         let total = unsafe { GlobalMemoryStatusEx(&mut status) }.map_or(8 << 30, |()| status.ullTotalPhys);
-        Self { program, memory: (total as usize / 2).max(2 << 30), silence: SILENCE }
+        Self { program, memory: (total as usize / 2).max(2 << 30), silence: SILENCE, in_background: false }
     }
 }
 
@@ -87,6 +95,60 @@ pub fn coarse(path: &Path) -> Result<Model, String> {
         return Err("Only a STEP file can be exported with fewer triangles".into());
     }
     convert(&Kernel::find()?, path, &["--fine", COARSE], None, &mut |_| true).map(|(model, _)| model)
+}
+
+/// For a thumbnail: the first rough version of everything that can be seen, only as long as somebody has patience, and
+/// without adding to the cache. The bytes come without a name, so their start says what they are.
+pub fn quickly(kernel: &dyn Fn() -> Result<Kernel, String>, cache: &Cache, bytes: &[u8], patience: Duration) -> Result<Model, String> {
+    if !bytes.trim_ascii_start().starts_with(b"ISO-10303-21") {
+        let mesh = stl::read(bytes).map_err(|e| e.to_string())?;
+        let mut model = Model::new(mesh.structure(""));
+        model.geometry[0] = Some(mesh.body().map_err(|e| e.to_string())?);
+        return Ok(model);
+    }
+    let until = Instant::now() + patience;
+    let kernel = kernel()?;
+    let key = File::open(&kernel.program).and_then(|program| Cache::key(bytes, program)).map_err(|e| e.to_string())?;
+    if let Some(model) = cache.load(&key) {
+        return Ok(model);
+    }
+    // Windows asks again each time somebody looks at the folder.
+    let slow = cache.path(&key, cache::SLOW);
+    if slow.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < Duration::from_secs(24 * 3600))) {
+        return Err("this file took too long the last time".into());
+    }
+    // The kernel reads files. If this process is ended before it can delete the copy, the cache does so later.
+    let copy = cache.prepare(&key).map_err(|e| e.to_string())?;
+    let written = std::fs::write(&copy, bytes).map_err(|e| e.to_string());
+    let (mut model, mut missing) = (None, HashSet::new());
+    let end = written.and_then(|()| {
+        convert(&kernel, &copy, &["--preview", "--coarse", ROUGH], None, &mut |event| {
+            match (event, &mut model) {
+                (Event::Structure(structure), _) => {
+                    missing = structure.instances().iter().filter(|i| !i.hidden).map(|i| i.body).collect();
+                    model = Some(Model::new(structure));
+                }
+                (Event::Body(geometry), Some(model)) => {
+                    let body = geometry.header.body as usize;
+                    // Before the repair, half of the faces can be missing. Then the next version is soon there.
+                    if geometry.header.stage > 0 || geometry.failed_faces() == 0 {
+                        missing.remove(&body);
+                    }
+                    model.geometry[body] = Some(geometry);
+                }
+                _ => {}
+            }
+            (model.is_none() || !missing.is_empty()) && Instant::now() < until
+        })
+    });
+    if Instant::now() >= until {
+        let _ = File::create(&slow);
+    }
+    // A kernel that was just stopped may hold it for a moment.
+    while std::fs::remove_file(&copy).is_err() && copy.exists() && Instant::now() < until + Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    model.filter(|_| missing.is_empty()).ok_or_else(|| end.err().unwrap_or(STOPPED.into()))
 }
 
 /// Without the kernel, and without the cache, whose file would be larger than the STL.
@@ -243,8 +305,9 @@ fn convert(kernel: &Kernel, path: &Path, how: &[&str], exact: Option<&Path>, on:
 /// several times a second, as a chance to stop with an error. Also returns whether the kernel ran short of memory.
 fn run<T>(kernel: &Kernel, arguments: &[&OsStr], take: &mut dyn FnMut(Option<Record>) -> Result<Option<T>, String>) -> Result<(T, bool), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY: u32 = 0x4000;
     let mut command = Command::new(&kernel.program);
-    command.args(arguments).creation_flags(CREATE_NO_WINDOW);
+    command.args(arguments).creation_flags(if kernel.in_background { CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY } else { CREATE_NO_WINDOW });
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("cannot start the STEP converter: {e}"))?;
     // Ends the kernel when dropped, and when this process ends for any reason.

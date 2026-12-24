@@ -28,7 +28,8 @@ It repeats the whole Display menu today, so two places change the same thing. Pr
 | Theme: System, Light, Dark | planned | Step 6c |
 | Mouse buttons, scroll direction | yes | Keep |
 | Find edges and holes in STL files | yes, off | Keep it here only, because it is about speed and not about looks |
-| Make SkimViewer the default for STEP and STL… | only in the installer | Add. Opens the page in Windows Settings, because Windows lets no program do it by itself |
+| Pictures of models in Explorer; `skimview` in every terminal | only in the installer | **Add**, as switches (the owner, 2026-12-24), so that somebody who did not want them at first can have them later. With "Connect an AI assistant…" beside them |
+| Make SkimViewer the default for: .step, .stp, .stl | only in the installer | Add, with a checkbox for each, as in the installer (the owner, 2026-12-24). If another program was chosen for a type, it opens the page in Windows Settings, because Windows lets no program change that choice |
 | Cache: size, clear | yes | Keep |
 
 ### Help (new)
@@ -60,13 +61,15 @@ Licenses and About have to be there before a release. Reload, Copy picture, and 
 
 ## 2. How it ships
 
-**One installer, with the AI tools as a part that is off by default.**
+**One installer. It copies everything, and the add-ons are switched off by default.**
 
-| Part | Default | Adds |
+The app never goes online, so it could not fetch a missing part later. With all files there, the installer and Preferences switch the same things on and off.
+
+| Part | Switched on | Size |
 |---|---|---|
 | SkimViewer | always | 6.8 MB app and 49 MB engine |
-| Command line and AI tools (`skimview`) | off | 4.7 MB. Asks separately whether the command goes on the PATH |
-| Pictures of models in Explorer | off | a small DLL, Step 6b |
+| Command line and AI tools (`skimview`) | off | 4.7 MB. On means that the command works in every terminal. An assistant can be connected either way |
+| Pictures of models in Explorer | off | 0.9 MB, Step 6b |
 
 The text beside the second one: "Lets scripts and AI assistants, such as Claude, measure and draw your models. Nothing runs in the background, and nothing goes online."
 
@@ -86,11 +89,28 @@ The text beside the second one: "Lets scripts and AI assistants, such as Claude,
 - Claude Desktop: the `.mcpb` file
 - Others: the same as JSON
 
-If the part is not installed, the dialog says how to add it: run the installer again and tick it.
+The command is always there, so this works without the installer.
+
+**The installer, page by page** (asked for by the owner on 2026-12-24, built in Step 7). One page with choices, then a progress bar, then the end. Install with nothing changed gives a working viewer.
+
+| Page | What is on it |
+|---|---|
+| Before it starts | Windows warns, because the installer is not signed: "More info", then "Run anyway". No question for admin rights |
+| 1. Options | "Make SkimViewer the default for:" `.step`, `.stp`, `.stl`, each with the name of the current program if somebody chose one. Pictures of models in Explorer: off. The command `skimview` for scripts and AI assistants: off. Shortcut on the desktop: off. Below: "All of this can be changed later under Preferences" |
+| 2. Installing | The progress bar. Nothing to click |
+| 3. Finished | "Start SkimViewer": on. "Choose SkimViewer for .stl in Windows Settings": only if a ticked type needs it. If the command was ticked: "Show how to connect an assistant" |
+
+- **Not asked:** the license, because the MIT license needs no agreement and all of them are under Help > Licenses. Neither the folder, `%LOCALAPPDATA%\Programs\SkimViewer`: `/DIR="D:\Tools\SkimViewer"` changes it. The start menu always gets an entry
+- **Update:** the same installer over the old version. It closes SkimViewer after asking, and the page shows what is switched on now
+- **Change something later:** in the app, under Preferences. Or run the installer again
+- **If another program makes the pictures for a type**, such as PowerToys for `.stl`: ours are used if SkimViewer is the default program for it, because Windows asks that one first (tested, see `docs/STATUS.md`). If it is not, the switch says so
+- **Uninstall:** in Windows Settings under Apps. One question: delete the cache and the settings too? Preset: no. Then a progress bar
+- **For many PCs:** `/VERYSILENT` with `/TASKS=`, which Inno Setup brings along
 
 **Notes for building it**
 
-- Inno Setup: `[Components]` instead of `[Tasks]` for the two parts, so that the installer shows their size, and unticking removes the files
+- Inno Setup only copies files and asks. `skimviewer.exe` registers and unregisters, called with the choices, and tests of ours can reach that code
+- If the portable folder was moved, what is registered points to the old place. The app notices when Preferences opens and offers to correct it
 - `.mcpb` is a zip with a `manifest.json`: server type `binary`, platform `win32`, and `user_config` of type `directory` with `multiple`. Several folders arrive as several arguments after one `--allow`, which has to accept that. Test it in Claude Desktop itself
 - Claude's directory takes no `.mcpb` files any more. A plugin is the way in there, if that is ever wanted
 

@@ -414,8 +414,10 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 ## 10. Windows integration
 
 - Register for `.step`, `.stp` and `.stl` through ProgIDs and Registered Applications capabilities
-- Windows does not let an installer silently make itself the default. Offer a button that opens the Default Apps settings page
-- Installer options: file types, desktop shortcut, add CLI to PATH, Explorer thumbnails (off by default). The command line and the MCP server are an add-on for scripts and AI. How that ships is proposed in `docs/menus-and-shipping.md`
+- **"Make SkimViewer the default for:"** with a checkbox for each of `.step`, `.stp` and `.stl`, in the installer and in Preferences (the owner, 2026-12-24). Ticked if nobody has chosen a program for that type, otherwise not ticked and with the name of the current program
+- Where no program was chosen, the tick registers SkimViewer for the type. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
+- Options: default program for each file type, desktop shortcut, Explorer thumbnails (off by default), `skimview` on the PATH (off). The command line and the MCP server are an add-on for scripts and AI. How that ships is in `docs/menus-and-shipping.md`
+- **All of them can be switched on and off later in the app** (the owner, 2026-12-24), under Preferences. The app never goes online, so the installer always copies every file, and an option only decides what is registered with Windows. One piece of code does that, in `skimviewer.exe`. The installer, the uninstaller and the portable version call it too
 - Also ship a portable zip
 - Unsigned builds will probably trigger SmartScreen. Note this in the README; look at code signing later
 - App: MIT. OCCT is LGPL-2.1: ship it as separate DLLs beside the kernel program, with its license and source link
@@ -430,6 +432,7 @@ Added by the owner on 2026-12-23. Reference: [Papa's Best STL Thumbnails](https:
 - A file that is too large, too slow or damaged gets its normal icon, never a broken picture or a hang
 - Same view and colors as the app's Home view, on a transparent background with a correct alpha channel (a wrong one shows as black)
 - Looking at a folder must not fill the model cache
+- Speed before quality, as the owner decided on 2026-12-24: a thumbnail is small and only shows roughly what the part is. It takes the first rough version of each body that has all of its faces, and waits for nothing exact
 - No network, like everything else
 - Windows keeps old thumbnails until its own thumbnail cache is cleared. Say so in the README
 

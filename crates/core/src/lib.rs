@@ -17,6 +17,7 @@ pub mod reply;
 pub mod section;
 pub mod shot;
 pub mod stl;
+pub mod thumbnail;
 
 use std::path::Path;
 

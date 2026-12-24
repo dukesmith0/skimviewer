@@ -2,7 +2,7 @@
 
 What SkimViewer does better than other programs, what it does worse, and what nobody has measured yet. Every number here was measured on one PC and can be repeated. `docs/perf.md` has all timings of our own versions.
 
-**State on 2026-12-24: Ottogeo's answers are compared, with the tokens they need. No viewer is.** Until that table is filled, this page does not say that we open files faster than anybody.
+**State on 2026-12-24: Ottogeo's answers are compared, with the tokens they need, and the thumbnails of PowerToys. No viewer is.** Until that table is filled, this page does not say that we open files faster than anybody.
 
 ## What we can already say
 
@@ -17,6 +17,21 @@ Our own numbers. Median, on the PC described in `docs/perf.md`.
 - **A lost face is never kept quiet.** Every load counts the faces that could not be shown. In the 39 real files that is 8 of 4,123 faces in `KR600`, all under 1.6 mm, and none in the other 38
 - **Every measured number says how far to trust it**: exact, recognized from a spline, or fitted to triangles
 - **No network.** Tests check that nothing opens a connection
+- **Explorer thumbnails of STEP files**, in 0.07 s for a small part and 1.9 s for `KR600`. PowerToys makes none for STEP
+
+## Speed: STL thumbnails of PowerToys 0.97.2
+
+**SkimViewer is 9 to 24 times faster**, on all five files that were tried. Windows asked both for the same 256 pixels, on the same PC, and each took its turn. Median of three.
+
+| File | Triangles | SkimViewer | PowerToys | Times faster |
+|---|---|---|---|---|
+| `voron_filter_housing` | 44,000 | **0.05 s** | 0.93 s | 17 |
+| `prusa_motor_holder` | 2,800 | **0.08 s** | 0.73 s | 9 |
+| `3dbenchy` | 226,000 | **0.10 s** | 2.25 s | 24 |
+| `nasa_rover_simplified` | 385,000 | **0.13 s** | 3.17 s | 24 |
+| `nasa_vesta` | 807,000 | **0.25 s** | 5.56 s | 22 |
+
+Files over 100 MB keep their icon with SkimViewer.
 
 ## Quality: Ottogeo 0.10.1, an MCP server for STEP files
 
@@ -74,7 +89,7 @@ This comes after Step 7, when our own program is complete.
 | Ottogeo 0.10.1 | Questions about real files, and about tolerances, which we cannot answer | done for our own models, see above |
 | [F3D](https://github.com/f3d-app/f3d) 4.0.1 | STEP and STL: launch to finished picture, and the picture itself | downloaded |
 | [Foxtrot](https://github.com/Formlabs/foxtrot), commit `69fb376` | STEP: the same, and its volumes, because its own README says that it fails on some surfaces | to be built |
-| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture | downloaded |
+| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture. Its thumbnails too, if they can be tried without installing them for all users | downloaded |
 
 ## Limitations
 

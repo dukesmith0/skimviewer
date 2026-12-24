@@ -39,6 +39,13 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **The first start of a new program file is slow**, because Windows scans it: about half a second in tests. Start it once before timing
 - **About 140 ms of each `skimview render` is the AMD driver starting**, out of 158 to 250 ms for a cached model
 - **From inside the Claude desktop app, changes under HKCU and new folders in `%LOCALAPPDATA%` are private copies.** Test the installer and thumbnails from a normal terminal
+- **Windows does not remember that a thumbnail failed.** It asks again on every visit. A file that runs into the time limit needs a note of our own (`slow` in `cache.rs`)
+- **One slow thumbnail program blocks the others.** All of them share one helper process of Windows. PowerToys hung on a 110 MB STL, and our refusal of a damaged STEP file took 30 s instead of 0.02 s
+- **Who makes the thumbnail:** first the default program (`ShellEx` under its ProgID), then `Software\Classes\.stl`, then `SystemFileAssociations\.stl`. Microsoft does not say it. Tested with endings that nobody else has, and with PowerToys as the other program
+- **One pixel in the middle says nothing about a part with a hole there.** That test called every picture ours. Look at the picture, or take the mean of what is not transparent
+- **A DLL that Windows has loaded cannot be deleted or replaced, but it can be renamed.** cargo stops with "access denied". Move the old one aside, or run `just thumbnails off` and wait
+- **Nothing says which way up a bitmap from `IShellItemImageFactory` is stored.** `GetObject` gives a positive height for both ways. `GetDIBits` with a negative height always gives it from the top down. Check with a picture whose top is known
+- **On Windows 11 a folder that a script opens can become a tab in the window that somebody is using.** Its handle is then the one of that window. Do not photograph or steer Explorer that way
 
 ## Drawing and sections
 
@@ -87,7 +94,9 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 ## Testing and measuring
 
+- **OCCT's shapes before the repair can lack half of the faces**, and still count as a body. Ask for `failed_faces()` before showing or timing an early version
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
+- **Python's `subprocess` on Windows does not find a program by a relative path with forward slashes.** "The system cannot find the file" although it is there, twice in one day. `os.path.abspath` first
 - **An expected value that was estimated is no expected value.** The test plate was said to have 44 faces and has 42. Count by hand from the construction, by type of face, before changing the number
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
 - **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output

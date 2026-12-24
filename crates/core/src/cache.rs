@@ -21,6 +21,8 @@ pub const EXTENSION: &str = "skim";
 pub const EXACT: &str = "brep";
 /// Volumes and centers of mass, once somebody has asked for them.
 pub const MASS: &str = "mass";
+/// An empty file: this one took too long for a thumbnail.
+pub const SLOW: &str = "slow";
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -134,7 +136,7 @@ impl Cache {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
         entries
             .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION || x == EXACT || x == MASS || x == "tmp"))
+            .filter(|e| e.path().extension().is_some_and(|x| [EXTENSION, EXACT, MASS, SLOW, "tmp"].iter().any(|known| x == *known)))
             .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())))
             .collect()
     }

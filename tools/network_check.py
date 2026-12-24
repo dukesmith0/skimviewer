@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "target/release"
-OURS = [RELEASE / "skimview.exe", RELEASE / "skimviewer.exe", ROOT / "target/kernel/skimview-kernel.exe"]
+OURS = [RELEASE / "skimview.exe", RELEASE / "skimviewer.exe", RELEASE / "skimview_thumbnail.dll", ROOT / "target/kernel/skimview-kernel.exe"]
 LIBRARIES = ("ws2_32", "wsock32", "winhttp", "wininet", "mswsock", "webio", "websocket", "urlmon", "msquic")
 
 

@@ -40,6 +40,7 @@ fn main() {
     changed_while_reading(&folder);
     preview(&folder);
     stopped(&folder);
+    quickly(&folder);
     memory_limit(&folder);
     killed(&folder);
     std::fs::remove_dir_all(&folder).unwrap();
@@ -620,6 +621,44 @@ fn stopped(folder: &Path) {
     });
     assert_eq!(result.err().unwrap(), "stopped");
     assert!(began.elapsed() < Duration::from_secs(2), "took {:?}", began.elapsed());
+    assert_eq!(children(), Vec::<u32>::new(), "the kernel is still running");
+}
+
+/// For thumbnails: from bytes without a name, within a time limit, and nothing is left behind.
+fn quickly(folder: &Path) {
+    let cache = Cache::new(folder.join("quick"), LIMIT);
+    let files = || std::fs::read_dir(cache.dir()).map_or(0, |files| files.count());
+    let file = generated("torus.step");
+    let bytes = std::fs::read(&file).unwrap();
+    let quick = |bytes: &[u8]| load::quickly(&|| Ok(common::kernel()), &cache, bytes, Duration::from_secs(20));
+    let triangles = |model: &Model| model.geometry[0].as_ref().unwrap().header.indices / 3;
+    let coarse = triangles(&quick(&bytes).unwrap());
+    assert_eq!(files(), 0, "a thumbnail left something in the cache");
+    let fine = triangles(&open_with(&common::kernel(), &cache, &file, false, &mut |_| true).unwrap());
+    assert!(coarse * 2 < fine, "{coarse} of {fine} triangles");
+    assert_eq!(triangles(&quick(&bytes).unwrap()), fine, "the file was opened before");
+    assert_eq!(files(), 2);
+    // More bodies than threads: they come before they are repaired.
+    let many = generated("bodies_1000_unique.step");
+    if many.exists() {
+        let model = quick(&std::fs::read(many).unwrap()).unwrap();
+        assert!(model.geometry.iter().all(|g| g.as_ref().is_some_and(|g| g.header.stage == 0 && g.failed_faces() == 0)));
+    }
+    for (bad, message) in [(&bytes[..bytes.len() / 20], "STEP"), (b"ISO-10303-21;", "STEP"), (b"", "empty"), (b"cheese", "STL")] {
+        let error = quick(bad).err().unwrap();
+        assert!(error.contains(message) && !error.contains("crashed"), "{error}");
+    }
+    let began = Instant::now();
+    let silent = || Ok(Kernel::at(std::env::current_exe().unwrap()));
+    let slow = || load::quickly(&silent, &cache, &bytes, Duration::from_millis(500)).err().unwrap();
+    assert_eq!(slow(), "stopped");
+    assert!(began.elapsed() < Duration::from_secs(2), "took {:?}", began.elapsed());
+    assert_eq!(files(), 3, "only the note that this file is slow, and no copy of it");
+    let began = Instant::now();
+    assert!(slow().contains("took too long"));
+    assert!(began.elapsed() < Duration::from_millis(400), "tried again, for {:?}", began.elapsed());
+    assert_eq!(cache.clear(), 0);
+    assert_eq!(files(), 0, "emptying the cache takes the note along");
     assert_eq!(children(), Vec::<u32>::new(), "the kernel is still running");
 }
 

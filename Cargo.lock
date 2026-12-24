@@ -2130,6 +2130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "skimview-thumbnail"
+version = "0.1.0"
+dependencies = [
+ "skimview-core",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "skimviewer"
 version = "0.1.0"
 dependencies = [

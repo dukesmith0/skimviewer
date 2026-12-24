@@ -44,6 +44,10 @@ test-safety:
     python tools/network_check.py
     cargo deny --offline check bans licenses sources
 
+# Explorer shows the thumbnails of this folder's release build: just thumbnails on, and off again
+thumbnails state:
+    ./tools/thumbnails.ps1 {{state}}
+
 # Heavy tier. In the background only
 bench *args:
     python benchmarks/bench.py {{args}}

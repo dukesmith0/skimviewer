@@ -9,6 +9,62 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
+## Step 6b: Explorer thumbnails (2026-12-24)
+
+One picture of 256 pixels, median of 5 runs, slowest in brackets. The kernel runs at low priority and with 1 GB. Nothing is kept from one run to the next. 6 % of the processor was in use before.
+
+| Model | Load before, one run | Load now | Load and draw |
+|---|---|---|---|
+| block | | 57 | 70 (91) |
+| face_recognition_sample_part | 46 | 65 | 76 (77) |
+| as1-oc-214 | 125 | 125 | 136 (145) |
+| Ventilator | 969 | 437 | 454 (469) |
+| 11752 | 933 | 661 | 633 (639) |
+| screws_10000 | | 637 | 881 (905) |
+| KR600_R2830-4 | 2835 | 1860 | 1931 (1969) |
+| bodies_1000_unique | | 2251 | 2218 (2292) |
+| RC_Buggy_2_front_suspension | 3253 | 2292 | 2353 (2402) |
+| 3dbenchy (STL) | | 9 | 48 (75) |
+| nasa_vesta (STL, 807,000 triangles) | | 34 | 160 (194) |
+
+**Before:** the whole file at an error of 0.005 of its size (`--fine 0.005`). **Now:** `--preview --coarse 0.01`, and the kernel is stopped as soon as every visible body has a version with all of its faces.
+
+**Without the graphics card.** Starting its driver costs more than it saves for one small picture. Making the renderer and drawing twice, median of 7:
+
+| | With the card | Without |
+|---|---|---|
+| Most models | 73 to 91 ms | 10 to 42 ms |
+| RC_Buggy | | 128 ms |
+| STL with 950,000 triangles | 124 to 142 ms | 158 ms |
+| screws_10000 | | 264 ms |
+
+**A folder with 58 STEP files** (131 MB: all speed, NIST and generated ones), asked from Windows one after the other, as Explorer does:
+
+| Visit | All 58 files | Median |
+|---|---|---|
+| First, 96 pixels | 28.0 s | 311 ms |
+| Again | 0.5 s | 5 ms |
+| Then 256 pixels | 23.9 s | 278 ms |
+| Again, and back to 96 | 0.5 s | 5 ms |
+
+Windows keeps the pictures, for each size on its own.
+
+**Against PowerToys 0.97.2** on STL files, both asked by Windows for 256 pixels, with a new copy of the file for every picture, taking turns. Median of three rounds after one to warm up, slowest in brackets:
+
+| File | Triangles | SkimViewer | PowerToys |
+|---|---|---|---|
+| voron_filter_housing | 44,000 | 54 (55) | 934 (969) |
+| prusa_motor_holder | 2,800 | 82 (85) | 726 (737) |
+| 3dbenchy | 226,000 | 95 (110) | 2254 (2265) |
+| nasa_rover_simplified | 385,000 | 133 (140) | 3170 (3201) |
+| nasa_vesta | 807,000 | 253 (260) | 5557 (5855) |
+
+Ideas that lost:
+
+- **The very first version of each body, before the repair** (0.8 s instead of 1.6 s for `KR600`): 1,952 of 4,123 faces are missing. The robot had no arm, and `RC_Buggy` looked like a skeleton
+- **Always 256 pixels, so that Windows can make the small ones itself:** it asks again for the larger size anyway. 25.1 instead of 23.9 s
+- `--coarse 0.02` saves nothing, and no first version at all (`--threads 256`) is slower
+
 ## Step 6a: 20 questions for each tool (2026-12-24)
 
 An AI (Claude Haiku 5.5) answers 20 questions with known answers about the generated models, in one session. Three of them cannot be answered from the file. It has either our MCP server, or Ottogeo 0.10.1, or one picture of 512 px for each model. Three sessions for each. Tokens and seconds are the median. "New" tokens are those that are not in the cache of the AI's provider, "read" is everything it got to see over all turns. Up to four sessions ran side by side, so the seconds are only good for a rough comparison.

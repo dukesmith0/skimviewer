@@ -7,13 +7,13 @@ Written on 2026-12-24 for a session with no other context. Read in this order: `
 | | |
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer` |
-| Branch to open | `step-6b-thumbnails`, in the worktree `.claude/worktrees/step-6` |
-| `main` | Steps 0 to 6a, complete, all checks passed. Pushed |
-| Prepared | `.claude/worktrees/later`, branch `steps-6b-6c-7`, one commit, not pushed: plans for 6b, 6c and 7, and first code for the thumbnails, the theme colors, the installer, the license list and the README. None of it was ever compiled. Its copy of the 6a plan and its change to `DESIGN.md` are already in `main`: drop them |
+| Branch to open | `step-6c-looks`, in the worktree `.claude/worktrees/step-6` |
+| `main` | Steps 0 to 6b, complete, all checks passed. Pushed |
+| Prepared | `.claude/worktrees/later`, branch `steps-6b-6c-7`, one commit, not pushed: first code for the theme colors, the installer, the license list and the README. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its plans, its thumbnails and its `DESIGN.md` are older than those in `main` |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
 | Running in the background | Nothing |
 
-**Current step: 6b, Explorer thumbnails.** Then 6c (icons, themes and menus) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files. The owner decided on 2026-12-24 that our own work comes first.
+**Current step: the fixes from the audit, then 6c (icons, themes and menus).** Then 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files. The owner decided on 2026-12-24 that our own work comes first.
 
 ## The brief, in short
 
@@ -26,13 +26,18 @@ The owner approved `DESIGN.md`, and on 2026-12-24 its changes for speed and anal
 
 ## Next action
 
-Step 6b, by its plan `docs/superpowers/plans/2026-12-24-step-6b-thumbnails.md`.
+**First the audit of 2026-12-24.** An agent went through the whole repository for the owner. Six findings, the first four are wrong answers in the CLI and MCP. Each gets a test that fails first:
 
-1. Take the commit of `steps-6b-6c-7` onto this branch, without its `DESIGN.md` and its 6a plan
-2. `load::quickly(kernel, cache, bytes)` is missing. Bytes that do not start with `ISO-10303-21` are an STL: read them, no edges. Otherwise look in the cache by the key of the bytes. If it is not there, write a private temporary copy and convert it with the coarse precision, 1 GB of memory and 10 seconds at most. It writes nothing to the cache. The copy is deleted with a few retries, because a kernel that was just stopped may still hold it
-3. Compile and test `crates/thumbnail`, a DLL that Explorer loads (`IThumbnailProvider`). A crash or a hang there must never reach Explorer
-4. `just thumbnails on` and `off` for this user only, `tools/network_check.py` for the DLL too, and a look at real thumbnails in Explorer, from a normal terminal
-5. All checks under "Before a merge", then commit, merge to `main`, push, and Step 6c
+1. `check` of a turned body guesses its error from the body's size. The triangles are as coarse as the whole model allows (`check.rs`, `largest`)
+2. `section` of an STL with turned triangles gives 60, 0 or -100 instead of 100 (`cut.rs`)
+3. The volume of an STL with two parts is 0 if one is inside out (`mass.rs`)
+4. `diff` calls round faces changed when the size of the whole model changes, because it compares the boxes of their triangles (`diff.rs`, `Look`)
+5. A damaged `.brep` in the cache is never built again (`kernel/src/exact.cpp`, `read`)
+6. Two app windows overwrite each other's settings (`settings.rs`)
+
+Two small ones: a stopped process can leave a `.part` file in the cache, and a thumbnail that was too slow because the PC was busy stays away for a day.
+
+**Then Step 6c**, by its plan `docs/superpowers/plans/2026-12-24-step-6c-icons-and-themes.md` and `docs/menus-and-shipping.md`. `crates/app/src/theme.rs` is prepared on the branch `steps-6b-6c-7` and was never compiled.
 
 **Settled in Step 5, in case somebody asks:** pictures without a section are the same to the byte as before. 8 bodies in `KR600` really are open: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and one only sees it in a section, because `b12` is open and its cut is not filled.
 
@@ -65,6 +70,7 @@ Every build and every timing takes the lock `benchmarks/results/.lock` first, so
 - 2026-12-24: icons instead of words for the tools in the bottom bar (pointer, hand, dashed box, ruler), in one style, and a UI review with the skill `ui-ux-pro-max:ui-ux-pro-max`. Both in Step 6c, see its plan. Views, Section and Display at the top right become icons too
 - 2026-12-24: edges and holes of STL files are not looked for by default, only as an option
 - 2026-12-24: the owner asked for an audit of the menus and of how to ship. It is `docs/menus-and-shipping.md`. The owner has seen the summary and did not object. Build it like that
+- 2026-12-24: the installer has a checkbox for each file type to make SkimViewer its default, and everything optional can be switched on and off later in the app. See DESIGN.md section 10
 - 2026-12-24: `.obj` and `.3mf` files may come later. They are in the README under "Planned" and in DESIGN.md under "Not in version 1". Build nothing for them now
 - Context7 may be used to look things up
 - Geometry code taken from Ottogeo goes into our kernel program and is credited in `THIRD_PARTY_NOTICES.md`. Its Node server stays out

@@ -13,7 +13,7 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | 5b. Speed experiments (added by the owner on 2026-12-24) | done. mimalloc, "hidden bodies last" and a thread for each logical processor are in, the others lost, see `docs/perf.md` |
 | 6. STL, export, preferences | done |
 | 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | done |
-| 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
+| 6b. Explorer thumbnails (added by the owner on 2026-12-23) | done |
 | 6c. Icons, light and dark themes, menus (added by the owner on 2026-12-24). The icon files are complete now, and `docs/menus-and-shipping.md` proposes the menus | |
 | 7. Installer, file types, README, draft release | |
 | After 7: comparison with F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo (added by the owner on 2026-12-24) | first numbers for Ottogeo in `docs/benchmarks.md` |
@@ -24,7 +24,7 @@ Read `docs/HANDOFF.md` first. It has the next action, the branches and what is h
 
 ## What works
 
-After Step 6a:
+After Step 6b:
 
 - Seven commands on STEP and STL files, and the same seven as MCP tools with the same answers: `inspect`, `find`, `measure`, `section`, `check`, `render`, `diff`. Every answer has the file's hash, the units, how far to trust each value, and the faces that failed to load
 - `inspect`: a summary under 2 KB for every file, with volume, area, center of mass, mass if a density is known, and holes, fillets, chamfers and pockets by rules. One group in full on request
@@ -36,6 +36,7 @@ After Step 6a:
 - `skimview mcp`. In a test with 20 questions for each tool, an AI got all of them right with our server, in all 21 sessions, see `docs/perf.md`
 - The section view: any plane, in the app, with `--section` and over MCP. Cuts are filled and hatched for each body, and can be measured in the app
 - STL files, binary and text, in the app, the CLI and over MCP, without the kernel. All 12 files in `benchmarks/stl` have the triangles and defects of `expected.json`, and every picture was looked at. Edges and holes are looked for on request
+- Thumbnails of STEP and STL files in Explorer, if they are switched on (`just thumbnails on`, later in the installer). A small part takes 0.07 s, `KR600` 1.9 s, and Windows keeps the picture. All 57 pictures of the example files were looked at
 - Export: STL of everything or of one body, from the app and with `skimview export`, and a PNG of the view
 - Preferences: how the app starts, mouse buttons, scroll direction, and the cache with its size
 - All 33 NIST files and all 6 speed files open and match the reviewed values. Every render was looked at
@@ -135,8 +136,19 @@ Two findings changed the picture:
 | The summary of `inspect` has the color of each part, and "Author" as the name of the author is left out (Step 6a) | Found by the 20 questions. In one of two sessions the AI said that colors are not available, because only the list of bodies had them. "Author" is what Open CASCADE writes if nobody gives a name |
 | mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
 | The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
+| A thumbnail takes the first version of each body that has all of its faces (Step 6b) | The owner: speed before quality here. The version before that lacks half of the faces, and `KR600` lost its arm |
+| Thumbnails are drawn without the graphics card (Step 6b) | Starting its driver takes 80 ms, and drawing without it 10 to 40. See `docs/perf.md` |
+| No thumbnail for files over 100 MB, after 10 s, or above 1 GB of memory. The kernel runs at low priority (Step 6b) | Somebody only wants to look at a folder |
+| A file that took too long is not tried again for a day (Step 6b) | Windows keeps pictures, but not failures. `plate_5000_holes` cost 10 s on every visit |
+| No `ThumbnailCutoff` is set (Step 6b) | The owner wants the same rule as for images, and they have none either: below 20 pixels Windows shows the icon |
+| Our thumbnails replace those of other programs by making SkimViewer the default program for the type (the owner, 2026-12-24, built in Step 7) | Tested with made-up endings: Windows asks the default program first, then whoever is registered for the ending (PowerToys, for `.stl`), then the general place where `just thumbnails on` puts ours. Overwriting the entry of PowerToys would not last, because it corrects its entries at each start |
+| The installer copies everything, and the app can switch each option on and off later (the owner, 2026-12-24, built in Step 7) | The app never goes online, so it cannot fetch a missing part. It costs 5.6 MB of 56 |
 
 ## Missed or open
+
+- **Thumbnails: not tried** with a real window of Explorer by a program, only through the function that Explorer uses. Neither with files on OneDrive that are not on the PC yet: Windows may download them, as it may for images
+- Our own STL thumbnails were only tested through the DLL and not through Windows, because PowerToys comes first on this PC
+- `plate_5000_holes` gets no thumbnail, because it needs more than 10 s
 
 - Compared with other programs so far: the quality of Ottogeo's answers, and the tokens of one kind of answer. Everything else comes after Step 7, as the owner decided. `docs/benchmarks.md` has the state
 - The first body of a new large file takes 0.8 to 0.95 s, but one run in twenty 1.1 to 1.3 s. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s

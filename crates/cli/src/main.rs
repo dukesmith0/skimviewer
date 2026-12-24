@@ -1,11 +1,14 @@
 //! `skimview`: pictures and facts from STEP files, for people, scripts and AI assistants.
 
+mod mcp;
+
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::model::{Id, Model};
-use skimview_core::render::{self, Renderer, Scene, Style};
-use skimview_core::{load, shot};
+use skimview_core::render::{self, Image, Renderer, Scene, Style};
+use skimview_core::shot::{self, Labels, Shot};
+use skimview_core::load;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,16 +31,22 @@ struct Cli {
 enum Command {
     /// Draw a picture of a model
     Render(Render),
+    /// Draw four views in one picture: iso, front, top and right
+    Sheet(Picture),
     /// List bodies, size and metadata
     Info { file: PathBuf },
+    /// Let an AI assistant look at models. It talks over standard input and output, and never over a network
+    Mcp {
+        /// A folder it may read from, with everything in it. Can be repeated
+        #[arg(long, value_name = "FOLDER", default_value = ".")]
+        allow: Vec<PathBuf>,
+    },
 }
 
 #[derive(Args)]
 struct Render {
-    file: PathBuf,
-    /// Where to write the picture. The name must end in .png
-    #[arg(short, long)]
-    output: PathBuf,
+    #[command(flatten)]
+    picture: Picture,
     /// A straight view, or iso
     #[arg(long, value_parser = VIEWS.map(|v| v.0), default_value = "iso")]
     view: String,
@@ -47,6 +56,14 @@ struct Render {
     /// Fill the picture with these bodies or faces
     #[arg(long, value_name = "ID,...", value_delimiter = ',')]
     fit: Vec<Id>,
+}
+
+#[derive(Args)]
+struct Picture {
+    file: PathBuf,
+    /// Where to write the picture. The name must end in .png
+    #[arg(short, long)]
+    output: PathBuf,
     /// Width and height in pixels
     #[arg(long, value_name = "WxH", value_parser = size, default_value = "1024x1024")]
     size: (u32, u32),
@@ -62,6 +79,12 @@ struct Render {
     /// Draw these bodies, faces or edges in orange
     #[arg(long, value_name = "ID,...", value_delimiter = ',')]
     highlight: Vec<Id>,
+    /// Write the IDs of bodies or faces on the picture
+    #[arg(long, value_parser = Labels::NAMES, default_value = "none")]
+    labels: String,
+    /// Draw the box around the model, with its sizes in mm
+    #[arg(long)]
+    envelope: bool,
 }
 
 fn angles(text: &str) -> Result<(f64, f64), String> {
@@ -84,7 +107,12 @@ fn size(text: &str) -> Result<(u32, u32), String> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let done = match &cli.command {
-        Command::Render(args) => render(args, cli.json),
+        Command::Render(args) => {
+            let camera = args.camera.map_or_else(|| Camera::named(&args.view).expect("checked by clap"), |(a, e)| Camera::angles(a, e));
+            picture(&args.picture, Shot { camera, fit: args.fit.clone(), ..Default::default() }, cli.json, |r, m, s, shot| shot::take(r, m, s, shot, cli.json))
+        }
+        Command::Sheet(args) => picture(args, Shot::default(), cli.json, shot::sheet),
+        Command::Mcp { allow } => mcp::serve(allow),
         Command::Info { file } => info(file, cli.json),
     };
     match done {
@@ -97,7 +125,7 @@ fn main() -> ExitCode {
 }
 
 fn open(file: &Path) -> Result<(Model, Scene), String> {
-    let model = load::open(file, false, &mut |_| ())?;
+    let model = load::open(file, false, &mut |_| true)?;
     let scene = Scene::of(&model);
     match shot::failed_faces(&model, &scene).len() {
         0 => {}
@@ -133,7 +161,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn render(args: &Render, json: bool) -> Result<(), String> {
+fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Renderer, &Model, &mut Scene, &Shot) -> Result<(Image, Value), String>) -> Result<(), String> {
     // Before the long part, not after it. The ending also keeps a slip of the hand from replacing a model by its picture.
     if args.output.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
         return Err(format!("cannot write {}: choose a name that ends in .png", args.output.display()));
@@ -142,15 +170,16 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
     if !folder.is_dir() {
         return Err(format!("cannot write {}: there is no folder {}", args.output.display(), folder.display()));
     }
-    let shot = shot::Shot {
-        camera: args.camera.map_or_else(|| Camera::named(&args.view).expect("checked by clap"), |(a, e)| Camera::angles(a, e)),
-        fit: args.fit.clone(),
+    let shot = Shot {
         width: args.size.0,
         height: args.size.1,
         style: if args.style == "transparent" { Style::Transparent } else { Style::Solid },
         hide: args.hide.clone(),
         isolate: args.isolate.clone(),
         highlight: args.highlight.clone(),
+        labels: Labels::named(&args.labels).expect("checked by clap"),
+        envelope: args.envelope,
+        ..shot
     };
     // Starting the graphics device takes about as long as reading a cached model.
     let (renderer, model) = std::thread::scope(|scope| {
@@ -159,7 +188,7 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
         (renderer.join().expect("no panic"), model)
     });
     let (mut renderer, (model, mut scene)) = (renderer.map_err(shot::graphics)?, model?);
-    let (image, mut facts) = shot::take(&mut renderer, &model, &mut scene, &shot, json)?;
+    let (image, mut facts) = draw(&mut renderer, &model, &mut scene, &shot)?;
     let bytes = render::png(&image).map_err(|e| e.to_string())?;
     save(&args.output, &bytes)?;
     if json {
@@ -173,7 +202,7 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
 
 fn info(file: &Path, json: bool) -> Result<(), String> {
     let (model, scene) = open(file)?;
-    let facts = shot::info(&model, &scene);
+    let facts = shot::info(&model, &scene, 0..usize::MAX);
     if json {
         return print_json(&facts);
     }

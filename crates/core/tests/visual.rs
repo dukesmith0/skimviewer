@@ -5,11 +5,11 @@
 mod common;
 
 use common::{model, placed};
-use glam::{DAffine3, DVec3};
+use glam::{DAffine3, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
-use skimview_core::render::{self, Colors, Image, Renderer, Scene, Show, Style, View};
-use skimview_core::shot::{Shot, take};
+use skimview_core::render::{self, Colors, Floor, Image, Renderer, Scene, Show, Style, View};
+use skimview_core::shot::{Labels, Shot, sheet, take};
 use std::path::{Path, PathBuf};
 
 fn shot(view: &str) -> Shot {
@@ -39,7 +39,7 @@ fn drawn(model: &Model, view: &View, show: impl FnOnce(&mut Show)) -> Image {
 fn view(name: &str, model: &Model) -> View {
     let mut camera = Camera::named(name).unwrap();
     camera.fit(Scene::of(model).points(&[]), 1.);
-    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1. }
+    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1., floor: None }
 }
 
 /// Any shade of it: a face turned away from the light is much darker.
@@ -219,6 +219,111 @@ fn hardware_and_software_agree() {
 }
 
 /// Mean difference per channel, 0 to 255.
+fn strings(value: &serde_json::Value) -> Vec<&str> {
+    value.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect()
+}
+
+#[test]
+fn labels_name_what_can_be_seen() {
+    let (plain, _) = picture("block", &shot("iso"));
+    let (image, facts) = picture("block", &Shot { labels: Labels::Faces, ..shot("iso") });
+    assert!(difference(&plain, &image) > 0.1);
+    assert_eq!((strings(&facts["labels"]["drawn"]).len(), &facts["labels"]["left_out"]), (3, &0.into()), "an iso view of a block shows three faces");
+    let (again, _) = picture("block", &Shot { labels: Labels::Faces, ..shot("iso") });
+    assert!(image.rgba == again.rgba, "the same picture twice is the same bytes");
+
+    let (_, facts) = picture("nested_assembly_colors", &Shot { labels: Labels::Bodies, ..shot("iso") });
+    assert_eq!(facts["labels"]["drawn"], facts["visible"]);
+    // One can see through the outer boxes, so the inner ones have labels too.
+    let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Bodies, style: Style::Transparent, ..shot("iso") });
+    assert_eq!(strings(&facts["labels"]["drawn"]), ["b1", "b2", "b3"]);
+
+    let (_, facts) = picture("nested_assembly_colors", &Shot { labels: Labels::Faces, width: 90, height: 60, ..shot("iso") });
+    let (drawn, left_out) = (strings(&facts["labels"]["drawn"]).len(), facts["labels"]["left_out"].as_u64().unwrap());
+    assert!(drawn > 0 && left_out > 0, "{drawn} drawn and {left_out} left out");
+}
+
+#[test]
+fn a_pick_sees_what_the_picture_shows() {
+    let model = model("nested_assembly_colors");
+    let (mut scene, mut renderer, view) = (Scene::of(&model), Renderer::new(true).unwrap(), view("iso", &model));
+    let all = renderer.ids(&mut scene, &view).unwrap();
+    let covered: Vec<usize> = (0..all.data.len()).filter(|&p| all.data[p][0] > 0).collect();
+    let outside = [(-1, -1), (398, 398), (-5, 200)];
+    let on_it = covered.iter().step_by(covered.len() / 60).map(|p| ((p % 400) as i32 - 1, (p / 400) as i32 - 1));
+    let at = |x: i32, y: i32| if (0..400).contains(&x) && (0..400).contains(&y) { all.data[(y * 400 + x) as usize] } else { [0; 2] };
+    for (left, top) in on_it.chain(outside) {
+        let part = renderer.ids_in(&mut scene, &view, (left, top), 3, 3).unwrap();
+        assert!((0..9).all(|p| part.data[p as usize] == at(left + p % 3, top + p / 3)), "at {left}, {top}");
+        // The point on the surface is where the pointer is, and on the box around the body.
+        if let Some(id) = part.iter().nth(4).unwrap() {
+            let pixel = DVec2::new(f64::from(left) + 1.5, f64::from(top) + 1.5);
+            let point = scene.hit(id, view.camera.point(pixel, 400, 400), view.camera.axes.z_axis).unwrap();
+            assert!(view.camera.pixel(point, 400, 400).distance(pixel) < 1e-6);
+            let (low, high, _) = scene.envelope(id.0).unwrap();
+            assert!((point - point.clamp(low, high)).length() < 1e-3, "{point} is outside b{}", id.0 + 1);
+        }
+    }
+}
+
+#[test]
+fn edges_are_easier_to_hit_than_faces() {
+    let model = model("block"); // 10 x 20 x 30 mm around the origin
+    let (mut scene, mut renderer, view) = (Scene::of(&model), Renderer::new(true).unwrap(), view("front", &model));
+    let mut pick = |x: f64, z: f64| renderer.pick(&mut scene, &view, view.camera.pixel(DVec3::new(x, -10., z), 400, 400), 4).unwrap();
+    let face = pick(0., 0.).unwrap();
+    assert!(matches!(face.id, Id::Face(0, _)) && face.point.distance(DVec3::new(0., -10., 0.)) < 1e-6, "{face:?}");
+    for x in [4.9, 5.1] {
+        let edge = pick(x, 3.).unwrap();
+        assert!(matches!(edge.id, Id::Edge(0, _)) && (edge.point.x - 5.).abs() < 1e-6 && (edge.point.z - 3.).abs() < 1e-6, "{edge:?}");
+    }
+    assert_eq!(pick(8., 0.), None);
+}
+
+#[test]
+fn the_floor_lies_under_the_model() {
+    let model = model("block");
+    let floor = Floor { middle: DVec3::new(0., 0., -15.), cell: [DVec3::X * 5., DVec3::Y * 5.], reach: 20. };
+    let changed = |name: &str, floor: Option<Floor>| {
+        let view = View { floor, ..view(name, &model) };
+        let (bare, drawn) = (drawn(&model, &View { floor: None, ..view }, |_| ()), drawn(&model, &view, |_| ()));
+        // Not at the outline, where the model's pixels are partly what is behind it.
+        let inside = |x: u32, y: u32| (x - 2..x + 3).all(|x| (y - 2..y + 3).all(|y| bare.rgba[(y * 400 + x) as usize * 4..][..3] != [255; 3]));
+        let covered = pixels(&bare).zip(pixels(&drawn)).filter(|(a, b)| a.2 != [255; 3] && a.2 != b.2 && inside(a.0, a.1)).count();
+        let empty = pixels(&bare).zip(pixels(&drawn)).filter(|(a, b)| a.2 == [255; 3] && a.2 != b.2).count();
+        (covered, empty)
+    };
+    let (covered, empty) = changed("iso", Some(floor));
+    assert!(empty > 2000 && covered == 0, "{covered} on the model, {empty} beside it");
+    assert!(changed("bottom", Some(floor)).0 > 200, "from below it is in front");
+    assert_eq!(changed("front", Some(floor)), (0, 0));
+}
+
+#[test]
+fn the_size_box_shows_the_sizes_that_can_be_seen() {
+    let sizes = |name: &str, view: &str| {
+        let (_, facts) = picture(name, &Shot { envelope: true, ..shot(view) });
+        facts["sizes"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes("block", "iso"), ["X 10 mm", "Y 20 mm", "Z 30 mm"]);
+    assert_eq!(sizes("block", "front"), ["X 10 mm", "Z 30 mm"], "the third has no length on the screen");
+    assert_eq!(sizes("inch_block", "top").len(), 2);
+    // The box belongs to what is shown.
+    let one = Shot { envelope: true, isolate: vec![Id::Body(2)], ..shot("iso") };
+    assert_ne!(picture("nested_boxes", &one).1["sizes"], picture("nested_boxes", &Shot { envelope: true, ..shot("iso") }).1["sizes"]);
+}
+
+#[test]
+fn a_sheet_has_four_views_and_the_size_asked_for() {
+    let whole = Shot { width: 401, height: 303, labels: Labels::Bodies, envelope: true, ..Default::default() };
+    let model = model("nested_assembly_colors");
+    let (image, facts) = sheet(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), &whole).unwrap();
+    assert_eq!((image.width, image.height, image.rgba.len()), (401, 303, 401 * 303 * 4));
+    let views: Vec<_> = facts["views"].as_array().unwrap().iter().map(|v| v["view"].as_str().unwrap()).collect();
+    assert_eq!(views, ["iso", "front", "top", "right"]);
+    assert!(facts["views"][1]["camera"]["elevation_degrees"] == 0. && facts["views"][1]["visible"].is_array());
+}
+
 fn difference(a: &Image, b: &Image) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     a.rgba.iter().zip(&b.rgba).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.rgba.len() as f64

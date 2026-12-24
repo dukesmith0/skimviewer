@@ -1,6 +1,6 @@
 //! Where the viewer looks from. Always a parallel projection, so sizes on screen can be compared.
 
-use glam::{DMat3, DVec3, Mat4, Vec4};
+use glam::{DMat3, DVec2, DVec3, Mat4, Vec4};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -12,10 +12,71 @@ pub struct Camera {
     pub height: f64,
 }
 
+/// Which way is up in the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Up {
+    #[default]
+    Z,
+    Y,
+}
+
+impl Up {
+    /// From a world with Z up to this one.
+    pub fn turn(self) -> DMat3 {
+        match self {
+            Up::Z => DMat3::IDENTITY,
+            Up::Y => DMat3::from_cols(DVec3::X, -DVec3::Z, DVec3::Y),
+        }
+    }
+}
+
 pub const VIEWS: [(&str, f64, f64); 7] =
     [("iso", 45., 35.264_389_682_754_654), ("front", 0., 0.), ("right", 90., 0.), ("back", 180., 0.), ("left", 270., 0.), ("top", 0., 90.), ("bottom", 0., -90.)];
 
 impl Camera {
+    /// The same for a model that was drawn with Y up.
+    pub fn with_up(self, up: Up) -> Self {
+        Self { axes: up.turn() * self.axes, ..self }
+    }
+
+    /// Turns like a globe around `about`, which stays where it is on the screen. Degrees; stops above and below.
+    pub fn orbit(&mut self, azimuth: f64, elevation: f64, about: DVec3, up: Up) {
+        let (a, e) = Self { axes: up.turn().transpose() * self.axes, ..*self }.direction();
+        let turned = Self::angles(a + azimuth, (e + elevation).clamp(-90., 90.)).with_up(up).axes;
+        self.target = about - turned * (self.axes.transpose() * (about - self.target));
+        self.axes = turned;
+    }
+
+    /// Moves the model with the pointer. Pixels, to the right and down.
+    pub fn pan(&mut self, by: DVec2, picture_height: u32) {
+        let mm = self.height / f64::from(picture_height);
+        self.target -= self.axes.x_axis * by.x * mm - self.axes.y_axis * by.y * mm;
+    }
+
+    /// Shows `factor` times as many mm. What is at this pixel stays there.
+    pub fn zoom_at(&mut self, factor: f64, pixel: DVec2, width: u32, height: u32) {
+        let new = (self.height * factor).clamp(1e-6, 1e9);
+        let before = self.point(pixel, width, height);
+        self.height = new;
+        self.target += before - self.point(pixel, width, height);
+    }
+
+    /// Fills the picture with what is between these two corners.
+    pub fn zoom_box(&mut self, a: DVec2, b: DVec2, width: u32, height: u32) {
+        let (size, whole) = ((b - a).abs(), DVec2::new(f64::from(width), f64::from(height)));
+        if size.min_element() >= 1. {
+            self.target = self.point((a + b) / 2., width, height);
+            self.height = (self.height * (size / whole).max_element()).max(1e-6);
+        }
+    }
+
+    /// The point at a pixel, in the plane through `target`.
+    pub fn point(&self, pixel: DVec2, width: u32, height: u32) -> DVec3 {
+        let mm = self.height / f64::from(height);
+        let (x, y) = ((pixel.x - f64::from(width) / 2.) * mm, (f64::from(height) / 2. - pixel.y) * mm);
+        self.target + self.axes.x_axis * x + self.axes.y_axis * y
+    }
+
     /// Degrees. Azimuth 0 looks at the front (the -Y side) and 90 at the right side (+X). Elevation 90 looks down.
     pub fn angles(azimuth: f64, elevation: f64) -> Self {
         // Exact zeros and ones for the straight views, or flat faces seen from the side would show as slivers.
@@ -50,6 +111,12 @@ impl Camera {
         }
     }
 
+    /// Where a point is in a picture of this size, in pixels from the top left.
+    pub fn pixel(&self, point: DVec3, width: u32, height: u32) -> DVec2 {
+        let p = self.axes.transpose() * (point - self.target) * (f64::from(height) / self.height);
+        DVec2::new(f64::from(width) / 2. + p.x, f64::from(height) / 2. - p.y)
+    }
+
     /// How far the balls inside the picture reach toward the viewer and away, in mm from the target.
     pub fn depths(&self, balls: impl IntoIterator<Item = (DVec3, f64)>, aspect: f64) -> (f64, f64) {
         let half = self.height / 2.;
@@ -79,7 +146,6 @@ impl Camera {
         )
         .transpose()
     }
-
 }
 
 pub fn corners(low: DVec3, high: DVec3) -> [DVec3; 8] {
@@ -94,6 +160,64 @@ pub fn extent(points: impl IntoIterator<Item = DVec3>) -> Option<(DVec3, DVec3)>
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    const SIZE: (u32, u32) = (640, 480);
+
+    fn some_camera() -> Camera {
+        Camera { target: DVec3::new(5., -3., 40.), height: 25., ..Camera::angles(30., 20.) }
+    }
+
+    #[test]
+    fn orbiting_keeps_the_point_it_turns_around() {
+        for up in [Up::Z, Up::Y] {
+            let mut camera = some_camera().with_up(up);
+            let (start, about) = (camera, DVec3::new(9., 1., 35.));
+            let pixel = camera.pixel(about, SIZE.0, SIZE.1);
+            for _ in 0..36 {
+                camera.orbit(10., 3., about, up);
+                assert!(camera.pixel(about, SIZE.0, SIZE.1).distance(pixel) < 1e-6);
+            }
+            // At the top it stops, and 360 degrees around it is the start again.
+            assert!(camera.axes.z_axis.dot(if up == Up::Z { DVec3::Z } else { DVec3::Y }) > 1. - 1e-9);
+            camera.orbit(0., -70., about, up);
+            assert!(camera.target.distance(start.target) < 1e-6 && (camera.axes - start.axes).to_cols_array().iter().all(|v| v.abs() < 1e-9));
+        }
+    }
+
+    #[test]
+    fn with_y_up_the_front_is_seen_from_z() {
+        let camera = Camera::named("front").unwrap().with_up(Up::Y);
+        assert_eq!((camera.axes.x_axis, camera.axes.y_axis, camera.axes.z_axis), (DVec3::X, DVec3::Y, DVec3::Z));
+        assert_eq!(Camera::named("top").unwrap().with_up(Up::Y).axes.z_axis, DVec3::Y);
+    }
+
+    #[test]
+    fn the_pointer_holds_on_to_the_model() {
+        let (mut camera, pixel) = (some_camera(), DVec2::new(100., 77.));
+        let under = camera.point(pixel, SIZE.0, SIZE.1);
+        assert!(camera.pixel(under, SIZE.0, SIZE.1).distance(pixel) < 1e-9);
+        camera.zoom_at(0.5, pixel, SIZE.0, SIZE.1);
+        assert!(camera.pixel(under, SIZE.0, SIZE.1).distance(pixel) < 1e-9 && camera.height == 12.5);
+        camera.pan(DVec2::new(20., -8.), SIZE.1);
+        assert!(camera.pixel(under, SIZE.0, SIZE.1).distance(pixel + DVec2::new(20., -8.)) < 1e-9);
+        for factor in [1e-300, 1e300, 0.] {
+            camera.zoom_at(factor, pixel, SIZE.0, SIZE.1);
+            assert!(camera.height > 0. && camera.target.is_finite());
+        }
+    }
+
+    #[test]
+    fn a_zoom_box_fills_the_picture() {
+        let mut camera = some_camera();
+        let (a, b) = (DVec2::new(300., 200.), DVec2::new(100., 300.));
+        let corner = camera.point(DVec2::new(100., 200.), SIZE.0, SIZE.1);
+        camera.zoom_box(a, b, SIZE.0, SIZE.1);
+        let at = camera.pixel(corner, SIZE.0, SIZE.1);
+        assert!(at.x.abs() < 1e-6 && at.y >= 0., "{at}");
+        let before = camera;
+        camera.zoom_box(a, a, SIZE.0, SIZE.1);
+        assert_eq!(camera, before, "a click is not a box");
+    }
 
     #[test]
     fn named_views_look_the_right_way() {

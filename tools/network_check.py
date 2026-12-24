@@ -2,7 +2,7 @@
 
     python tools/network_check.py
 """
-import subprocess, sys, tempfile, threading, time
+import json, os, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,9 +52,24 @@ def load_and_render():
     """Long enough to be looked at many times: no cache, so the kernel runs each time."""
     model = next((m for m in [ROOT / "benchmarks/generated/bodies_1000_unique.step"] if m.exists()), ROOT / "benchmarks/generated/nested_boxes.step")
     with tempfile.TemporaryDirectory() as folder:
-        environment = __import__("os").environ | {"SKIMVIEW_CACHE": folder}
-        for command in (["render", model, "-o", Path(folder) / "a.png"], ["info", model]):
-            subprocess.run([OURS[0], *command], check=True, capture_output=True, env=environment)
+        environment = os.environ | {"SKIMVIEW_CACHE": folder}
+        subprocess.run([OURS[0], "render", model, "-o", Path(folder) / "a.png"], check=True, capture_output=True, env=environment)
+    with tempfile.TemporaryDirectory() as folder:
+        environment = os.environ | {"SKIMVIEW_CACHE": folder}
+        start = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}
+        look = {"name": "render", "arguments": {"file": model.name}}
+        lines = [
+            {"id": 1, "method": "initialize", "params": start}, {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call", "params": look}, {"id": 3, "method": "tools/call", "params": look},
+        ]
+        server = subprocess.Popen([OURS[0], "mcp", "--allow", model.parent], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
+        for line in lines:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0"} | line).encode() + b"\n")
+            server.stdin.flush()
+            if "id" in line and b'"result"' not in server.stdout.readline():
+                sys.exit(f"the MCP server did not answer {line}")
+        server.stdin.close()
+        server.wait(10)
 
 
 failed = False

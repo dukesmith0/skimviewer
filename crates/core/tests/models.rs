@@ -17,7 +17,7 @@ fn expected() -> Value {
 
 fn info(name: &str) -> Value {
     let model = model(name);
-    shot::info(&model, &Scene::of(&model))
+    shot::info(&model, &Scene::of(&model), 0..usize::MAX)
 }
 
 #[test]
@@ -62,7 +62,10 @@ fn the_kernel_gives_the_same_model_as_the_saved_file() {
     let cache = Cache::new(folder.clone(), LIMIT);
     let kernel = common::kernel();
     let mut arrived = 0;
-    let fresh = load::open_with(&kernel, &cache, file.as_ref(), false, &mut |e| arrived += usize::from(matches!(e, Event::Body(_)))).unwrap();
+    let fresh = load::open_with(&kernel, &cache, file.as_ref(), false, &mut |e| {
+        arrived += usize::from(matches!(e, Event::Body(_)));
+        true
+    }).unwrap();
     let again = load::open_with(&kernel, &cache, file.as_ref(), false, &mut |_| panic!("the kernel was started for a cached file")).unwrap();
     std::fs::remove_dir_all(&folder).ok();
     let saved = model("nested_assembly_colors");
@@ -105,7 +108,7 @@ fn exact_sizes_are_in_the_tables() {
 fn turned_bodies_have_their_true_size() {
     let turned = |place| {
         let model = common::placed("cylinder", &[place]); // radius 5, height 20
-        let facts = skimview_core::shot::info(&model, &Scene::of(&model));
+        let facts = shot::info(&model, &Scene::of(&model), 0..usize::MAX);
         let envelope = &facts["bodies"][0]["envelope"];
         let size: Vec<f64> = envelope["size"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         (size, envelope["exact"].as_bool().unwrap())

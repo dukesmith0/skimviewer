@@ -14,7 +14,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/shaders.hlsl");
     let source = std::fs::read("src/shaders.hlsl").expect("src/shaders.hlsl");
     let out = std::env::var("OUT_DIR").expect("set by cargo");
-    for entry in ["surface_vs", "surface_ps", "id_ps", "layers_ps", "screen_vs", "blend_ps", "edge_vs", "edge_ps"] {
+    for entry in ["surface_vs", "surface_ps", "id_ps", "layers_ps", "screen_vs", "blend_ps", "floor_ps", "edge_vs", "edge_ps", "panel_vs", "panel_ps"] {
         let name = format!("{entry}\0");
         let target = if entry.ends_with("vs") { "vs_5_0\0" } else { "ps_5_0\0" };
         let (mut code, mut errors) = (None, None);

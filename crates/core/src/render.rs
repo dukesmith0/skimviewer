@@ -3,7 +3,7 @@
 use crate::camera::{Camera, corners, extent};
 use crate::model::{Geometry, Id, Instance, Model, Structure};
 use bytemuck::{Pod, Zeroable, cast_slice};
-use glam::{DMat3, DVec3, Mat4};
+use glam::{DMat3, DVec2, DVec3, Mat4};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use windows::Win32::Foundation::HMODULE;
@@ -26,6 +26,9 @@ macro_rules! shader {
     };
 }
 
+/// Vertex and pixel shader for the app's panels: positions in pixels, colors blended the way egui wants it.
+pub const PANEL_SHADERS: [&[u8]; 2] = [shader!("panel_vs"), shader!("panel_ps")];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
     #[default]
@@ -44,7 +47,7 @@ pub enum Colors {
     Realistic,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub camera: Camera,
     pub width: u32,
@@ -55,6 +58,25 @@ pub struct View {
     pub background: [f32; 3],
     /// Pixels per point: 1 for images, more on high-resolution screens.
     pub scale: f32,
+    pub floor: Option<Floor>,
+}
+
+/// A grid of lines under the model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    pub middle: DVec3,
+    /// Along the lines, one cell long.
+    pub cell: [DVec3; 2],
+    /// How many cells it is until the lines have faded away.
+    pub reach: f64,
+}
+
+/// What is under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pick {
+    /// An edge if one is near enough, else a face.
+    pub id: Id,
+    pub point: DVec3,
 }
 
 impl View {
@@ -107,6 +129,8 @@ struct Frame {
     finish: u32,
     edge_strength: f32,
     pad: [f32; 3],
+    /// For each direction of the floor: the cell at the top left pixel, cells per pixel right and down, and the reach.
+    floor: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -203,6 +227,11 @@ impl Scene {
         }
     }
 
+    /// Since the last picture.
+    pub fn changed(&self) -> bool {
+        self.prepared.is_none()
+    }
+
     pub fn show(&self) -> &Show {
         &self.show
     }
@@ -217,6 +246,46 @@ impl Scene {
     pub fn geometry(&self, instance: u32) -> Option<&Geometry> {
         let body = self.instances.get(instance as usize)?.body;
         self.geometry[body].as_ref()
+    }
+
+    /// The nearest edge of these faces that is within `reach` pixels.
+    fn near_edge(&self, view: &View, faces: impl IntoIterator<Item = (u32, u32)>, pixel: DVec2, reach: f64) -> Option<Pick> {
+        let mut best: Option<(f64, Pick)> = None;
+        for (body, face) in faces {
+            let (Some(g), world) = (self.geometry(body), self.instances[body as usize].world) else { continue };
+            let Some(face) = g.faces().get(face as usize) else { continue };
+            for &e in &g.face_edges()[face.first_edge as usize..][..face.edge_count as usize] {
+                let edge = g.edges()[e as usize];
+                let points = &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize];
+                let points: Vec<DVec3> = points.iter().map(|p| world.transform_point3(g.origin() + DVec3::from(p.map(f64::from)))).collect();
+                for pair in points.windows(2) {
+                    let [a, b] = [pair[0], pair[1]].map(|p| view.camera.pixel(p, view.width, view.height));
+                    let along = ((pixel - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
+                    let distance = a.lerp(b, along).distance(pixel);
+                    if distance <= reach && best.is_none_or(|(d, _)| distance < d) {
+                        best = Some((distance, Pick { id: Id::Edge(body, e), point: pair[0].lerp(pair[1], along) }));
+                    }
+                }
+            }
+        }
+        best.map(|(_, pick)| pick)
+    }
+
+    /// Where the line of sight through `through` first meets this face.
+    pub fn hit(&self, (body, face): (u32, u32), through: DVec3, toward_viewer: DVec3) -> Option<DVec3> {
+        let (g, world) = (self.geometry(body)?, self.instances.get(body as usize)?.world);
+        let face = g.faces().get(face as usize)?;
+        let point = |i: u32| world.transform_point3(g.origin() + DVec3::from(g.positions()[i as usize].map(f64::from))) - through;
+        let (triangles, _) = g.indices()[face.first_index as usize..][..face.index_count as usize].as_chunks::<3>();
+        let distances = triangles.iter().filter_map(|t| {
+            let [a, b, c] = t.map(point);
+            // On which side of each edge the line passes. A little beyond the edge still counts, for lines between two triangles.
+            let sides = [(a, b), (b, c), (c, a)].map(|(p, q)| p.cross(q).dot(toward_viewer));
+            let area: f64 = sides.iter().sum();
+            let inside = area != 0. && sides.iter().all(|s| s / area > -1e-3);
+            inside.then(|| (a * sides[1] + b * sides[2] + c * sides[0]).dot(toward_viewer) / area)
+        });
+        distances.max_by(f64::total_cmp).map(|d| through + toward_viewer * d)
     }
 
     fn visible(&self) -> impl Iterator<Item = u32> {
@@ -282,6 +351,7 @@ pub struct Renderer {
     id_ps: ID3D11PixelShader,
     layers_ps: ID3D11PixelShader,
     blend_ps: ID3D11PixelShader,
+    floor_ps: ID3D11PixelShader,
     edge_ps: ID3D11PixelShader,
     surface_layout: ID3D11InputLayout,
     edge_layout: ID3D11InputLayout,
@@ -412,6 +482,7 @@ impl Renderer {
                 id_ps: made(|o| d.CreatePixelShader(shader!("id_ps"), None, Some(o)))?,
                 layers_ps: made(|o| d.CreatePixelShader(shader!("layers_ps"), None, Some(o)))?,
                 blend_ps: made(|o| d.CreatePixelShader(shader!("blend_ps"), None, Some(o)))?,
+                floor_ps: made(|o| d.CreatePixelShader(shader!("floor_ps"), None, Some(o)))?,
                 edge_ps: made(|o| d.CreatePixelShader(shader!("edge_ps"), None, Some(o)))?,
                 surface_layout: made(|o| d.CreateInputLayout(&layout, shader!("surface_vs"), Some(o)))?,
                 edge_layout: made(|o| d.CreateInputLayout(&layout[3..], shader!("edge_vs"), Some(o)))?,
@@ -441,7 +512,7 @@ impl Renderer {
         self.targets = None;
     }
 
-    fn buffer<T: Pod>(&self, data: &[T], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
+    pub fn buffer<T: Pod>(&self, data: &[T], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
         let zero = [T::zeroed()];
         let data = if data.is_empty() { &zero } else { data }; // Direct3D has no empty buffers
         let structured = bind == D3D11_BIND_SHADER_RESOURCE;
@@ -674,7 +745,11 @@ impl Renderer {
         unsafe {
             c.ClearRenderTargetView(&targets.color.view, &[r, g, b, 1.]);
             c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0, 1., 0);
-            self.begin(view.width, view.height);
+            self.begin(0., 0., view);
+            let above = view.floor.is_some_and(|f| f.cell[0].cross(f.cell[1]).dot(view.camera.axes.z_axis) > 0.);
+            if above {
+                self.floor(prepared, scene, view, &color);
+            }
 
             if !transparent || !scene.show.highlighted.is_empty() {
                 self.set_frame(prepared, scene, view, u32::from(transparent));
@@ -709,6 +784,9 @@ impl Renderer {
                 c.OMSetBlendState(&self.over, None, u32::MAX);
                 self.edges(scene, prepared);
             }
+            if !above && view.floor.is_some() {
+                self.floor(prepared, scene, view, &color);
+            }
             c.OMSetRenderTargets(None, None);
             c.ResolveSubresource(&targets.resolved, 0, &targets.color.texture, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
         }
@@ -717,9 +795,13 @@ impl Renderer {
 
     /// Which body and face is visible at each pixel. Transparent bodies count as solid.
     pub fn ids(&mut self, scene: &mut Scene, view: &View) -> Result<Ids> {
+        self.ids_in(scene, view, (0, 0), view.width, view.height)
+    }
+
+    /// The same for a part of the picture, which may stick out of it.
+    pub fn ids_in(&mut self, scene: &mut Scene, view: &View, (left, top): (i32, i32), width: u32, height: u32) -> Result<Ids> {
         self.prepare(scene, &view.camera)?;
         let prepared = scene.prepared.as_ref().expect("prepared above");
-        let (width, height) = (view.width, view.height);
         let target = self.target(width, height, 1, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_FLAG(0))?;
         let depth = self.depth(width, height, 1)?;
         let c = &self.context;
@@ -727,7 +809,7 @@ impl Renderer {
         unsafe {
             c.ClearRenderTargetView(&target.view, &[0.; 4]);
             c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0, 1., 0);
-            self.begin(width, height);
+            self.begin(-(left as f32), -(top as f32), view);
             self.set_frame(prepared, scene, view, 0);
             c.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &depth);
             c.OMSetDepthStencilState(&self.depth_write, 0);
@@ -736,6 +818,25 @@ impl Renderer {
             c.OMSetRenderTargets(None, None);
         }
         Ok(Ids { width, height, data: self.read(&target.texture, width, height, DXGI_FORMAT_R32G32_UINT)? })
+    }
+
+    /// What is under the pointer, or up to `reach` pixels from it if that is an edge.
+    pub fn pick(&mut self, scene: &mut Scene, view: &View, pixel: DVec2, reach: u32) -> Result<Option<Pick>> {
+        let size = 2 * reach + 1;
+        let corner = pixel.floor().as_ivec2() - reach as i32;
+        let ids = self.ids_in(scene, view, (corner.x, corner.y), size, size)?;
+        let faces: BTreeSet<(u32, u32)> = ids.iter().flatten().collect();
+        let edge = scene.near_edge(view, faces, pixel, f64::from(reach));
+        Ok(edge.or_else(|| {
+            let (body, face) = ids.iter().nth(ids.data.len() / 2)??;
+            let point = scene.hit((body, face), view.camera.point(pixel, view.width, view.height), view.camera.axes.z_axis)?;
+            Some(Pick { id: Id::Face(body, face), point })
+        }))
+    }
+
+    /// The picture that `draw` made last, still on the graphics card.
+    pub fn picture(&self) -> Option<ID3D11Texture2D> {
+        self.targets.as_ref().map(|t| t.resolved.clone())
     }
 
     /// The picture that `draw` made last.
@@ -766,8 +867,8 @@ impl Renderer {
         Ok(out)
     }
 
-    unsafe fn begin(&self, width: u32, height: u32) {
-        let viewport = D3D11_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1., ..Default::default() };
+    unsafe fn begin(&self, left: f32, top: f32, view: &View) {
+        let viewport = D3D11_VIEWPORT { TopLeftX: left, TopLeftY: top, Width: view.width as f32, Height: view.height as f32, MaxDepth: 1., ..Default::default() };
         // SAFETY: the caller keeps the device's objects alive.
         unsafe {
             self.context.RSSetViewports(Some(&[viewport]));
@@ -795,9 +896,26 @@ impl Renderer {
             // Seen through each other, full-strength edges would hide the shape.
             edge_strength: if view.style == Style::Transparent { 0.3 } else { 0.85 },
             pad: [0.; 3],
+            floor: view.floor.map_or([[0.; 4]; 2], |f| floor_lines(&f, view).map(|line| line.map(|v| v as f32))),
         };
         // SAFETY: the buffer is exactly one `Frame` long.
         unsafe { self.context.UpdateSubresource(&self.frame, 0, None, (&raw const frame).cast(), 0, 0) };
+    }
+
+    /// The floor is below everything, so it is drawn first when seen from above, and last when seen from below.
+    unsafe fn floor(&self, prepared: &Prepared, scene: &Scene, view: &View, color: &[Option<ID3D11RenderTargetView>]) {
+        let c = &self.context;
+        // SAFETY: as in `draw`.
+        unsafe {
+            self.set_frame(prepared, scene, view, 0);
+            c.OMSetRenderTargets(Some(color), None);
+            c.OMSetDepthStencilState(&self.depth_off, 0);
+            c.OMSetBlendState(&self.over, None, u32::MAX);
+            c.IASetInputLayout(None);
+            c.VSSetShader(&self.screen_vs, None);
+            c.PSSetShader(&self.floor_ps, None);
+            c.Draw(3, 0);
+        }
     }
 
     unsafe fn surfaces(&self, scene: &Scene, prepared: &Prepared, pixel_shader: &ID3D11PixelShader) {
@@ -846,6 +964,24 @@ impl Renderer {
             draw(body, run);
         }
     }
+}
+
+/// In a parallel projection the cell under a pixel changes by the same amount from each pixel to the next.
+fn floor_lines(floor: &Floor, view: &View) -> [[f64; 4]; 2] {
+    let normal = floor.cell[0].cross(floor.cell[1]).normalize();
+    let toward = view.camera.axes.z_axis;
+    let at = |x: f64, y: f64| {
+        let p = view.camera.point(DVec2::new(x, y), view.width, view.height) - floor.middle;
+        p - toward * (p.dot(normal) / toward.dot(normal))
+    };
+    let (start, right, down) = (at(0., 0.), at(1., 0.), at(0., 1.));
+    if toward.dot(normal).abs() < 0.01 {
+        return [[0.; 4]; 2]; // seen from the side it is only a line
+    }
+    floor.cell.map(|cell| {
+        let along = cell / cell.length_squared();
+        [start.dot(along), (right - start).dot(along), (down - start).dot(along), floor.reach]
+    })
 }
 
 /// Colors that differ for the first few dozen parts and are never dark or gray.

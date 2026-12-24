@@ -34,9 +34,8 @@ struct RenderRequest {
     width: Option<u32>,
     /// Pixels. The default is 1024
     height: Option<u32>,
-    /// Write IDs on the picture. Use them in fit, hide, isolate and highlight
-    #[serde(default)]
-    labels: Labels,
+    /// Write IDs on the picture: bodies or faces. The default is none. Use them in fit, hide, isolate and highlight
+    labels: Option<String>,
     /// See through the model
     #[serde(default)]
     transparent: bool,
@@ -146,7 +145,7 @@ pub fn serve(folders: &[PathBuf]) -> Result<(), String> {
         })
         .collect::<Result<_, String>>()?;
     let server = Server(Arc::new(Mutex::new(Desk { folders, renderer: None, open: None })));
-    let runtime = tokio::runtime::Builder::new_current_thread().build().map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|e| e.to_string())?;
     let done = runtime.block_on(async {
         let running = server.serve((tokio::io::stdin(), tokio::io::stdout())).await.map_err(|e| e.to_string())?;
         running.waiting().await.map_err(|e| e.to_string())
@@ -184,7 +183,7 @@ impl Desk {
         let changed = (about.modified().ok(), about.len());
         if self.open.as_ref().is_none_or(|open| open.path != path || open.changed != changed) {
             self.open = None; // two large models may not fit in memory
-            let model = load::open(&path, false, &mut |_| ())?;
+            let model = load::open(&path, false, &mut |_| true)?;
             let scene = Scene::of(&model);
             self.open = Some(Open { path, changed, model, scene });
         }
@@ -258,8 +257,9 @@ fn shot(request: &RenderRequest) -> Result<Shot, String> {
         hide: ids(&request.hide)?,
         isolate: ids(&request.isolate)?,
         highlight: ids(&request.highlight)?,
-        labels: request.labels,
+        labels: request.labels.as_deref().map_or(Some(Labels::None), Labels::named).ok_or("Labels are none, bodies or faces.")?,
         envelope: request.envelope,
+        title: "",
     })
 }
 

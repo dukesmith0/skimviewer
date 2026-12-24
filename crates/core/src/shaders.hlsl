@@ -12,6 +12,7 @@ cbuffer Frame : register(b0) {
     uint finish;                   // 0 standard, 1 realistic
     float edge_strength;           // 0 to 1
     float3 unused;
+    float4 floor_lines[2];         // cell at the top left pixel, cells per pixel right and down, cells until it has faded
 };
 
 struct Instance {
@@ -115,6 +116,14 @@ float4 blend_ps(float4 at : SV_Position, uint s : SV_SampleIndex) : SV_Target {
     return float4(sum.rgb / max(sum.a, 1e-5), 1 - layer_hidden.Load(int2(at.xy), s));
 }
 
+float4 floor_ps(float4 at : SV_Position) : SV_Target {
+    float2 cell = float2(dot(floor_lines[0].xyz, float3(1, at.xy)), dot(floor_lines[1].xyz, float3(1, at.xy)));
+    float2 cells_per_pixel = max(float2(length(floor_lines[0].yz), length(floor_lines[1].yz)), 1e-9);
+    float2 near_line = saturate(1.2 - abs(frac(cell + 0.5) - 0.5) / cells_per_pixel) * saturate(1.5 - 4 * cells_per_pixel);
+    float fade = floor_lines[0].w > 0 ? saturate(1 - length(cell) / floor_lines[0].w) : 0;
+    return float4(0.3, 0.32, 0.36, 0.5 * max(near_line.x, near_line.y) * fade);
+}
+
 struct Line {
     float4 position : SV_Position;
     nointerpolation float4 color : COLOR;
@@ -147,3 +156,25 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
 }
 
 float4 edge_ps(Line i) : SV_Target { return i.color; }
+
+// The app's panels, as egui describes them: positions in points, colors already multiplied by their opacity, and
+// everything blended as it is stored, not as light.
+cbuffer Panel : register(b1) { float2 points_across; };
+Texture2D panel_texture : register(t0);
+SamplerState panel_sampler : register(s0);
+
+struct PanelVertex {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD;
+    float4 color : COLOR;
+};
+
+PanelVertex panel_vs(float2 position : POSITION, float2 uv : TEXCOORD, float4 color : COLOR) {
+    PanelVertex o;
+    o.position = float4(position.x / points_across.x * 2 - 1, 1 - position.y / points_across.y * 2, 0, 1);
+    o.uv = uv;
+    o.color = color;
+    return o;
+}
+
+float4 panel_ps(PanelVertex i) : SV_Target { return i.color * panel_texture.Sample(panel_sampler, i.uv); }

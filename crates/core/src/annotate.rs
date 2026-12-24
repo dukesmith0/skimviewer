@@ -1,13 +1,14 @@
 //! IDs, sizes and names written onto a finished picture.
 
+use crate::camera::{Camera, corners};
 use crate::render::{Ids, Image};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::w;
 
-const INK: [u8; 3] = [24, 28, 36];
+pub const INK: [u8; 3] = [24, 28, 36];
 const PAPER: [u8; 3] = [255, 255, 255];
 pub const BLUE: [u8; 3] = [32, 96, 200];
 
@@ -259,10 +260,61 @@ pub fn note(image: &mut Image, pen: &Pen, place: &Place, text: &str, color: [u8;
     pen.write(image, text, place.x + (place.width - width) / 2, place.y + (place.height - height) / 2, color);
 }
 
-/// Labels as many areas as there is room for. Returns the labelled ones, and how many were left out.
-pub fn label(image: &mut Image, pen: &Pen, anchors: &[Anchor], text: impl Fn((u32, u32)) -> String) -> (Vec<(u32, u32)>, usize) {
+/// The box around the model, and its size along each axis that can be seen from here. Returns those sizes.
+pub fn size_box(image: &mut Image, pen: &Pen, camera: &Camera, ids: &Ids, (low, high): (DVec3, DVec3), exact: bool, taken: &mut Vec<Place>) -> Vec<String> {
+    let corners = corners(low, high);
+    let pixel = corners.map(|c| camera.pixel(c, image.width, image.height));
+    let depth = corners.map(|c| c.dot(camera.axes.z_axis));
+    let farthest = (0..8).min_by(|&a, &b| depth[a].total_cmp(&depth[b])).expect("eight corners");
+    let middle = camera.pixel((low + high) / 2., image.width, image.height);
+    let mut sizes = Vec::new();
+    let mut notes = Vec::new();
+    for axis in 0..3 {
+        let edges = (0..8).filter(|i| i >> axis & 1 == 0).map(|i| (i, i | 1 << axis));
+        for (a, b) in edges.clone() {
+            // The model hides the three edges that meet in the farthest corner.
+            let behind = a == farthest || b == farthest;
+            let empty = |x: i32, y: i32| (0..ids.width as i32).contains(&x) && (0..ids.height as i32).contains(&y) && ids.data[(y * ids.width as i32 + x) as usize][0] == 0;
+            line(image, pixel[a], pixel[b], 1.5, BLUE, |x, y| !behind || empty(x, y));
+        }
+        // The size goes on the edge at the outside of the picture, and below rather than above.
+        let outside = |&(a, b): &(usize, usize)| ((pixel[a] + pixel[b]) / 2. - middle).length() + (pixel[a].y + pixel[b].y) * 1e-3;
+        let (a, b) = edges.max_by(|a, b| outside(a).total_cmp(&outside(b))).expect("four edges");
+        if pixel[a].distance(pixel[b]) >= 4. {
+            sizes.push(format!("{} {}{}", ["X", "Y", "Z"][axis], if exact { "" } else { "about " }, millimeters(high[axis] - low[axis])));
+            notes.push((pixel[a] + pixel[b]) / 2.);
+        }
+    }
     let picture = (image.width as i32, image.height as i32);
-    let mut places: Vec<Place> = Vec::new();
+    for (text, at) in sizes.iter().zip(notes) {
+        let size = padded(pen.size(text));
+        // Slide in from the border, so that it stays on its line.
+        let within = |v: f64, size: i32, whole: i32| (v as i32).min(whole - size + size / 2).max(size / 2);
+        if let Some(place) = place((within(at.x, size.0, picture.0), within(at.y, size.1, picture.1)), size.1, size, taken, picture) {
+            note(image, pen, &place, text, BLUE);
+            taken.push(place);
+        }
+    }
+    sizes
+}
+
+/// As short as possible, to a thousandth of a millimeter, or for tiny parts to four digits.
+pub fn millimeters(value: f64) -> String {
+    format!("{} mm", number(value, 3))
+}
+
+/// With at most this many digits after the point, or more if there would not be four that count.
+pub fn number(value: f64, digits: usize) -> String {
+    let digits = if value != 0. && value.abs() < 0.1 { digits.max((3. - value.abs().log10().floor()).min(12.) as usize) } else { digits };
+    let text = format!("{value:.digits$}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Labels as many areas as there is room for, beside what is there already. Returns the labelled ones, and how many
+/// were left out.
+pub fn label(image: &mut Image, pen: &Pen, anchors: &[Anchor], mut places: Vec<Place>, text: impl Fn((u32, u32)) -> String) -> (Vec<(u32, u32)>, usize) {
+    let picture = (image.width as i32, image.height as i32);
+    let before = places.len();
     let mut drawn = Vec::new();
     for anchor in anchors {
         let size = padded(pen.size(&text(anchor.key)));
@@ -271,7 +323,8 @@ pub fn label(image: &mut Image, pen: &Pen, anchors: &[Anchor], text: impl Fn((u3
             drawn.push(anchor.key);
         }
     }
-    for place in &places {
+    let places = &places[before..];
+    for place in places {
         if let Some((x, y)) = place.line_to {
             let middle = DVec2::new(f64::from(place.x) + f64::from(place.width) / 2., f64::from(place.y) + f64::from(place.height) / 2.);
             let point = DVec2::new(f64::from(x), f64::from(y));
@@ -327,6 +380,13 @@ mod tests {
         picture.data[2] = [98, 9];
         assert_eq!(anchors(&picture, |id| id).len(), 2);
         assert_eq!(anchors(&picture, |(body, _)| (body, 0)).len(), 1);
+    }
+
+    #[test]
+    fn sizes_are_short_and_never_zero() {
+        for (value, text) in [(10., "10 mm"), (25.4, "25.4 mm"), (1234.5678, "1234.568 mm"), (100., "100 mm"), (0.01234, "0.01234 mm"), (0.0001, "0.0001 mm"), (0., "0 mm"), (29.999_999_999, "30 mm")] {
+            assert_eq!(millimeters(value), text);
+        }
     }
 
     #[test]

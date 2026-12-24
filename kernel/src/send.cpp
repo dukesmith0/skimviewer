@@ -15,6 +15,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
+#include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,7 @@ struct EdgeRecord {
 };
 static_assert(sizeof(BodyHeader) == 104 && sizeof(FaceRecord) == 128 && sizeof(EdgeRecord) == 128);
 
-enum FaceFlag : uint32_t { failed = 1, reversed = 2 };
+enum FaceFlag : uint32_t { failed = 1, reversed = 2, approximate = 4 };
 
 template <class T> void append(std::vector<char>& out, const std::vector<T>& values) {
   const char* data = reinterpret_cast<const char*>(values.data());
@@ -198,7 +199,11 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
       edges.push_back(line_record);
     }
     record.edge_count = uint32_t(face_edges.size()) - record.first_edge;
-    if (stage == Stage::fine) describe(face, record);
+    if (triangles_only(face)) {
+      record.flags |= approximate;
+      for (size_t i = record.first_index; i < indices.size(); i += 3)
+        record.area += gp_Vec(points[indices[i]], points[indices[i + 1]]).Crossed(gp_Vec(points[indices[i]], points[indices[i + 2]])).Magnitude() / 2;
+    } else if (stage == Stage::fine) describe(face, record);
     faces.push_back(record);
   }
 

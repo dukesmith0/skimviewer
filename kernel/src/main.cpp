@@ -87,6 +87,11 @@ double diagonal(const Model& model) {
     for (TopExp_Explorer it(model.bodies[i].shape, TopAbs_EDGE); it.More(); it.Next())
       if (BRep_Tool::IsGeometric(TopoDS::Edge(it.Current()))) BRepBndLib::Add(it.Current(), edges[i], false);
   }
+  for (size_t i = 0; i < corners.size(); i++)
+    for (TopExp_Explorer it(model.bodies[i].shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Current());
+      if (triangles_only(face)) BRepBndLib::Add(face, edges[i], true);
+    }
   const double by_corners = diagonal_of(model, corners), by_edges = diagonal_of(model, edges);
   const double size = by_corners > 1e-6 && by_corners > 0.1 * by_edges ? by_corners : by_edges;
   if (size <= 0 || !std::isfinite(size)) throw std::runtime_error("the model has no size");
@@ -114,7 +119,7 @@ int run(const Options& options) {
   // Repairing one body takes about as long as previewing it, so a preview only helps when bodies have to queue.
   if (options.preview && int(groups.size()) > options.threads) {
     each_body([&](int i, Body& body) {
-      mesh(body, options.coarse * size, inside);
+      quick_mesh(body, options.coarse * size, inside);
       emit(Record::body, pack(i, body, Stage::preview));
       BRepTools::Clean(body.shape);
     });

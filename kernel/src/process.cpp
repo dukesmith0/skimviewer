@@ -23,7 +23,11 @@
 #include <numeric>
 #include <thread>
 
+bool triangles_only(const TopoDS_Face& face) { return !BRep_Tool::IsGeometric(face); }
+
 void repair(Body& body, Repair level) {
+  TopExp_Explorer any(body.shape, TopAbs_FACE);
+  if (any.More() && triangles_only(TopoDS::Face(any.Current()))) return; // nothing to repair, and it would lose them
   DE_ShapeFixParameters fix;
   fix.Tolerance3d = body.precision;
   fix.MaxTolerance3d = std::max(body.precision, 1.0);
@@ -67,6 +71,8 @@ bool meshed(const TopoDS_Face& face, int* triangles = nullptr) {
   return !mesh.IsNull() && mesh->NbTriangles() > 0;
 }
 
+constexpr double smallest_step = 1e-6; // in mm; the mesher refuses anything below 1e-7
+
 // Faces without triangles, each with an allowed error small enough to fit it.
 std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) {
   std::vector<std::pair<double, TopoDS_Face>> result;
@@ -75,15 +81,20 @@ std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) 
     if (meshed(face)) continue;
     Bnd_Box box;
     BRepBndLib::Add(face, box, false);
-    if (!box.IsVoid() && box.SquareExtent() > 0) result.push_back({0.1 * std::sqrt(box.SquareExtent()), face});
+    const double size = box.IsVoid() ? 0 : 0.1 * std::sqrt(box.SquareExtent());
+    if (size > smallest_step && std::isfinite(size)) result.push_back({size, face});
   }
   return result;
 }
 
 } // namespace
 
+void quick_mesh(const Body& body, double deflection, bool parallel) {
+  BRepMesh_IncrementalMesh(body.shape, std::max(deflection, smallest_step), false, 0.5, parallel);
+}
+
 MeshCount mesh(const Body& body, double deflection, bool parallel) {
-  BRepMesh_IncrementalMesh(body.shape, deflection, false, 0.5, parallel);
+  quick_mesh(body, deflection, parallel);
   // A face not much bigger than the allowed error collapses to nothing, so mesh again, sized to fit it. Do the
   // whole body if that is cheap, because then neighbours still meet exactly. Otherwise only the face.
   if (auto missing = unmeshed(body.shape); !missing.empty()) {
@@ -98,7 +109,7 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
     for (const auto& [size, face] : missing)
       for (const double step : {size, deflection / 4, deflection * 4, deflection / 16, deflection * 10}) {
         BRepTools::Clean(face);
-        BRepMesh_IncrementalMesh(face, std::min(step, size), false, 0.5, false);
+        BRepMesh_IncrementalMesh(face, std::max(std::min(step, size), smallest_step), false, 0.5, false);
         if (meshed(face)) break;
       }
   }
@@ -127,6 +138,11 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
     for (TopExp_Explorer it(body->shape, TopAbs_FACE); it.More(); it.Next()) {
       TopLoc_Location local;
       const auto triangles = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), local);
+      if (triangles_only(TopoDS::Face(it.Current()))) {
+        for (int i = 1; !triangles.IsNull() && i <= triangles->NbNodes(); i++)
+          result.Add(triangles->Node(i).Transformed((location * local).Transformation()));
+        continue;
+      }
       Bnd_Box box;
       BRepBndLib::Add(it.Current(), box, true);
       if (box.IsVoid()) continue;

@@ -1,6 +1,8 @@
 #pragma once
 #include "reader.h"
 
+#include <TopoDS_Face.hxx>
+
 #include <Bnd_Box.hxx>
 
 #include <functional>
@@ -16,7 +18,11 @@ struct MeshCount {
 };
 
 // `deflection` is the largest allowed distance, in mm, between the mesh and the true surface.
+void quick_mesh(const Body& body, double deflection, bool parallel); // leaves out the faces that fail
 MeshCount mesh(const Body& body, double deflection, bool parallel);
+
+// Some files hold ready-made triangles for a face, and no surface.
+bool triangles_only(const TopoDS_Face& face);
 
 // The box around a meshed body, from the exact surfaces and not the triangles.
 Bnd_Box exact_box(const Body& body);

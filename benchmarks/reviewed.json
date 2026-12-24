@@ -1,0 +1,562 @@
+{
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_01_asme1_rd.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 139,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   800.0,
+   450.0,
+   150.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_02_asme1_rc.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 664,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   680.0,
+   860.0,
+   400.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_03_asme1_rc.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 139,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   302.96333,
+   485.4448,
+   162.68015
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_04_asme1_rd.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 518,
+  "failed_faces": 0,
+  "colors": [
+   "#9993bf",
+   "#f3feb1"
+  ],
+  "envelope": [
+   500.0,
+   780.0,
+   130.60393
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_05_asme1_rd.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 209,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   527.05,
+   558.8,
+   482.6
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_06_asme1_rd.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 144,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   304.8,
+   97.79,
+   247.65
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_07_asme1_rd.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 269,
+  "failed_faces": 0,
+  "colors": [
+   "#99e7fe"
+  ],
+  "envelope": [
+   311.60591,
+   135.89,
+   222.70591
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_08_asme1_rc.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 270,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff"
+  ],
+  "envelope": [
+   311.5945,
+   222.6945,
+   48.26
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_09_asme1_rd.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 158,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   190.5,
+   3.03784,
+   279.4
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_10_asme1_rb.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 214,
+  "failed_faces": 0,
+  "colors": [
+   "#b3b3b3"
+  ],
+  "envelope": [
+   158.0,
+   31.0,
+   75.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_11_asme1_rb.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 6,
+  "failed_faces": 0,
+  "colors": [
+   "#bfbf95"
+  ],
+  "envelope": [
+   63.0,
+   63.0,
+   3.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_01_asme1_ap203.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 139,
+  "failed_faces": 0,
+  "colors": [
+   "#c0a9f9"
+  ],
+  "envelope": [
+   800.0,
+   450.0,
+   150.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_02_asme1_ap203.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 487,
+  "failed_faces": 0,
+  "colors": [
+   "#bee0fc"
+  ],
+  "envelope": [
+   680.0,
+   860.0,
+   400.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_03_asme1_ap203.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 139,
+  "failed_faces": 0,
+  "colors": [
+   "#dcdcdc"
+  ],
+  "envelope": [
+   302.96333,
+   485.4448,
+   162.68015
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_04_asme1_ap203.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 406,
+  "failed_faces": 0,
+  "colors": [
+   "#68ad90"
+  ],
+  "envelope": [
+   500.0,
+   780.0,
+   130.60393
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_05_asme1_ap203.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 156,
+  "failed_faces": 0,
+  "colors": [
+   "#f2e282"
+  ],
+  "envelope": [
+   527.05,
+   558.8,
+   482.6
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ctc_01_asme1_ap242-e1.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 117,
+  "failed_faces": 0,
+  "colors": [
+   "#c0a9f9"
+  ],
+  "envelope": [
+   800.0,
+   450.0,
+   150.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp": {
+  "bodies": 3,
+  "shapes": 3,
+  "faces": 637,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff",
+   "#f3feb1"
+  ],
+  "envelope": [
+   680.0,
+   860.0,
+   400.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ctc_03_asme1_ap242-e2.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 120,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff"
+  ],
+  "envelope": [
+   302.95979,
+   485.4448,
+   162.68974
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ctc_04_asme1_ap242-e1.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 484,
+  "failed_faces": 0,
+  "colors": [
+   "#9993bf"
+  ],
+  "envelope": [
+   500.0,
+   780.0,
+   130.60393
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ctc_05_asme1_ap242-e1.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 156,
+  "failed_faces": 0,
+  "colors": [
+   "#f2e282"
+  ],
+  "envelope": [
+   527.05,
+   558.8,
+   482.6
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_06_asme1_ap242-e2.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 187,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff"
+  ],
+  "envelope": [
+   304.8,
+   97.79,
+   247.65
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_07_asme1_ap242-e2.stp": {
+  "bodies": 3,
+  "shapes": 3,
+  "faces": 306,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff",
+   "#ffffff"
+  ],
+  "envelope": [
+   311.60591,
+   135.89,
+   257.68815
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 273,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   311.59451,
+   222.6945,
+   48.26
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e2.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 247,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   311.6072,
+   222.7072,
+   48.26
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_09_asme1_ap242-e1.stp": {
+  "bodies": 6,
+  "shapes": 6,
+  "faces": 163,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   190.5,
+   3.03784,
+   279.4
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_10_asme1_ap242-e2.stp": {
+  "bodies": 13,
+  "shapes": 13,
+  "faces": 282,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff",
+   "#f3feb1"
+  ],
+  "envelope": [
+   158.0,
+   31.0,
+   75.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_ftc_11_asme1_ap242-e2.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 42,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   63.0,
+   63.0,
+   3.0
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_stc_06_asme1_ap242-e3.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 144,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   247.65,
+   304.8,
+   97.79
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_stc_07_asme1_ap242-e3.stp": {
+  "bodies": 3,
+  "shapes": 3,
+  "faces": 306,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff",
+   "#ffffff"
+  ],
+  "envelope": [
+   311.60591,
+   135.89,
+   257.68815
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_stc_08_asme1_ap242-e3.stp": {
+  "bodies": 2,
+  "shapes": 2,
+  "faces": 271,
+  "failed_faces": 0,
+  "colors": [
+   "#d2d2ff",
+   "#f3feb1"
+  ],
+  "envelope": [
+   311.5945,
+   222.6945,
+   48.26
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_stc_09_asme1_ap242-e3.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 125,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   190.5,
+   3.03784,
+   279.4
+  ]
+ },
+ "correctness/NIST-PMI-STEP-Files/nist_stc_10_asme1_ap242-e2.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 256,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   158.0,
+   31.00001,
+   75.0
+  ]
+ },
+ "speed/11752.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 1018,
+  "failed_faces": 0,
+  "colors": [
+   "#ffffff"
+  ],
+  "envelope": [
+   1280.16,
+   144.272,
+   133.35
+  ]
+ },
+ "speed/as1-oc-214.stp": {
+  "bodies": 18,
+  "shapes": 5,
+  "faces": 53,
+  "failed_faces": 0,
+  "colors": [
+   "#0000ff",
+   "#00ff00",
+   "#ccff00",
+   "#ff0000",
+   "#ff8000"
+  ],
+  "envelope": [
+   200.0,
+   150.0,
+   84.0
+  ]
+ },
+ "speed/face_recognition_sample_part.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 23,
+  "failed_faces": 0,
+  "colors": [
+   "#98aaaf"
+  ],
+  "envelope": [
+   315.0,
+   105.0,
+   225.0
+  ]
+ },
+ "speed/KR600_R2830-4.stp": {
+  "bodies": 60,
+  "shapes": 60,
+  "faces": 4123,
+  "failed_faces": 8,
+  "colors": [
+   "#000000",
+   "#333333",
+   "#999999",
+   "#f2f2f2",
+   "#fffabf"
+  ],
+  "envelope": [
+   2517.18395,
+   1302.61755,
+   2940.75508
+  ]
+ },
+ "speed/RC_Buggy_2_front_suspension.stp": {
+  "bodies": 211,
+  "shapes": 91,
+  "faces": 5744,
+  "failed_faces": 0,
+  "colors": [
+   "#000000",
+   "#505050",
+   "#5a6266",
+   "#696969",
+   "#8c8c8c",
+   "#ac9583",
+   "#b4957b",
+   "#b6120c",
+   "#bebcba",
+   "#bfbfbf",
+   "#c7c2af",
+   "#ff0000",
+   "#fff7b9"
+  ],
+  "envelope": [
+   298.06937,
+   102.84502,
+   156.75762
+  ]
+ },
+ "speed/Ventilator.stp": {
+  "bodies": 1,
+  "shapes": 1,
+  "faces": 305,
+  "failed_faces": 0,
+  "colors": [],
+  "envelope": [
+   80.0,
+   80.0,
+   18.08423
+  ]
+ }
+}

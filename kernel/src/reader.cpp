@@ -319,6 +319,7 @@ private:
   void transfer_shapes() {
     auto& parameters = model_->InternalParameters;
     parameters.ReadAssemblyLevel = DESTEP_Parameters::ReadMode_AssemblyLevel_Shape;
+    parameters.ReadTessellated = DESTEP_Parameters::RWMode_Tessellated_OnNoBRep; // else those bodies come twice
     std::unordered_set<Entity> roots;
     for (const auto& root : roots_) roots.insert(root.get());
     for (const auto& pd : products_) {

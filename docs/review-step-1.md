@@ -1,6 +1,8 @@
 # Open findings from the Step 1 review
 
-Review of the drawing and command-line half of `git diff main..cf3c4b8`, by reading only. Nothing here has been reproduced or fixed yet. The kernel, loader and cache half still needs its review. Delete this file when the list is empty.
+Two reviews of `git diff main..cf3c4b8`, by reading only. Delete this file when the list is empty.
+
+# Drawing and command line
 
 ## Fix before merging
 
@@ -30,3 +32,32 @@ Review of the drawing and command-line half of `git diff main..cf3c4b8`, by read
 - `render.rs:641` and `render.rs:755-759`: views and buffers are set up again more often than needed
 - No tests for a mirrored placement, a highlighted edge, and the Parts and Realistic colors
 - Can go: the `Look` enum that copies `Style`, `Model::failed_faces` beside `shot::failed_faces`, the `Option` in `Ids`
+
+# Kernel, loader and cache
+
+## Fix before merging
+
+- K1. **Geometry that OCCT cannot translate vanishes uncounted** (`reader.cpp:319-329`, `440-456`). OCCT only warns and returns the rest, so we say "0 failed faces". Repair can also remove a face (`process.cpp:45-62`). Count STEP faces without a shape, and faces that repair maps to nothing, and report them
+- K2. **Assemblies placed with MAPPED_ITEM are drawn wrong** (`reader.cpp:250-254`, `436-437`): every part twice, once in the wrong place. Skip unplaced children when the assembly has its own shape, otherwise report them. Add a fixture
+- K3. **The cache can hold the wrong model for good** (`load.rs:65-79`), if the file is saved between hashing and reading. Compute the key again after converting and publish only if it is the same
+- K4. **Overlapping ranges pass validation** (`model.rs:139-166`): a 2 MB file can ask for gigabytes. The counts must add up to their totals. Refuse a face without triangles that is not marked as failed
+- K5. **The cache reader skips checks the pipe reader makes** (`cache.rs:229-239`): body number, stage, empty blocks
+
+## Fix before the app relies on streaming
+
+- K6. Face IDs can differ between app and CLI (`main.cpp:130-152`): full repair must be decided from the fine mesh in both modes
+- K7. One bad edge loses the whole file (`send.cpp:110`, `main.cpp:132-145`). Catch per edge and per face
+- K8. A kernel can keep a load going forever by repeating a body (`load.rs:182-187`)
+- K9. Structure size and depth are unlimited (`model.rs:242-251`, `292-307`)
+- K10. Opening a `.skim` by path maps the user's file (`cache.rs:85-87`): a removed USB stick would end the viewer. Read it into memory
+- K11. Outlines beside a failed face are missing (`send.cpp:187-197`)
+- K12. The preview stream has no test in Rust, and the kernel check does not reach it
+- K13. `correctness_check.py` can pass without checking: empty folders, a crash in the full-repair run
+
+## Smaller
+
+- `cache.rs:73`: only the `.skim` is marked as used, so its `.brep` goes first and never comes back. Step 4 needs it
+- `load.rs:110-126`: a body over 1 GB says "stopped responding". Say that it is too large
+- `main.cpp:46`: half the logical processors is not one thread per core without hyper-threading
+- `send.h:9` names a file that does not exist; `quoted` can be private
+- To check by running: a STEP file cut at 90%, an unbounded plane, and a body that mixes surfaces and ready-made triangles

@@ -142,7 +142,7 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     // Edges of parts only a few pixels across would cover them completely.
     float fade = saturate((i.size * pixels_per_mm - 8) / 40);
     o.color = highlighted ? float4(highlight_color, 1) : float4(0.004, 0.005, 0.007, edge_strength * fade);
-    if (o.color.a <= 0) o.position = float4(outside, outside, outside, 1);
+    if (o.color.a <= 0 || (pass_kind == 1 && !highlighted)) o.position = float4(outside, outside, outside, 1);
     return o;
 }
 

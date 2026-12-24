@@ -267,6 +267,12 @@ pub struct Node {
     pub transform: Option<[f64; 12]>,
 }
 
+impl Default for Node {
+    fn default() -> Self {
+        Self { name: String::new(), parent: -1, body: -1, color: 0, hidden: false, transform: None }
+    }
+}
+
 impl Node {
     pub fn world(&self) -> DAffine3 {
         let Some(t) = self.transform else { return DAffine3::IDENTITY };
@@ -364,10 +370,6 @@ impl Model {
     pub fn new(structure: Structure) -> Self {
         let geometry = vec![None; structure.bodies.len()];
         Self { structure, summary: Summary::default(), geometry }
-    }
-
-    pub fn failed_faces(&self) -> usize {
-        self.geometry.iter().flatten().map(Geometry::failed_faces).sum()
     }
 }
 

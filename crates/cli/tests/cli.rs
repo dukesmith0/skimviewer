@@ -39,7 +39,8 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
     for (args, message) in [
         (vec!["info", "no such file.skim"], "cannot open no such file.skim"),
         (vec!["render", block, "-o", "no/such/folder/a.png"], "there is no folder"),
-        (vec!["render", block, "-o", ".", "--size", "16x16"], "cannot write"),
+        (vec!["render", block, "-o", ".", "--size", "16x16"], "ends in .png"),
+        (vec!["render", block, "-o", block], "ends in .png"), // it would replace the model
         (vec!["render", block, "-o", "never-written.png", "--hide", "b2"], "No body b2. This file has only b1."),
     ] {
         let out = run(&args);

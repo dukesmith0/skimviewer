@@ -3,6 +3,7 @@
 mod common;
 
 use common::model;
+use glam::DAffine3;
 use serde_json::Value;
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::load::{self, Event};
@@ -98,4 +99,20 @@ fn exact_sizes_are_in_the_tables() {
     let circles: Vec<f64> = g.edges().iter().filter(|e| e.kind == 2).map(|e| e.length).collect();
     assert_eq!(circles.len(), 2);
     assert!(circles.iter().all(|l| (l - 10. * pi).abs() < 1e-6), "{circles:?}");
+}
+
+#[test]
+fn turned_bodies_have_their_true_size() {
+    let turned = |place| {
+        let model = common::placed("cylinder", &[place]); // radius 5, height 20
+        let facts = skimview_core::shot::info(&model, &Scene::of(&model));
+        let envelope = &facts["bodies"][0]["envelope"];
+        let size: Vec<f64> = envelope["size"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        (size, envelope["exact"].as_bool().unwrap())
+    };
+    let close = |size: &[f64], expected: [f64; 3], slack: f64| size.iter().zip(expected).all(|(a, b)| (a - b).abs() <= slack);
+    let (size, exact) = turned(DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_4));
+    assert!(close(&size, [10., 10., 20.], 0.1) && !exact, "{size:?}");
+    let (size, exact) = turned(DAffine3::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    assert!(close(&size, [10., 20., 10.], 1e-6) && exact, "{size:?}");
 }

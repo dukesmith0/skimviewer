@@ -4,10 +4,11 @@
 
 mod common;
 
-use common::model;
+use common::{model, placed};
+use glam::{DAffine3, DVec3};
 use skimview_core::camera::Camera;
-use skimview_core::model::Id;
-use skimview_core::render::{self, Image, Renderer, Scene, Style};
+use skimview_core::model::{Id, Model};
+use skimview_core::render::{self, Colors, Image, Renderer, Scene, Show, Style, View};
 use skimview_core::shot::{Shot, take};
 use std::path::{Path, PathBuf};
 
@@ -17,8 +18,33 @@ fn shot(view: &str) -> Shot {
 
 /// Software drawing, so that the result does not depend on the graphics card.
 fn picture(name: &str, shot: &Shot) -> (Image, serde_json::Value) {
-    let model = model(name);
-    take(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), shot, true).unwrap()
+    picture_of(&model(name), shot)
+}
+
+fn picture_of(model: &Model, shot: &Shot) -> (Image, serde_json::Value) {
+    take(&mut Renderer::new(true).unwrap(), model, &mut Scene::of(model), shot, true).unwrap()
+}
+
+/// Drawn the way the app does it, with a camera and colors of its own.
+fn drawn(model: &Model, view: &View, show: impl FnOnce(&mut Show)) -> Image {
+    let mut scene = Scene::of(model);
+    let mut wanted = scene.show().clone();
+    show(&mut wanted);
+    scene.set_show(wanted);
+    let mut renderer = Renderer::new(true).unwrap();
+    renderer.draw(&mut scene, view).unwrap();
+    renderer.image().unwrap()
+}
+
+fn view(name: &str, model: &Model) -> View {
+    let mut camera = Camera::named(name).unwrap();
+    camera.fit(Scene::of(model).points(&[]), 1.);
+    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1. }
+}
+
+/// Any shade of it: a face turned away from the light is much darker.
+fn orange(image: &Image) -> usize {
+    pixels(image).filter(|(_, _, c)| c[0] > 120 && c[0].saturating_sub(c[1]) > 40 && c[1].saturating_sub(c[2]) > 40).count()
 }
 
 fn pixels(image: &Image) -> impl Iterator<Item = (u32, u32, [u8; 3])> {
@@ -67,8 +93,6 @@ fn hide_isolate_and_highlight() {
     let (_, facts) = picture("nested_assembly_colors", &Shot { isolate: ids(&[4]), ..shot("iso") });
     assert_eq!(facts["visible"], serde_json::json!(["b5"]));
 
-    // Any shade of it: the face turned away from the light is much darker.
-    let orange = |image: &Image| pixels(image).filter(|(_, _, c)| c[0] > 120 && c[0].saturating_sub(c[1]) > 40 && c[1].saturating_sub(c[2]) > 40).count();
     let (image, _) = picture("block", &shot("iso"));
     assert_eq!(orange(&image), 0);
     let whole = orange(&picture("block", &Shot { highlight: ids(&[0]), ..shot("iso") }).0);
@@ -80,7 +104,11 @@ fn hide_isolate_and_highlight() {
 #[test]
 fn transparent_shows_what_is_inside() {
     let solid = picture("nested_boxes", &shot("iso")).0;
-    let clear = picture("nested_boxes", &Shot { style: Style::Transparent, ..shot("iso") }).0;
+    let (clear, facts) = picture("nested_boxes", &Shot { style: Style::Transparent, ..shot("iso") });
+    assert_eq!(facts["visible"], serde_json::json!(["b1", "b2", "b3"]), "all of them can be seen");
+    let far_apart = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::X * 1000.)]);
+    let (_, facts) = picture_of(&far_apart, &Shot { style: Style::Transparent, fit: vec![Id::Body(0)], ..shot("front") });
+    assert_eq!(facts["visible"], serde_json::json!(["b1"]), "the other one is outside the picture");
     let edge = |image: &Image| pixels(image).filter(|(x, y, _)| (150..250).contains(x) && (150..250).contains(y)).map(|p| u64::from(p.2[1])).collect::<Vec<_>>();
     let spread = |values: Vec<u64>| values.iter().max().unwrap() - values.iter().min().unwrap();
     assert!(spread(edge(&clear)) > 40, "no inner edges are visible");
@@ -97,6 +125,82 @@ fn asking_for_something_that_is_not_there_says_what_is() {
     assert!(fail(Shot { hide: vec![Id::Face(1, 0)], ..shot("iso") }).contains("use b2 instead"));
     assert!(fail(Shot { hide: (0..6).map(Id::Body).collect(), ..shot("iso") }).contains("nothing to draw"));
     assert!(fail(Shot { width: 100_000, ..shot("iso") }).contains("16 to 8192"));
+}
+
+#[test]
+fn fit_fills_the_picture_with_what_was_asked_for() {
+    let (_, whole) = picture("nested_assembly_colors", &shot("front"));
+    let (_, part) = picture("nested_assembly_colors", &Shot { fit: vec![Id::Body(1)], ..shot("front") });
+    assert!(part["camera"]["picture_height"].as_f64() < whole["camera"]["picture_height"].as_f64());
+
+    let mut lost = placed("block", &[DAffine3::IDENTITY]);
+    lost.geometry[0] = None;
+    let error = take(&mut Renderer::new(true).unwrap(), &lost, &mut Scene::of(&lost), &Shot { fit: vec![Id::Body(0)], ..shot("iso") }, false).err().unwrap();
+    assert!(error.contains("b1 has no shape"), "{error}");
+}
+
+#[test]
+fn what_is_behind_a_thin_sheet_stays_hidden() {
+    // A sheet of 1000 x 1 x 1000 mm, seen from the front, with a box of 200 mm touching its back.
+    let sheet = DAffine3::from_scale(DVec3::new(100., 1. / 20., 1000. / 30.));
+    let behind = DAffine3 { translation: DVec3::new(200., 100.5, 200.), ..DAffine3::from_scale(DVec3::new(20., 10., 200. / 30.)) };
+    let (image, _) = picture_of(&placed("block", &[sheet, behind]), &shot("front"));
+    let inside: Vec<_> = pixels(&image).filter(|(x, y, _)| (40..360).contains(x) && (40..360).contains(y)).map(|p| p.2).collect();
+    assert!(inside.iter().all(|c| *c == inside[0]), "an edge shows through the sheet");
+}
+
+#[test]
+fn a_part_far_from_the_rest_is_drawn_as_well_as_alone() {
+    let fit = Shot { fit: vec![Id::Body(0)], ..shot("iso") };
+    let (alone, _) = picture_of(&placed("cylinder", &[DAffine3::IDENTITY]), &fit);
+    let (stray, _) = picture_of(&placed("cylinder", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::new(1e6, 3e5, 0.))]), &fit);
+    assert!(difference(&alone, &stray) < 0.02, "{}", difference(&alone, &stray));
+}
+
+#[test]
+fn a_mirrored_part_is_lit_like_any_other() {
+    let mirrored = DAffine3 { translation: DVec3::X * 10., ..DAffine3::from_scale(DVec3::new(-1., 1., 1.)) };
+    let (a, _) = picture_of(&placed("block", &[DAffine3::IDENTITY]), &shot("iso"));
+    let (b, _) = picture_of(&placed("block", &[mirrored]), &shot("iso"));
+    assert!(difference(&a, &b) < 0.1, "{}", difference(&a, &b));
+}
+
+#[test]
+fn a_scene_can_move_to_another_graphics_device() {
+    // As after the graphics driver was updated or restarted.
+    let model = model("nested_assembly_colors");
+    let (mut scene, view) = (Scene::of(&model), view("iso", &model));
+    let [a, b] = [0, 1].map(|_| {
+        let mut renderer = Renderer::new(true).unwrap();
+        assert!(!renderer.lost());
+        renderer.draw(&mut scene, &view).unwrap();
+        renderer.image().unwrap()
+    });
+    assert_eq!(a.rgba, b.rgba);
+}
+
+#[test]
+fn one_edge_can_be_highlighted_while_edges_are_off() {
+    let model = model("block");
+    let view = View { edges: false, ..view("front", &model) };
+    let dark = |image: &Image| pixels(image).filter(|(_, _, c)| c.iter().all(|&v| v < 60)).count();
+    let off = drawn(&model, &view, |_| ());
+    assert_eq!((dark(&off), orange(&off)), (0, 0));
+    let found: Vec<usize> = (0..12).map(|e| drawn(&model, &view, |show| show.highlighted = vec![Id::Edge(0, e)])).map(|image| {
+        assert_eq!(dark(&image), 0, "the other edges are off");
+        orange(&image)
+    }).collect();
+    assert!(found.iter().filter(|&&n| n > 100).count() >= 4, "{found:?}");
+}
+
+#[test]
+fn parts_can_have_their_own_colors_or_a_finish() {
+    let model = model("nested_boxes");
+    let view = view("iso", &model);
+    let [standard, parts, realistic] = [Colors::Standard, Colors::Parts, Colors::Realistic].map(|colors| drawn(&model, &view, |show| show.colors = colors));
+    assert!(difference(&standard, &parts) > 2. && difference(&standard, &realistic) > 2.);
+    let colored = |image: &Image| pixels(image).filter(|(_, _, c)| c.iter().max().unwrap() - c.iter().min().unwrap() > 30).count();
+    assert!(colored(&parts) > 10_000, "{}", colored(&parts));
 }
 
 #[test]

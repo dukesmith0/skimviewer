@@ -25,7 +25,7 @@ pub struct Anchor {
 /// The roomiest areas come first.
 pub fn anchors(ids: &Ids, key: impl Fn((u32, u32)) -> (u32, u32)) -> Vec<Anchor> {
     let (width, count) = (ids.width as usize, ids.data.len());
-    let keys: Vec<Option<(u32, u32)>> = ids.data.iter().map(|id| id.map(&key)).collect();
+    let keys: Vec<Option<(u32, u32)>> = ids.iter().map(|id| id.map(&key)).collect();
 
     // Distance to the border, spread from the top left and then from the bottom right.
     let mut room = vec![0_i32; count];
@@ -291,7 +291,7 @@ mod tests {
     use super::*;
 
     fn ids(rows: &[&str]) -> Ids {
-        let data = rows.iter().flat_map(|r| r.bytes()).map(|b| (b != b'.').then(|| (u32::from(b), 7))).collect();
+        let data = rows.iter().flat_map(|r| r.bytes()).map(|b| if b == b'.' { [0; 2] } else { [u32::from(b) + 1, 8] }).collect();
         Ids { width: rows[0].len() as u32, height: rows.len() as u32, data }
     }
 
@@ -311,7 +311,7 @@ mod tests {
         let found = anchors(&picture, |id| id);
         assert_eq!(found.len(), 4);
         for a in &found {
-            assert_eq!(picture.data[(a.y * 10 + a.x) as usize], Some(a.key), "{a:?}");
+            assert_eq!(picture.data[(a.y * 10 + a.x) as usize], [a.key.0 + 1, a.key.1 + 1], "{a:?}");
         }
         let c = found.iter().find(|a| a.key.0 == u32::from(b'c')).unwrap();
         assert_eq!((c.x, c.y, c.room), (4, 8, 1), "the middle of the strip");
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn anchors_can_be_asked_for_whole_bodies() {
         let mut picture = ids(&["aaaa"]);
-        picture.data[2] = Some((97, 8));
+        picture.data[2] = [98, 9];
         assert_eq!(anchors(&picture, |id| id).len(), 2);
         assert_eq!(anchors(&picture, |(body, _)| (body, 0)).len(), 1);
     }

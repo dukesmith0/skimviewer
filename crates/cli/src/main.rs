@@ -1,6 +1,6 @@
 //! `skimview`: pictures and facts from STEP files, for people, scripts and AI assistants.
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::model::{Id, Model};
@@ -35,7 +35,7 @@ enum Command {
 #[derive(Args)]
 struct Render {
     file: PathBuf,
-    /// Where to write the PNG
+    /// Where to write the picture. The name must end in .png
     #[arg(short, long)]
     output: PathBuf,
     /// A straight view, or iso
@@ -50,8 +50,9 @@ struct Render {
     /// Width and height in pixels
     #[arg(long, value_name = "WxH", value_parser = size, default_value = "1024x1024")]
     size: (u32, u32),
-    #[arg(long, value_enum, default_value_t = Look::Solid)]
-    style: Look,
+    /// Transparent shows what is inside
+    #[arg(long, value_parser = ["solid", "transparent"], default_value = "solid")]
+    style: String,
     /// Leave these bodies out
     #[arg(long, value_name = "ID,...", value_delimiter = ',')]
     hide: Vec<Id>,
@@ -61,12 +62,6 @@ struct Render {
     /// Draw these bodies, faces or edges in orange
     #[arg(long, value_name = "ID,...", value_delimiter = ',')]
     highlight: Vec<Id>,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Look {
-    Solid,
-    Transparent,
 }
 
 fn angles(text: &str) -> Result<(f64, f64), String> {
@@ -101,9 +96,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn open(file: &Path) -> Result<Model, String> {
+fn open(file: &Path) -> Result<(Model, Scene), String> {
     let model = load::open(file, false, &mut |_| ())?;
-    match model.failed_faces() {
+    let scene = Scene::of(&model);
+    match shot::failed_faces(&model, &scene).len() {
         0 => {}
         1 => eprintln!("warning: 1 face could not be displayed"),
         n => eprintln!("warning: {n} faces could not be displayed"),
@@ -112,21 +108,37 @@ fn open(file: &Path) -> Result<Model, String> {
         0 => {}
         n => eprintln!("warning: {n} parts are in other files, or have no shape, and are missing"),
     }
-    Ok(model)
+    Ok((model, scene))
 }
 
-/// Someone reading our output may stop early, as `| head` does. That is not an error.
-fn print(text: &str) {
-    let _ = writeln!(std::io::stdout(), "{text}");
+fn print(text: &str) -> Result<(), String> {
+    match writeln!(std::io::stdout(), "{text}") {
+        // Someone reading our output may stop early, as `| head` does.
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("cannot write the result: {e}")),
+        _ => Ok(()),
+    }
 }
 
-fn print_json(value: &Value) {
-    print(&serde_json::to_string_pretty(value).expect("JSON values can always be written"));
+fn print_json(value: &Value) -> Result<(), String> {
+    print(&serde_json::to_string_pretty(value).expect("JSON values can always be written"))
+}
+
+/// Writes beside the old file and then takes its place, so that a full disk never leaves half a file.
+fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.part", std::process::id()));
+    let part = path.with_file_name(name);
+    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 fn render(args: &Render, json: bool) -> Result<(), String> {
-    let cannot_write = |e: std::io::Error| format!("cannot write {}: {e}", args.output.display());
-    // Before the long part, not after it.
+    // Before the long part, not after it. The ending also keeps a slip of the hand from replacing a model by its picture.
+    if args.output.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+        return Err(format!("cannot write {}: choose a name that ends in .png", args.output.display()));
+    }
     let folder = args.output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if !folder.is_dir() {
         return Err(format!("cannot write {}: there is no folder {}", args.output.display(), folder.display()));
@@ -136,10 +148,7 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
         fit: args.fit.clone(),
         width: args.size.0,
         height: args.size.1,
-        style: match args.style {
-            Look::Solid => Style::Solid,
-            Look::Transparent => Style::Transparent,
-        },
+        style: if args.style == "transparent" { Style::Transparent } else { Style::Solid },
         hide: args.hide.clone(),
         isolate: args.isolate.clone(),
         highlight: args.highlight.clone(),
@@ -150,14 +159,13 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
         let model = open(&args.file);
         (renderer.join().expect("no panic"), model)
     });
-    let (mut renderer, model) = (renderer.map_err(shot::graphics)?, model?);
-    let mut scene = Scene::of(&model);
+    let (mut renderer, (model, mut scene)) = (renderer.map_err(shot::graphics)?, model?);
     let (image, mut facts) = shot::take(&mut renderer, &model, &mut scene, &shot, json)?;
     let bytes = render::png(&image).map_err(|e| e.to_string())?;
-    std::fs::write(&args.output, bytes).map_err(cannot_write)?;
+    save(&args.output, &bytes)?;
     if json {
-        facts["image"] = json!(args.output);
-        print_json(&facts);
+        facts["image"] = json!(args.output.to_string_lossy());
+        print_json(&facts)?;
     } else if let Some(hidden) = facts["hidden_in_file"].as_array().filter(|h| !h.is_empty() && args.isolate.is_empty()) {
         eprintln!("note: {} bodies are hidden in the file and were left out. Show them with --isolate", hidden.len());
     }
@@ -165,17 +173,17 @@ fn render(args: &Render, json: bool) -> Result<(), String> {
 }
 
 fn info(file: &Path, json: bool) -> Result<(), String> {
-    let model = open(file)?;
-    let scene = Scene::of(&model);
+    let (model, scene) = open(file)?;
     let facts = shot::info(&model, &scene);
     if json {
-        print_json(&facts);
-        return Ok(());
+        return print_json(&facts);
     }
+    // Names come from the file. Control characters in them could rewrite the terminal, and line breaks forge lines.
+    let safe = |text: &str| text.replace(char::is_control, " ");
     let mut out = String::new();
     let mut line = |label: &str, value: &str| {
         if !value.is_empty() {
-            out += &format!("{label:<14}{value}\n");
+            out += &format!("{label:<14}{}\n", safe(value));
         }
     };
     let f = &model.structure.file;
@@ -197,10 +205,24 @@ fn info(file: &Path, json: bool) -> Result<(), String> {
     line("Bodies", &format!("{} ({} different)", scene.instances.len(), model.structure.bodies.len()));
     for body in facts["bodies"].as_array().into_iter().flatten() {
         let path: Vec<&str> = body["path"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        out += &format!("  {:<7} {:>5} faces  {}\n", body["id"].as_str().unwrap_or(""), body["faces"], path.join(" / "));
+        out += &format!("  {:<7} {:>5} faces  {}\n", body["id"].as_str().unwrap_or(""), body["faces"], safe(&path.join(" / ")));
     }
-    // Names come from the file. Control characters in them could rewrite the terminal.
-    let safe: String = out.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect();
-    print(safe.trim_end());
-    Ok(())
+    print(out.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind_and_the_old_file_alone() {
+        let folder = std::env::temp_dir().join(format!("skimview save {}", std::process::id()));
+        std::fs::create_dir_all(folder.join("folder.png")).unwrap();
+        save(&folder.join("a.png"), b"old").unwrap();
+        save(&folder.join("a.png"), b"new").unwrap();
+        assert_eq!(std::fs::read(folder.join("a.png")).unwrap(), b"new");
+        assert!(save(&folder.join("folder.png"), b"no").unwrap_err().contains("cannot write"));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "no .part file is left");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

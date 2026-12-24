@@ -83,7 +83,14 @@ pub struct Image {
 pub struct Ids {
     pub width: u32,
     pub height: u32,
-    pub data: Vec<Option<(u32, u32)>>,
+    /// Body and face, both one higher than in `Id`. Zeros where there is nothing.
+    pub data: Vec<[u32; 2]>,
+}
+
+impl Ids {
+    pub fn iter(&self) -> impl Iterator<Item = Option<(u32, u32)>> {
+        self.data.iter().map(|&[body, face]| (body > 0).then(|| (body - 1, face - 1)))
+    }
 }
 
 #[repr(C)]
@@ -146,9 +153,10 @@ struct Prepared {
     highlight_count: u32,
     order: ID3D11Buffer,
     runs: Vec<Run>,
+    /// Positions on the graphics card are relative to this point.
     center: DVec3,
-    low: DVec3,
-    high: DVec3,
+    /// Around every visible body: its middle and radius.
+    balls: Vec<(DVec3, f64)>,
 }
 
 pub struct Scene {
@@ -161,6 +169,8 @@ pub struct Scene {
     waiting: BTreeSet<usize>,
     show: Show,
     prepared: Option<Prepared>,
+    /// What `loaded` and `prepared` belong to.
+    device: Option<ID3D11Device>,
 }
 
 impl Scene {
@@ -173,7 +183,7 @@ impl Scene {
         let show = Show { hidden: instances.iter().map(|i| i.hidden).collect(), ..Default::default() };
         let count = structure.bodies.len();
         let loaded = (0..count).map(|_| None).collect();
-        Self { placed, geometry: vec![None; count], bounds: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, instances }
+        Self { placed, geometry: vec![None; count], bounds: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, instances }
     }
 
     pub fn of(model: &Model) -> Self {
@@ -211,6 +221,20 @@ impl Scene {
 
     fn visible(&self) -> impl Iterator<Item = u32> {
         (0..self.instances.len() as u32).filter(|&i| !self.show.hidden[i as usize])
+    }
+
+    /// The size of a placed body, and whether it is exact. A turned body is measured by its triangles.
+    pub fn envelope(&self, instance: u32) -> Option<(DVec3, DVec3, bool)> {
+        let Instance { world, body, .. } = &self.instances[instance as usize];
+        // Moves and quarter turns: the box of the turned body is the turned box.
+        let exact = world.matrix3.to_cols_array().iter().all(|v| v.abs() < 1e-12 || (v.abs() - 1.).abs() < 1e-12);
+        let points: Vec<DVec3> = if exact {
+            self.points(&[Id::Body(instance)])
+        } else {
+            let g = self.geometry[*body].as_ref()?;
+            g.positions().iter().map(|p| world.transform_point3(g.origin() + DVec3::from(p.map(f64::from)))).collect()
+        };
+        extent(points).map(|(low, high)| (low, high, exact))
     }
 
     /// Corner points around everything that is shown, or around the bodies, faces and edges given.
@@ -284,6 +308,8 @@ struct Targets {
 struct Target {
     texture: ID3D11Texture2D,
     view: ID3D11RenderTargetView,
+    /// For the ones that a later step reads.
+    read: Option<ID3D11ShaderResourceView>,
 }
 
 /// Runs a Direct3D "create" call, which returns its result through a pointer.
@@ -363,6 +389,9 @@ impl Renderer {
         let rasterizer = D3D11_RASTERIZER_DESC {
             FillMode: D3D11_FILL_SOLID,
             CullMode: D3D11_CULL_NONE,
+            // Edges are as wide as a few pixels, so on a slope they would sink into their own faces. Moving slopes back,
+            // and not all edges forward, keeps what is behind a thin sheet hidden.
+            SlopeScaledDepthBias: 2.,
             DepthClipEnable: true.into(),
             MultisampleEnable: true.into(),
             ..Default::default()
@@ -399,6 +428,17 @@ impl Renderer {
                 targets: None,
             })
         }
+    }
+
+    /// The driver was updated, restarted or removed. Only a new `Renderer` can draw again.
+    pub fn lost(&self) -> bool {
+        // SAFETY: a plain question to the device.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// Gives back the memory for the last picture. The next one takes a little longer.
+    pub fn forget_picture(&mut self) {
+        self.targets = None;
     }
 
     fn buffer<T: Pod>(&self, data: &[T], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
@@ -483,13 +523,21 @@ impl Renderer {
         Ok(())
     }
 
-    fn prepare(&self, scene: &mut Scene) -> Result<()> {
-        if scene.prepared.is_some() {
+    fn prepare(&self, scene: &mut Scene, camera: &Camera) -> Result<()> {
+        if scene.device.as_ref() != Some(&self.device) {
+            scene.device = Some(self.device.clone());
+            scene.loaded.fill_with(|| None);
+            scene.waiting = (0..scene.geometry.len()).filter(|&b| scene.geometry[b].is_some()).collect();
+            scene.prepared = None;
+        }
+        // The card counts in 32 bits: seven digits, so a point is only good for pictures not too far away from it.
+        let good = |center: DVec3| center.distance(camera.target) <= camera.height * 1000.;
+        if scene.prepared.as_ref().is_some_and(|p| good(p.center)) {
             return Ok(());
         }
         self.upload(scene)?;
-        let (low, high) = extent(scene.points(&[])).unwrap_or((DVec3::ZERO, DVec3::ONE));
-        let center = (low + high) / 2.;
+        let middle = extent(scene.points(&[])).map_or(DVec3::ZERO, |(low, high)| (low + high) / 2.);
+        let center = if good(middle) { middle } else { camera.target };
         let mut state = vec![if scene.show.colors == Colors::Parts { 8 } else { 0 }; scene.instances.len()];
         let mut highlights: Vec<[u32; 2]> = Vec::new();
         for id in &scene.show.highlighted {
@@ -526,6 +574,13 @@ impl Renderer {
                 pad: [0; 2],
             };
         }
+        let ball = |i: u32| {
+            let instance = &scene.instances[i as usize];
+            let (low, high) = scene.bounds[instance.body]?;
+            let (low, high) = extent(corners(low, high).map(|p| instance.world.transform_point3(p)))?;
+            Some(((low + high) / 2., low.distance(high) / 2.))
+        };
+        let balls = scene.visible().filter_map(ball).collect();
         let mut order: Vec<u32> = Vec::new();
         let mut runs = Vec::new();
         for (body, placed) in scene.placed.iter().enumerate().filter(|(b, _)| scene.loaded[*b].is_some()) {
@@ -543,8 +598,7 @@ impl Renderer {
             order: self.buffer(&order, D3D11_BIND_VERTEX_BUFFER)?,
             runs,
             center,
-            low,
-            high,
+            balls,
         });
         Ok(())
     }
@@ -571,7 +625,10 @@ impl Renderer {
         let texture = self.texture(width, height, samples, format, (D3D11_BIND_RENDER_TARGET | extra).0 as u32)?;
         // SAFETY: without a description the view takes the texture's own format and size.
         let view = made(|o| unsafe { self.device.CreateRenderTargetView(&texture, None, Some(o)) })?;
-        Ok(Target { texture, view })
+        let readable = extra == D3D11_BIND_SHADER_RESOURCE;
+        // SAFETY: as above.
+        let read = readable.then(|| made(|o| unsafe { self.device.CreateShaderResourceView(&texture, None, Some(o)) })).transpose()?;
+        Ok(Target { texture, view, read })
     }
 
     fn depth(&self, width: u32, height: u32, samples: u32) -> Result<ID3D11DepthStencilView> {
@@ -605,7 +662,7 @@ impl Renderer {
 
     /// Draws the picture. Get it with `image`, or use the texture that is returned.
     pub fn draw(&mut self, scene: &mut Scene, view: &View) -> Result<ID3D11Texture2D> {
-        self.prepare(scene)?;
+        self.prepare(scene, &view.camera)?;
         self.targets(view)?;
         let prepared = scene.prepared.as_ref().expect("prepared above");
         let targets = self.targets.as_ref().expect("made above");
@@ -638,8 +695,7 @@ impl Renderer {
                 c.OMSetRenderTargets(Some(&color), None);
                 c.OMSetDepthStencilState(&self.depth_off, 0);
                 c.OMSetBlendState(&self.over, None, u32::MAX);
-                let read = |t: &Target| made(|o| self.device.CreateShaderResourceView(&t.texture, None, Some(o))).map(Some);
-                c.PSSetShaderResources(0, Some(&[read(sum)?, read(hidden)?]));
+                c.PSSetShaderResources(0, Some(&[sum.read.clone(), hidden.read.clone()]));
                 c.IASetInputLayout(None);
                 c.VSSetShader(&self.screen_vs, None);
                 c.PSSetShader(&self.blend_ps, None);
@@ -647,7 +703,7 @@ impl Renderer {
                 c.PSSetShaderResources(0, Some(&[None, None]));
             }
             if view.edges || scene.show.highlighted.iter().any(|id| matches!(id, Id::Edge(..))) {
-                self.set_frame(prepared, scene, view, 0);
+                self.set_frame(prepared, scene, view, u32::from(!view.edges));
                 c.OMSetRenderTargets(Some(&color), &targets.depth);
                 c.OMSetDepthStencilState(&self.depth_read, 0);
                 c.OMSetBlendState(&self.over, None, u32::MAX);
@@ -661,7 +717,7 @@ impl Renderer {
 
     /// Which body and face is visible at each pixel. Transparent bodies count as solid.
     pub fn ids(&mut self, scene: &mut Scene, view: &View) -> Result<Ids> {
-        self.prepare(scene)?;
+        self.prepare(scene, &view.camera)?;
         let prepared = scene.prepared.as_ref().expect("prepared above");
         let (width, height) = (view.width, view.height);
         let target = self.target(width, height, 1, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_FLAG(0))?;
@@ -679,32 +735,31 @@ impl Renderer {
             self.surfaces(scene, prepared, &self.id_ps);
             c.OMSetRenderTargets(None, None);
         }
-        let bytes = self.read(&target.texture, width, height, 8, DXGI_FORMAT_R32G32_UINT)?;
-        let pixels = bytes.chunks_exact(8).map(|p| {
-            let [body, face]: [u32; 2] = bytemuck::pod_read_unaligned(p);
-            (body > 0).then(|| (body - 1, face - 1))
-        });
-        Ok(Ids { width, height, data: pixels.collect() })
+        Ok(Ids { width, height, data: self.read(&target.texture, width, height, DXGI_FORMAT_R32G32_UINT)? })
     }
 
     /// The picture that `draw` made last.
     pub fn image(&self) -> Result<Image> {
         let t = self.targets.as_ref().ok_or_else(windows::core::Error::empty)?;
-        let rgba = self.read(&t.resolved, t.width, t.height, 4, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?;
+        let rgba = self.read(&t.resolved, t.width, t.height, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?;
         Ok(Image { width: t.width, height: t.height, rgba })
     }
 
-    fn read(&self, texture: &ID3D11Texture2D, width: u32, height: u32, pixel: usize, format: DXGI_FORMAT) -> Result<Vec<u8>> {
+    /// `T` is a pixel, or a part of one.
+    fn read<T: Pod>(&self, texture: &ID3D11Texture2D, width: u32, height: u32, format: DXGI_FORMAT) -> Result<Vec<T>> {
         let copy = self.texture(width, height, 1, format, 0)?;
-        let row = width as usize * pixel;
+        let pixel = if format == DXGI_FORMAT_R32G32_UINT { 8 } else { 4 };
+        let row = width as usize * pixel / size_of::<T>();
         let mut out = Vec::with_capacity(row * height as usize);
         // SAFETY: Map gives `height` rows of `RowPitch` bytes, of which the first `row` are pixels, until Unmap.
+        // They start at a multiple of 16 bytes.
         unsafe {
             self.context.CopyResource(&copy, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             for y in 0..height as usize {
-                out.extend_from_slice(std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize), row));
+                let start = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
+                out.extend_from_slice(std::slice::from_raw_parts(start.cast::<T>(), row));
             }
             self.context.Unmap(&copy, 0);
         }
@@ -726,13 +781,14 @@ impl Renderer {
     unsafe fn set_frame(&self, prepared: &Prepared, scene: &Scene, view: &View, pass: u32) {
         let camera = &view.camera;
         let pixels_per_mm = f64::from(view.height) / camera.height;
+        let (near, far) = camera.depths(prepared.balls.iter().copied(), view.aspect());
         let frame = Frame {
-            clip: camera.clip(prepared.center, prepared.low, prepared.high, view.aspect()).transpose(),
+            clip: camera.clip(prepared.center, (near, far), view.aspect()).transpose(),
             view: Mat4::from_mat3(DMat3::as_mat3(&camera.axes)),
             pixels: [view.width as f32, view.height as f32],
             pixels_per_mm: (pixels_per_mm / f64::from(view.scale)) as f32,
             edge_width: 1.3 * view.scale,
-            edge_bias: (1.5 * f64::from(view.scale) / pixels_per_mm / camera.depth_range(prepared.low, prepared.high)) as f32 + 1e-6,
+            edge_bias: (0.1 * f64::from(view.scale) / pixels_per_mm / (near - far)) as f32 + 1e-6,
             highlight_count: prepared.highlight_count,
             pass,
             finish: u32::from(scene.show.colors == Colors::Realistic),
@@ -752,11 +808,6 @@ impl Renderer {
             c.VSSetShader(&self.surface_vs, None);
             c.PSSetShader(pixel_shader, None);
             self.runs(scene, prepared, |body, run| {
-                let instances = Some(prepared.order.clone());
-                let [a, b, f] = &body.batch.vertices;
-                let buffers = [a.clone(), b.clone(), f.clone(), instances];
-                c.IASetVertexBuffers(0, 4, Some(buffers.as_ptr()), Some([12, 12, 4, 4].as_ptr()), Some([0; 4].as_ptr()));
-                c.IASetIndexBuffer(&body.batch.indices, DXGI_FORMAT_R32_UINT, 0);
                 c.DrawIndexedInstanced(body.indices, run.count, body.first_index, body.first_vertex, run.first);
             });
         }
@@ -770,7 +821,6 @@ impl Renderer {
             c.VSSetShader(&self.edge_vs, None);
             c.PSSetShader(&self.edge_ps, None);
             self.runs(scene, prepared, |body, run| {
-                c.IASetVertexBuffers(3, 1, Some(&Some(prepared.order.clone())), Some(&4), Some(&0));
                 c.DrawInstanced(body.segments * 6, run.count, 0, run.first);
             });
         }
@@ -783,8 +833,14 @@ impl Renderer {
             if bound.is_none_or(|b| !Arc::ptr_eq(b, &body.batch)) {
                 let [colors, points, segments] = body.batch.tables.clone();
                 let tables = [prepared.instances.clone(), prepared.highlights.clone(), colors, points, segments];
-                // SAFETY: the views belong to this device.
-                unsafe { self.context.VSSetShaderResources(0, Some(&tables)) };
+                let [positions, normals, faces] = body.batch.vertices.clone();
+                let buffers = [positions, normals, faces, Some(prepared.order.clone())];
+                // SAFETY: all of them belong to this device, and the strides match the layouts.
+                unsafe {
+                    self.context.VSSetShaderResources(0, Some(&tables));
+                    self.context.IASetVertexBuffers(0, 4, Some(buffers.as_ptr()), Some([12, 12, 4, 4].as_ptr()), Some([0; 4].as_ptr()));
+                    self.context.IASetIndexBuffer(&body.batch.indices, DXGI_FORMAT_R32_UINT, 0);
+                }
                 bound = Some(&body.batch);
             }
             draw(body, run);

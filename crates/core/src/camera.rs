@@ -50,13 +50,21 @@ impl Camera {
         }
     }
 
-    /// From mm, measured from `center`, to Direct3D clip space. `low` and `high` are the corners of what is to be seen.
-    pub fn clip(&self, center: DVec3, low: DVec3, high: DVec3, aspect: f64) -> Mat4 {
-        let depths = corners(low, high).map(|p| self.axes.z_axis.dot(p - self.target));
-        let far = depths.iter().copied().fold(f64::INFINITY, f64::min);
-        let near = depths.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let margin = (near - far) * 0.01 + self.height * 0.01;
-        let (near, far) = (near + margin, far - margin);
+    /// How far the balls inside the picture reach toward the viewer and away, in mm from the target.
+    pub fn depths(&self, balls: impl IntoIterator<Item = (DVec3, f64)>, aspect: f64) -> (f64, f64) {
+        let half = self.height / 2.;
+        let (near, far) = balls.into_iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(near, far), (middle, radius)| {
+            let p = self.axes.transpose() * (middle - self.target);
+            let outside = p.x.abs() - radius > half * aspect || p.y.abs() - radius > half;
+            if outside { (near, far) } else { (near.max(p.z + radius), far.min(p.z - radius)) }
+        });
+        let (near, far) = if near >= far { (near, far) } else { (0., 0.) }; // nothing in the picture
+        let margin = (near - far + self.height) * 0.01;
+        (near + margin, far - margin)
+    }
+
+    /// From mm, measured from `center`, to Direct3D clip space. `near` and `far` as `depths` gives them.
+    pub fn clip(&self, center: DVec3, (near, far): (f64, f64), aspect: f64) -> Mat4 {
         let shift = center - self.target;
         let row = |axis: DVec3, scale: f64, offset: f64| {
             let r = axis * scale;
@@ -72,12 +80,6 @@ impl Camera {
         .transpose()
     }
 
-    /// The depth that `clip` spreads over 0 to 1, in mm.
-    pub fn depth_range(&self, low: DVec3, high: DVec3) -> f64 {
-        let size = (high - low).abs();
-        let depth = self.axes.z_axis.abs().dot(size);
-        depth * 1.02 + self.height * 0.02
-    }
 }
 
 pub fn corners(low: DVec3, high: DVec3) -> [DVec3; 8] {
@@ -121,7 +123,7 @@ mod tests {
             for aspect in [0.5, 1., 3.] {
                 let mut camera = Camera::named(name).unwrap();
                 camera.fit(corners(low, high), aspect);
-                let clip = camera.clip(low, low, high, aspect);
+                let clip = camera.clip(low, camera.depths([around(low, high)], aspect), aspect);
                 let seen: Vec<Vec3> = corners(low, high).iter().map(|&p| clip.project_point3((p - low).as_vec3())).collect();
                 let most = seen.iter().map(|p| p.x.abs().max(p.y.abs())).fold(0., f32::max);
                 assert!((most - 0.9).abs() < 1e-3, "{name} {aspect}: {most}");
@@ -130,12 +132,25 @@ mod tests {
         }
     }
 
+    fn around(low: DVec3, high: DVec3) -> (DVec3, f64) {
+        ((low + high) / 2., low.distance(high) / 2.)
+    }
+
+    #[test]
+    fn depths_ignore_what_is_outside_the_picture() {
+        let camera = Camera { height: 10., ..Camera::named("front").unwrap() };
+        let near = camera.depths([(DVec3::ZERO, 1.)], 1.);
+        assert!(near.0 > 1. && near.0 < 1.2 && near.1 == -near.0);
+        assert_eq!(camera.depths([(DVec3::ZERO, 1.), (DVec3::new(1e6, 1e6, 0.), 1.)], 1.), near);
+        assert!(camera.depths([(DVec3::X * 1e6, 1.)], 1.).0 > 0., "an empty picture still has a depth");
+    }
+
     #[test]
     fn nearer_points_have_smaller_depth() {
         let (low, high) = (DVec3::ZERO, DVec3::ONE);
         let mut camera = Camera::named("front").unwrap();
         camera.fit(corners(low, high), 1.);
-        let clip = camera.clip(DVec3::ZERO, low, high, 1.);
+        let clip = camera.clip(DVec3::ZERO, camera.depths([around(low, high)], 1.), 1.);
         assert!(clip.project_point3(Vec3::ZERO).z < clip.project_point3(Vec3::Y).z);
     }
 

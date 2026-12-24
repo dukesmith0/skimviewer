@@ -793,7 +793,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     let reach = f64::from(app.scale) * 7.;
     let found = pick(app, renderer, pixel, (4. * app.scale) as u32);
     if exactly_there {
-        return found.map(|p| Item::Point(p.point, Basis::Fitted));
+        return found.map(|p| Item::Point(p.point, Basis::Sampled));
     }
     let view = app.view();
     let toward = view.camera.axes.z_axis;
@@ -834,7 +834,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
         let near_enough = (3. * reach / pixels_per_mm / world.matrix3.x_axis.length()) as f32;
         // shortcut: looks at every corner, 3 ms for a million triangles. A grid, if that is ever felt
         let corners = g.positions().iter().map(|&p| Vec3::from(p)).filter(|p| p.distance_squared(there) <= near_enough * near_enough);
-        let corners = corners.map(|p| world.transform_point3(g.origin() + p.as_dvec3())).map(|p| (3, away(p), Item::Point(p, Basis::Fitted), p));
+        let corners = corners.map(|p| world.transform_point3(g.origin() + p.as_dvec3())).map(|p| (3, away(p), Item::Point(p, Basis::Sampled), p));
         near.extend(corners.min_by(|a, b| a.1.total_cmp(&b.1)));
     }
     // The center of a hole is in the air, so it can belong to any circle that is in view.
@@ -858,7 +858,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     let mut seen = |p: DVec3| pick(app, renderer, view.camera.pixel(p, view.width, view.height), 2).is_none_or(|front| (front.point - p).dot(toward) * pixels_per_mm < 4.);
     let best = near.into_iter().take(8).find(|n| seen(n.3)).map(|n| n.2);
     // There is no distance to the whole of a mesh, so a click on it means that point.
-    best.or(found.map(|p| if mesh && matches!(p.id, Id::Body(_)) { Item::Point(p.point, Basis::Fitted) } else { Item::Whole(p.id) }))
+    best.or(found.map(|p| if mesh && matches!(p.id, Id::Body(_)) { Item::Point(p.point, Basis::Sampled) } else { Item::Whole(p.id) }))
 }
 
 /// For everything that is selected.
@@ -1383,7 +1383,7 @@ mod tests {
         me.hold(Modifiers::SHIFT);
         me.click(at(&me, dvec3(low.x + 3., low.y, low.z + 7.)), PointerButton::Primary);
         me.hold(Modifiers::NONE);
-        assert!(matches!(me.app.measurement.items[..], [_, Item::Point(_, Basis::Fitted)]));
+        assert!(matches!(me.app.measurement.items[..], [_, Item::Point(_, Basis::Sampled)]));
         assert!(me.seen.iter().any(|s| s.0.starts_with("about 8.5")), "{:?}", me.seen);
 
         me.click(pos2(300., 60.), PointerButton::Primary); // beside the model

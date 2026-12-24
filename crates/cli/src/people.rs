@@ -1,0 +1,109 @@
+//! Answers as text, for people. Scripts and assistants get the same as JSON.
+
+use serde_json::{Map, Value};
+use skimview_core::annotate::number;
+
+/// What every answer says. People see the units beside the numbers, and what is wrong as warnings.
+const SKIPPED: [&str; 5] = ["schema", "hash", "units", "warnings", "failed_faces"];
+
+pub fn text(facts: &Value) -> String {
+    let mut out = String::new();
+    let units = facts["units"].as_str().unwrap_or("");
+    let fields = facts.as_object().into_iter().flatten().filter(|(name, _)| !SKIPPED.contains(&name.as_str()));
+    block(fields, units, 0, &mut out);
+    out.trim_end().into()
+}
+
+fn block<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Value)>, units: &str, indent: usize, out: &mut String) {
+    for (name, value) in fields {
+        let label = label(name);
+        match value {
+            Value::Object(fields) => {
+                *out += &format!("{:indent$}{label}\n", "");
+                block(fields, units, indent + 2, out);
+            }
+            Value::Array(list) if list.first().is_some_and(Value::is_object) => {
+                *out += &format!("{:indent$}{label}\n", "");
+                list.iter().filter_map(Value::as_object).for_each(|o| *out += &format!("{:indent$}  {}\n", "", line(o, units)));
+            }
+            _ => *out += &format!("{:indent$}{label:<18}{}\n", "", plain(name, value, units)),
+        }
+    }
+}
+
+/// One entry of a list, with its ID in front.
+fn line(fields: &Map<String, Value>, units: &str) -> String {
+    let mut out: Vec<String> = ["id", "ids"].iter().filter_map(|k| fields.get(*k)).map(|v| format!("{:<10}", plain("", v, units))).collect();
+    out.extend(fields.iter().filter(|(k, _)| !matches!(k.as_str(), "id" | "ids")).map(|(k, v)| format!("{} {}", label(k), plain(k, v, units))));
+    out.join("  ")
+}
+
+fn plain(name: &str, value: &Value, units: &str) -> String {
+    let one = |value: &Value| match value {
+        // Names come from the file. Control characters in them could rewrite the terminal, and line breaks forge lines.
+        Value::String(text) => text.replace(char::is_control, " "),
+        Value::Number(n) => number(n.as_f64().unwrap_or(f64::NAN), 6),
+        Value::Object(fields) => line(fields, units),
+        other => other.to_string(),
+    };
+    match value {
+        Value::Array(list) => list.iter().map(one).collect::<Vec<_>>().join(if name == "size" { " x " } else { ", " }) + &unit(name, units),
+        Value::Number(_) => one(value) + &unit(name, units),
+        _ => one(value),
+    }
+}
+
+fn label(name: &str) -> String {
+    name.trim_end_matches("_degrees").trim_end_matches("_kg").replace('_', " ")
+}
+
+fn unit(name: &str, units: &str) -> String {
+    let last = name.rsplit('_').next().unwrap_or("");
+    match last {
+        "degrees" => "°".into(),
+        "area" => format!(" {units}²"),
+        "volume" => format!(" {units}³"),
+        "kg" => " kg".into(),
+        "size" | "low" | "middle" | "point" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
+        _ => String::new(),
+    }
+}
+
+/// What people have to know before they trust the answer. `all`: nobody chose which bodies to see.
+pub fn complaints(facts: &Value, all: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    match facts["failed_faces"]["count"].as_u64() {
+        None => {}
+        Some(1) => out.push("warning: 1 face could not be displayed".into()),
+        Some(n) => out.push(format!("warning: {n} faces could not be displayed")),
+    }
+    out.extend(facts["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|w| format!("warning: {w}")));
+    if let Some(ids) = facts["section"]["left_open"].as_str() {
+        out.push(format!("warning: the cut is not filled, because the surface has holes: {ids}"));
+    }
+    if let (true, Some(ids)) = (all, facts["hidden_in_file"].as_str()) {
+        out.push(format!("note: hidden in the file, and left out: {ids}. Show them with --isolate"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn numbers_get_their_units_and_names_cannot_forge_lines() {
+        let facts = json!({ "units": "mm", "hash": "x", "area": 2.5, "angle_degrees": 90, "size": [1, 2, 3], "faces": [{ "id": "b1.f1", "name": "a\nb\u{1b}[2J", "axis": [0, 0, 1] }], "file": { "unit": "inch" } });
+        let expected = "angle             90°\narea              2.5 mm²\nfaces\n  b1.f1       axis 0, 0, 1  name a b [2J\nfile\n  unit              inch\nsize              1 x 2 x 3 mm";
+        assert_eq!(text(&facts), expected);
+    }
+
+    #[test]
+    fn what_a_picture_leaves_out_is_said() {
+        let facts = json!({ "hidden_in_file": "b4, b7", "section": { "left_open": "b2" }, "failed_faces": { "count": 3 }, "warnings": ["3 open edges"] });
+        assert_eq!(complaints(&facts, true).len(), 4);
+        assert_eq!(complaints(&facts, false).len(), 3);
+        assert!(complaints(&json!({ "visible": "b1" }), true).is_empty());
+    }
+}

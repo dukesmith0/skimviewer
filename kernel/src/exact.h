@@ -10,6 +10,12 @@
 // Or "c3.5:0,0,1,10", which is line 5 of the outline where the plane z = 10 cuts body 3.
 std::string distance(const std::filesystem::path& exact, const std::wstring& first, const std::wstring& second, const std::wstring& place);
 
+// The volume, area and center of mass of every body, as JSON. Each is worked out twice, the second time with more care,
+// because OCCT's own estimate of its error can be 400 times too small. "closed" says whether the faces enclose
+// something: each edge has a face on both sides, and all of them agree on where the material is. A body whose geometry
+// does not make sense is null.
+std::string masses(const std::filesystem::path& exact);
+
 // Sends the outline of each cut, written "3:0,0,1,10". The numbers of the lines are the same every time. An outline is
 // empty if the plane is beside the body. If it could not be worked out, it is empty and not at the fine stage.
 void outlines(const std::filesystem::path& exact, const std::vector<std::wstring>& cuts);

@@ -19,6 +19,8 @@ const MAGIC: [u8; 8] = *b"SKIMCACH";
 pub const EXTENSION: &str = "skim";
 /// The repaired exact geometry, in OCCT's binary format, for measurements that need the kernel.
 pub const EXACT: &str = "brep";
+/// Volumes and centers of mass, once somebody has asked for them.
+pub const MASS: &str = "mass";
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -132,7 +134,7 @@ impl Cache {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
         entries
             .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION || x == EXACT || x == "tmp"))
+            .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION || x == EXACT || x == MASS || x == "tmp"))
             .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())))
             .collect()
     }
@@ -171,7 +173,7 @@ impl Cache {
     }
 }
 
-fn digest(contents: impl io::Read) -> io::Result<[u8; 32]> {
+pub(crate) fn digest(contents: impl io::Read) -> io::Result<[u8; 32]> {
     let mut hash = blake3::Hasher::new();
     hash.update_reader(contents)?;
     Ok(hash.finalize().into())

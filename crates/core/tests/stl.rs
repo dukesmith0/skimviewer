@@ -3,12 +3,14 @@
 mod common;
 
 use common::model;
-use glam::DVec3;
+use glam::{DAffine3, DVec3, dvec3};
+use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
-use skimview_core::measure::{self, Filter, Item};
+use skimview_core::mass::{self, Mass};
+use skimview_core::measure::{self, Basis, Filter, Item};
 use skimview_core::model::{FINE, Id, Model};
 use skimview_core::render::Scene;
-use skimview_core::{shot, stl};
+use skimview_core::{inspect, shot, stl};
 use std::path::PathBuf;
 
 /// A file of its own for each test. Gone when the test is over.
@@ -30,6 +32,14 @@ impl Drop for File {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+fn masses(model: &Model) -> Vec<Mass> {
+    mass::of(&|| panic!("triangles need no kernel"), "none.stl".as_ref(), model, &|| true).unwrap()
+}
+
+fn summary(model: &Model) -> serde_json::Value {
+    inspect::summary(model, &Scene::of(model), &Matter { masses: &masses(model), density: None })
 }
 
 fn block() -> Vec<u8> {
@@ -107,11 +117,67 @@ fn a_hole_is_reported() {
     let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) - 1;
     bytes[80..84].copy_from_slice(&count.to_le_bytes());
     let mut model = File::new("hole", &bytes).open();
-    assert_eq!((model.warnings(), &shot::info(&model, &Scene::of(&model), 0..9)["mesh"]["closed"]), (vec![], &serde_json::Value::Null), "nobody has looked");
+    assert_eq!((model.warnings(), &summary(&model)["mesh"]["closed"]), (vec![], &serde_json::Value::Null), "nobody has looked");
     model.find_edges().unwrap();
     assert_eq!(model.warnings(), ["3 open edges"]);
-    let facts = shot::info(&model, &Scene::of(&model), 0..9);
-    assert_eq!((facts["mesh"]["open_edges"].as_u64(), facts["mesh"]["closed"].as_bool(), facts["warnings"][0].as_str()), (Some(3), Some(false), Some("3 open edges")));
+    let facts = summary(&model);
+    assert_eq!((facts["mesh"]["open_edges"].as_u64(), facts["mesh"]["closed"].as_bool()), (Some(3), Some(false)));
+}
+
+/// The block is 10 x 20 x 30 mm around the origin.
+#[test]
+fn only_a_closed_mesh_has_a_volume() {
+    let whole = |bytes: &[u8]| masses(&File::new("volume", bytes).open()).remove(0);
+    let near = |mass: &Mass, volume: f64, center: DVec3| {
+        let solid = mass.solid.clone().unwrap();
+        assert!((solid.volume / volume - 1.).abs() < 1e-6 && solid.center.distance(center) < 1e-4, "{solid:?}");
+        assert!((mass.area.clone().unwrap() / 2200. - 1.).abs() < 1e-6 && mass.basis == Basis::Sampled);
+    };
+    near(&whole(&block()), 6000., DVec3::ZERO);
+
+    // Moved far away, and with two corners of each triangle swapped, so that all of them face inward.
+    let changed = |change: &dyn Fn(usize, &mut [[f32; 3]])| {
+        let mut bytes = block();
+        for (i, record) in bytes[84..].as_chunks_mut::<50>().0.iter_mut().enumerate() {
+            let mut corners: [[f32; 3]; 3] = bytemuck::pod_read_unaligned(&record[12..48]);
+            change(i, &mut corners);
+            record[12..48].copy_from_slice(bytemuck::bytes_of(&corners));
+        }
+        bytes
+    };
+    near(&whole(&changed(&|_, t| t.iter_mut().for_each(|c| c[0] += 10_000.))), 6000., dvec3(10_000., 0., 0.));
+    near(&whole(&changed(&|_, t| t.swap(1, 2))), 6000., DVec3::ZERO);
+
+    let refused = |bytes: &[u8], why: &str| {
+        let mass = whole(bytes);
+        assert!(mass.area.is_ok() && mass.solid.as_ref().unwrap_err().contains(why), "{mass:?}");
+    };
+    refused(&changed(&|i, t| if i == 0 { t.swap(1, 2) }), "do not agree on which side is out");
+    refused(&changed(&|i, t| if i == 0 { t[2] = t[1] }), "has holes");
+    refused(&changed(&|i, t| if i == 0 { t[0][0] = f32::NAN }), "could not be read");
+    let twice = {
+        let mut bytes = block();
+        bytes.extend(block().split_off(84));
+        bytes[80..84].copy_from_slice(&24u32.to_le_bytes());
+        bytes
+    };
+    refused(&twice, "more than two triangles");
+}
+
+/// A unit makes the body larger, and an assembly can turn it.
+#[test]
+fn a_placed_body_has_its_volume_there() {
+    let mut model = File::new("placed", &block()).open();
+    model.structure.set_units(Some("in")).unwrap();
+    let facts = summary(&model);
+    let got = |name: &str| facts["whole"][name].as_f64().unwrap();
+    assert!((got("volume") / (6000. * 25.4f64.powi(3)) - 1.).abs() < 1e-6 && (got("area") / (2200. * 25.4 * 25.4) - 1.).abs() < 1e-6, "{facts}");
+
+    let turned = DAffine3 { translation: dvec3(100., 0., 0.), ..DAffine3::from_rotation_z(1.) };
+    let step = common::placed("block", &[turned]);
+    let mass = Mass { area: Ok(2200.), solid: Ok(mass::Solid { volume: 6000., center: dvec3(1., 0., 0.) }), basis: Basis::Exact };
+    let solid = mass.placed(&Scene::of(&step).instances[0]).solid.unwrap();
+    assert!((solid.volume - 6000.).abs() < 1e-6 && solid.center.distance(dvec3(100. + 1f64.cos(), 1f64.sin(), 0.)) < 1e-9, "{solid:?}");
 }
 
 #[test]
@@ -124,30 +190,32 @@ fn missing_triangles_are_always_reported() {
     assert_eq!(model.warnings().len(), 2, "and leaves a hole");
 }
 
-fn values(model: &Model, items: &[&str]) -> Vec<(String, f64, String, String)> {
+fn report(model: &Model, items: &[&str]) -> serde_json::Value {
     let items: Vec<Item> = items.iter().map(|i| i.parse().unwrap()).collect();
-    let facts = measure::report("none.stl".as_ref(), model, &Scene::of(model), &items, &|| true).unwrap();
-    let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
-    facts["values"].as_array().unwrap().iter().map(|v| (text(&v["name"]), v["value"].as_f64().unwrap(), text(&v["unit"]), text(&v["basis"]))).collect()
+    measure::report("none.stl".as_ref(), model, &Scene::of(model), &items, &|| true).unwrap()
 }
 
 #[test]
 fn numbers_have_no_unit_until_somebody_says_it() {
     let mut model = File::new("units", &block()).open();
-    let size = |model: &Model| values(model, &["b1"]).into_iter().map(|v| (v.1.round(), v.2)).collect::<Vec<_>>();
-    let expected = |numbers: [f64; 4], unit: &str| [unit, unit, unit, &format!("{unit}²")].iter().zip(numbers).map(|(u, n)| (n, u.to_string())).collect::<Vec<_>>();
-    assert_eq!(size(&model), expected([10., 20., 30., 2200.], "file units"));
-    let facts = |model: &Model| shot::info(model, &Scene::of(model), 0..9);
-    assert_eq!((facts(&model)["units"].as_str(), facts(&model)["file"]["unit"].as_str()), (Some("file units"), Some("not stated in the file")));
-    assert_eq!((facts(&model)["envelope"]["exact"].as_bool(), facts(&model)["envelope"]["size"][2].as_f64()), (Some(false), Some(30.)));
+    let is = |model: &Model, numbers: [f64; 4], unit: &str| {
+        let facts = report(model, &["b1"]);
+        let got = [&facts["size"][0], &facts["size"][1], &facts["size"][2], &facts["area"]].map(|v| v.as_f64().unwrap());
+        assert!(got.iter().zip(numbers).all(|(a, b)| (a / b - 1.).abs() < 1e-6) && facts["basis"] == "sampled", "{facts}");
+        assert_eq!(model.structure.units(), unit);
+    };
+    is(&model, [10., 20., 30., 2200.], "file units");
+    let facts = |model: &Model| summary(model);
+    assert_eq!(facts(&model)["file"]["unit"], "not stated in the file");
+    assert_eq!((facts(&model)["envelope"]["basis"].as_str(), facts(&model)["envelope"]["size"][2].as_f64()), (Some("sampled"), Some(30.)));
 
     model.structure.set_units(Some("in")).unwrap();
-    assert_eq!(size(&model), expected([254., 508., 762., (2200f64 * 25.4 * 25.4).round()], "mm"));
+    is(&model, [254., 508., 762., 2200. * 25.4 * 25.4], "mm");
     assert_eq!(facts(&model)["file"]["unit"].as_str(), Some("in, as you said. The file does not state it"));
     model.structure.set_units(Some("mm")).unwrap();
-    assert_eq!(size(&model), expected([10., 20., 30., 2200.], "mm"));
+    is(&model, [10., 20., 30., 2200.], "mm");
     model.structure.set_units(None).unwrap();
-    assert_eq!(size(&model), expected([10., 20., 30., 2200.], "file units"));
+    is(&model, [10., 20., 30., 2200.], "file units");
 
     assert!(model.structure.set_units(Some("ft")).unwrap_err().contains("mm, cm, m, in"));
     let mut step = common::model("block");
@@ -176,15 +244,15 @@ fn distances_between_corners_and_edges() {
     let (first, start) = along(2).next().unwrap();
     let mut found: Vec<f64> = Vec::new();
     for (other, there) in along(2).skip(1) {
-        let values = values(&model, &[&first, &other]);
-        let get = |name: &str| values.iter().find(|v| v.0 == name).unwrap_or_else(|| panic!("no {name} in {values:?}")).clone();
+        let facts = report(&model, &[&first, &other]);
+        let get = |name: &str| facts[name].as_f64().unwrap_or_else(|| panic!("no {name} in {facts}"));
         let apart = (there - start).truncate().length();
-        assert!((get("distance").1 - apart).abs() < 1e-4 && (get("axis distance").1 - apart).abs() < 1e-4 && get("angle").1 == 0., "{values:?}");
-        assert_eq!(get("distance").3, "fitted", "an STL is never exact");
+        assert!((get("distance") - apart).abs() < 1e-4 && (get("axis_distance") - apart).abs() < 1e-4 && get("angle_degrees") == 0., "{facts}");
+        assert_eq!(facts["basis"], "sampled", "an STL is never exact");
         found.push(apart.round());
     }
     found.sort_by(f64::total_cmp);
     assert_eq!(found, [10., 20., 22.]);
-    let corners = values(&model, &["b1.e1.start", "b1.e1.end"]);
-    assert!([10., 20., 30.].contains(&corners[0].1), "{corners:?}");
+    let corners = report(&model, &["b1.e1.start", "b1.e1.end"]);
+    assert!([10., 20., 30.].contains(&corners["distance"].as_f64().unwrap()), "{corners}");
 }

@@ -79,46 +79,46 @@ fn an_assistant_can_look_at_a_model() {
     let mut session = Session::start(&fixtures());
     let tools = session.ask("tools/list", json!({}))["result"]["tools"].take();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool())).collect();
-    assert_eq!(names, [("find_faces", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true))]);
+    assert_eq!(names, [("find", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true))]);
 
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim"}));
-    assert_eq!((facts["body_count"].as_u64(), facts["units"].as_str()), (Some(6), Some("mm")));
-    let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim", "first_body": 2, "max_bodies": 2}));
-    assert_eq!((facts["bodies"][0]["id"].as_str(), facts["bodies"].as_array().unwrap().len()), (Some("b2"), 2));
-    assert!(facts["next"].as_str().unwrap().contains("first_body 4"));
+    assert_eq!((facts["bodies"].as_u64(), facts["units"].as_str()), (Some(6), Some("mm")));
+    let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim", "expand": "bodies", "from": 2, "limit": 2}));
+    assert_eq!((facts["list"][0]["id"].as_str(), facts["list"].as_array().unwrap().len()), (Some("b2"), 2));
+    assert_eq!(facts["omitted"]["next_from"], 4);
 
     // From a hole's radius to its ID, and from there to the distance between two.
-    let holes = session.facts("find_faces", json!({"file": "nested_assembly_colors.skim", "type": "cylinder", "body": "b2"}));
+    let holes = session.facts("find", json!({"file": "nested_assembly_colors.skim", "type": "cylinder", "body": "b2"}));
     let hole = holes["faces"][0].clone();
-    assert!(hole["id"].as_str().unwrap().starts_with("b2.f") && hole["basis"] == "exact" && hole["axis"].is_array(), "{hole}");
-    let same = session.facts("find_faces", json!({"file": "nested_assembly_colors.skim", "radius": hole["radius"]}));
-    assert!(same["face_count"].as_u64() > holes["face_count"].as_u64(), "{same}");
-    let size = session.facts("measure", json!({"file": "nested_assembly_colors.skim", "items": [hole["id"]]}));
-    assert_eq!((size["values"][1]["name"].as_str(), &size["values"][1]["value"], size["values"][1]["unit"].as_str()), (Some("radius"), &hole["radius"], Some("mm")));
-    let apart = session.facts("measure", json!({"file": "block.skim", "items": ["0,0,0", "b1.e1.start"]}));
-    assert_eq!((apart["values"][0]["name"].as_str(), apart["closest_points"].as_array().unwrap().len()), (Some("distance"), 2));
-    let error = session.error("measure", json!({"file": "block.skim", "items": ["b1.f1", "b1.f44"]}));
+    assert!(hole["id"].as_str().unwrap().starts_with("b2.f") && holes["basis"] == "exact" && hole["axis"].is_array(), "{hole}");
+    let same = session.facts("find", json!({"file": "nested_assembly_colors.skim", "radius": hole["radius"]}));
+    assert!(same["count"].as_u64() > holes["count"].as_u64(), "{same}");
+    let size = session.facts("measure", json!({"file": "nested_assembly_colors.skim", "item": hole["id"]}));
+    assert_eq!((&size["radius"], size["units"].as_str()), (&hole["radius"], Some("mm")));
+    let apart = session.facts("measure", json!({"file": "block.skim", "item": "0,0,0", "to": "b1.e1.start"}));
+    assert!(apart["distance"].is_number() && apart["closest_points"].as_array().unwrap().len() == 2, "{apart}");
+    let error = session.error("measure", json!({"file": "block.skim", "item": "b1.f1", "to": "b1.f44"}));
     assert!(error.contains("b1 has f1 to f6"), "{error}");
-    assert!(session.error("measure", json!({"file": "block.skim", "items": []})).contains("one or two"));
-    assert!(session.error("find_faces", json!({"file": "block.skim", "type": "hole"})).contains("cylinder"));
-    assert!(session.error("find_faces", json!({"file": "block.skim", "body": "b2"})).contains("only b1"));
+    assert!(session.error("measure", json!({"file": "block.skim", "item": "b1.x"})).contains("For a point"));
+    assert!(session.error("find", json!({"file": "block.skim", "type": "hole"})).contains("cylinder"));
+    assert!(session.error("find", json!({"file": "block.skim", "body": "b2"})).contains("only b1"));
 
-    let result = session.call("render", json!({"file": "block.skim", "width": 200, "height": 100, "labels": "faces", "envelope": true}));
+    let result = session.call("render", json!({"file": "block.skim", "size": [200, 100], "labels": "faces", "envelope": true}));
     assert_eq!(result["content"][0]["mimeType"], "image/png");
     let png = base64::engine::general_purpose::STANDARD.decode(result["content"][0]["data"].as_str().unwrap()).unwrap();
     assert_eq!((&png[..4], &png[16..24]), (&b"\x89PNG"[..], &[0, 0, 0, 200, 0, 0, 0, 100][..]));
     let facts: Value = serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((facts["visible"][0].as_str(), facts["sizes"].as_array().unwrap().len()), (Some("b1"), 3));
+    assert_eq!((facts["visible"].as_str(), facts["sizes"].as_array().unwrap().len()), (Some("b1"), 3));
 
     // Cut open, the inner boxes can be seen.
     let look = |session: &mut Session, more: Value| {
-        let mut arguments = json!({"file": "nested_boxes.skim", "width": 100, "height": 100});
+        let mut arguments = json!({"file": "nested_boxes.skim", "size": [100, 100]});
         arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         session.facts("render", arguments)
     };
-    assert_eq!(look(&mut session, json!({}))["visible"], json!(["b1"]));
+    assert_eq!(look(&mut session, json!({}))["visible"], "b1");
     let facts = look(&mut session, json!({"section": [0, 0, 1, 0]}));
-    assert_eq!((&facts["visible"], &facts["section"]["cut"], &facts["section"]["left_open"]), (&json!(["b1", "b2", "b3"]), &json!(["b1", "b2", "b3"]), &json!([])));
+    assert_eq!((&facts["visible"], &facts["section"]["cut"], &facts["section"]["left_open"]), (&json!("b1-b3"), &json!("b1-b3"), &Value::Null));
     assert_eq!(look(&mut session, json!({}))["section"], Value::Null, "the next picture is whole again");
     session.end();
 }
@@ -130,18 +130,19 @@ fn an_stl_is_never_given_a_unit() {
     std::fs::write(folder.join("a.stl"), "solid\nfacet\nouter loop\nvertex 0 0 0\nvertex 3 0 0\nvertex 0 4 0\nendloop\nendfacet\nendsolid").unwrap();
     let mut session = Session::start(&folder);
     let facts = session.facts("inspect", json!({"file": "a.stl"}));
-    assert_eq!((&facts["units"], &facts["file"]["unit"], &facts["envelope"]["size"]), (&json!("file units"), &json!("not stated in the file"), &json!([3., 4., 0.])));
+    assert_eq!((&facts["units"], &facts["file"]["unit"], &facts["envelope"]["size"]), (&json!("file units"), &json!("not stated in the file"), &json!([3, 4, 0])));
     assert_eq!((&facts["mesh"]["closed"], &facts["warnings"]), (&json!(false), &json!(["3 open edges"])));
     // The unit is an answer to one question, and does not stay for the next.
-    let area = |session: &mut Session, units: Value| session.facts("measure", json!({"file": "a.stl", "items": ["b1"], "units": units}))["values"][3].take();
-    assert_eq!(area(&mut session, json!("cm")), json!({"name": "area", "value": 600., "unit": "mm²", "basis": "fitted"}));
-    assert_eq!(area(&mut session, Value::Null), json!({"name": "area", "value": 6., "unit": "file units²", "basis": "fitted"}));
-    assert!(session.error("find_faces", json!({"file": "a.stl"})).contains("no faces"));
+    let area = |session: &mut Session, units: Value| session.facts("measure", json!({"file": "a.stl", "item": "b1", "units": units}));
+    let (cm, none) = (area(&mut session, json!("cm")), area(&mut session, Value::Null));
+    assert_eq!((&cm["area"], &cm["units"], &cm["basis"]), (&json!(600), &json!("mm"), &json!("sampled")));
+    assert_eq!((&none["area"], &none["units"], &none["basis"]), (&json!(6), &json!("file units"), &json!("sampled")));
+    assert!(session.error("find", json!({"file": "a.stl"})).contains("no faces"));
     assert!(session.error("render", json!({"file": "a.stl", "labels": "faces"})).contains("no faces"));
     assert!(session.error("inspect", json!({"file": "a.stl", "units": "ft"})).contains("mm, cm, m, in"));
-    let facts = session.facts("render", json!({"file": "a.stl", "width": 100, "height": 100, "envelope": true, "view": "top"}));
-    assert_eq!((&facts["visible"], &facts["sizes"][0]), (&json!(["b1"]), &json!("X about 3")));
-    assert_eq!(session.facts("measure", json!({"file": "a.stl", "items": ["b1.e2"]}))["values"][0]["name"], "length");
+    let facts = session.facts("render", json!({"file": "a.stl", "size": [100, 100], "envelope": true, "view": "top"}));
+    assert_eq!((&facts["visible"], &facts["sizes"][0]), (&json!("b1"), &json!("X about 3")));
+    assert!(session.facts("measure", json!({"file": "a.stl", "item": "b1.e2"}))["length"].is_number());
     session.end();
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -156,17 +157,23 @@ fn mistakes_are_explained_and_do_not_end_the_conversation() {
         (json!({"file": "."}), "is not a file"),
         (json!({"file": "block.skim", "hide": ["b9"]}), "No body b9. This file has only b1."),
         (json!({"file": "block.skim", "fit": ["face 3"]}), "IDs look like b3"),
-        (json!({"file": "block.skim", "view": "side"}), "Use iso, front"),
-        (json!({"file": "block.skim", "view": "top", "azimuth": 3}), "either view"),
+        (json!({"file": "block.skim", "view": "side"}), "Use iso, front, right, back, left, top, bottom or four"),
+        (json!({"file": "block.skim", "view": "top", "camera": [3, 4]}), "either a view"),
         (json!({"file": "block.skim", "labels": "edges"}), "none, bodies or faces"),
-        (json!({"file": "block.skim", "width": 1_000_000}), "from 16 to 8192"),
+        (json!({"file": "block.skim", "size": [1_000_000, 512]}), "at most 2048"),
+        (json!({"file": "block.skim", "size": [512, 3]}), "from 16 to 8192"),
+        (json!({"file": "block.skim", "camera": [1, 2, 3]}), "six numbers"),
+        (json!({"file": "block.skim", "camera": [1, 91]}), "-90 to 90"),
+        (json!({"file": "block.skim", "zoom": -1}), "from 0.01"),
+        (json!({"file": "block.skim", "style": "wood"}), "solid or transparent"),
         (json!({"file": "block.skim", "section": [0, 0, 0, 5]}), "cannot all be 0"),
         (json!({"file": "block.skim", "section": [0, 0, 1, -15]}), "from -15 to 15 mm"),
     ] {
         let error = session.error("render", arguments.clone());
         assert!(error.contains(message), "{arguments}: {error}");
     }
-    assert!(session.error("inspect", json!({"file": "block.skim", "first_body": 7})).contains("b1 to b1"));
+    assert!(session.error("inspect", json!({"file": "block.skim", "expand": "bodies", "from": 7})).contains("only 1"));
+    assert!(session.error("inspect", json!({"file": "block.skim", "expand": "holes"})).contains("parts, bodies"));
     // Wrong names and types, and things that are not even JSON.
     for (tool, arguments) in [("render", json!({"file": "block.skim", "viev": "top"})), ("render", json!({"file": 3})), ("render", json!({})), ("explode", json!({}))] {
         let answer = session.ask("tools/call", json!({"name": tool, "arguments": arguments}));
@@ -207,7 +214,7 @@ fn a_cancelled_model_does_not_hold_up_the_next_one() {
     for id in [77, 78] {
         session.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}).to_string());
     }
-    assert_eq!(session.facts("inspect", json!({"file": "block.step"}))["body_count"], 1);
+    assert_eq!(session.facts("inspect", json!({"file": "block.step"}))["bodies"], 1);
     assert!(began.elapsed() < Duration::from_millis(1800), "the next answer took {:?}", began.elapsed()); // all of it takes over 3 s
     session.end();
 }
@@ -225,8 +232,9 @@ fn a_long_list_of_long_texts_is_cut() {
     let mut session = Session::start(&folder);
     let facts = session.facts("inspect", json!({"file": "long.skim"}));
     let length = facts.to_string().len();
-    assert!(length < 100_000, "{length} bytes");
-    assert!(facts["next"].as_str().unwrap().contains("first_body"), "{}", facts["next"]);
+    assert!(length < 2048, "{length} bytes");
+    let length = session.facts("inspect", json!({"file": "long.skim", "expand": "parts", "limit": 1_000_000})).to_string().len();
+    assert!(length < 20_000, "{length} bytes");
     session.end();
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -244,7 +252,7 @@ fn links_must_stay_in_the_folder() {
     let links = "mklink /J allowed\\in allowed\\real && mklink /J allowed\\out outside && mklink /J allowed\\round allowed\\round";
     assert!(Command::new("cmd").arg("/c").args(links.split(' ')).current_dir(&folder).stdout(Stdio::null()).status().unwrap().success());
     let mut session = Session::start(&allowed);
-    assert_eq!(session.facts("inspect", json!({"file": "in/block.skim"}))["body_count"], 1);
+    assert_eq!(session.facts("inspect", json!({"file": "in/block.skim"}))["bodies"], 1);
     for file in ["out/block.skim", "in/../out/block.skim", "round/block.skim"] {
         assert!(session.error("inspect", json!({"file": file})).contains("--allow"), "{file}");
     }
@@ -266,10 +274,41 @@ fn a_changed_file_is_read_again() {
     let file = folder.join("part.skim");
     std::fs::copy(fixtures().join("block.skim"), &file).unwrap();
     let mut session = Session::start(&folder);
-    let bodies = |session: &mut Session| session.facts("inspect", json!({"file": "part.skim"}))["body_count"].as_u64();
+    let bodies = |session: &mut Session| session.facts("inspect", json!({"file": "part.skim"}))["bodies"].as_u64();
     assert_eq!(bodies(&mut session), Some(1));
     std::fs::copy(fixtures().join("nested_boxes.skim"), &file).expect("the server holds the file");
     assert_eq!(bodies(&mut session), Some(3));
     session.end();
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The same request both ways, compared byte by byte.
+#[test]
+fn the_command_line_gives_the_same_answers() {
+    let mut session = Session::start(&fixtures());
+    let picture = std::env::temp_dir().join(format!("skimview same {}.png", std::process::id()));
+    let picture = picture.to_str().unwrap();
+    let cases = [
+        (json!({"file": "nested_assembly_colors.skim"}), vec!["inspect", "nested_assembly_colors.skim"]),
+        (json!({"file": "nested_assembly_colors.skim", "body": "b2", "type": "cylinder", "limit": 1}), vec!["find", "nested_assembly_colors.skim", "--body", "b2", "--type", "cylinder", "--limit", "1"]),
+        (json!({"file": "block.skim", "item": "b1.e1.start", "to": "0,0,0"}), vec!["measure", "block.skim", "b1.e1.start", "0,0,0"]),
+        (json!({"file": "block.skim", "camera": [-30, 20], "size": [64, 48], "labels": "faces"}), vec!["render", "block.skim", "--camera", "-30,20", "--size", "64x48", "--labels", "faces", "-o", picture]),
+    ];
+    for (arguments, words) in cases {
+        let result = session.call(words[0], arguments);
+        let content = result["content"].as_array().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_skimview")).args(&words).arg("--json").current_dir(fixtures()).env("SKIMVIEW_SOFTWARE", "1").output().unwrap();
+        let there = String::from_utf8(out.stdout).unwrap();
+        if words[0] != "render" {
+            assert_eq!(content[0]["text"].as_str().unwrap(), there.trim_end(), "{words:?}: {}", String::from_utf8_lossy(&out.stderr));
+            continue;
+        }
+        let png = base64::engine::general_purpose::STANDARD.decode(content[0]["data"].as_str().unwrap()).unwrap();
+        assert!(png == std::fs::read(picture).unwrap(), "another picture");
+        let mut there: Value = serde_json::from_str(&there).unwrap();
+        there.as_object_mut().unwrap().remove("image");
+        assert_eq!(serde_json::from_str::<Value>(content[1]["text"].as_str().unwrap()).unwrap(), there);
+        std::fs::remove_file(picture).unwrap();
+    }
+    session.end();
 }

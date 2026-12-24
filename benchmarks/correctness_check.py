@@ -17,29 +17,31 @@ KERNEL = ROOT / "target/kernel/skimview-kernel.exe"
 def examine(file, folder, pictures):
     """What we can say about one file, and what is wrong with it."""
     environment = os.environ | {"SKIMVIEW_CACHE": str(folder)}
-    info = subprocess.run([VIEWER, "info", file, "--json"], capture_output=True, env=environment)
-    if info.returncode:
-        return {}, [f"does not open: {info.stderr.decode(errors='replace').strip()}"]
-    info = json.loads(info.stdout)
+    inspect = lambda *more: subprocess.run([VIEWER, "inspect", file, "--json", *more], capture_output=True, env=environment)
+    first = inspect()
+    if first.returncode:
+        return {}, [f"does not open: {first.stderr.decode(errors='replace').strip()}"]
+    info = json.loads(first.stdout)
+    parts, bodies = (json.loads(inspect("--expand", group, "--limit", "1000000").stdout)["list"] for group in ("parts", "bodies"))
     full = subprocess.run([KERNEL, "bench", file, "--repair", "full"], capture_output=True)
     # Counted per shape, as the kernel does, and not per placed body.
-    shapes = {b["shape"]: b for b in info["bodies"]}
-    ids = {b["id"]: b["shape"] for b in info["bodies"]}
-    failed = {(ids[f.split(".")[0]], f.split(".")[1]) for f in info["failed_faces"]}
+    failed = sum(p.get("failed_faces", 0) for p in parts)
     facts = {
-        "bodies": info["body_count"], "shapes": info["unique_shapes"], "faces": sum(b["faces"] for b in shapes.values()),
-        "failed_faces": len(failed), "warnings": info["warnings"], "colors": sorted({b["color"] for b in info["bodies"] if b["color"]}),
-        "envelope": [round(v, 5) for v in info["envelope"]["size"]],
+        "bodies": info["bodies"], "shapes": info["different_parts"], "faces": sum(p["faces"] for p in parts),
+        "failed_faces": failed, "warnings": info.get("warnings", []), "colors": sorted({b["color"] for b in bodies if "color" in b}),
+        "envelope": [round(float(v), 5) for v in info["envelope"]["size"]],
     }
     problems = []
+    if len(first.stdout) > 2048:
+        problems.append(f"the summary has {len(first.stdout)} bytes")
     if full.returncode:
         problems.append(f"full repair fails: {full.stderr.decode(errors='replace').strip()}")
-    elif len(failed) > json.loads(full.stdout)["failed_faces"]:
-        problems.append(f"{len(failed)} failed faces, more than with full repair")
-    if not info["file"]["schema"]:
+    elif failed > json.loads(full.stdout)["failed_faces"]:
+        problems.append(f"{failed} failed faces, more than with full repair")
+    if not info["file"].get("format"):
         problems.append("no schema")
     named = re.search(rb"[=\s]PRODUCT\s*\(\s*(''\s*,\s*)?'[^']", file.read_bytes())  # one file has only empty names
-    if named and not any(b["name"] or b["part"] for b in info["bodies"]):
+    if named and not any("name" in entry for entry in parts + bodies):
         problems.append("names are missing")
     if pictures:
         name = "-".join(file.relative_to(ROOT / "benchmarks").with_suffix(".png").parts[-2:]).replace(" ", "_")

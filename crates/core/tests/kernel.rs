@@ -5,6 +5,7 @@ mod common;
 use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::load::{self, Event, Kernel, open_with};
+use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Filter, Item, Spot};
 use skimview_core::model::{FACE_FAILED, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
@@ -19,7 +20,7 @@ const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a","color":0,"part_id":"","desc
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
-    if command == "measure" || command == "section" {
+    if command == "measure" || command == "section" || command == "mass" {
         std::thread::sleep(Duration::from_secs(60)); // until it is stopped
     }
     if command == "load" {
@@ -30,6 +31,7 @@ fn main() {
     pretend(&folder);
     two_at_once(&folder);
     distances(&folder);
+    volumes(&folder);
     outlines(&folder);
     awkward_shapes(&folder);
     damaged_and_missing(&folder);
@@ -199,6 +201,63 @@ fn distances(folder: &Path) {
 }
 
 /// Where planes cut bodies, and what one can measure there.
+/// Against the sizes that were set when the files were made.
+fn volumes(folder: &Path) {
+    let cache = Cache::new(folder.join("volumes"), LIMIT);
+    let open = |file: &Path| open_with(&common::kernel(), &cache, file, false, &mut |_| true).unwrap();
+    let masses = |file: &Path, model: &Model| mass::of(&|| Ok(common::kernel()), file, model, &|| true).unwrap();
+    let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(generated("expected.json")).unwrap()).unwrap();
+    for (name, want) in expected.as_object().unwrap() {
+        if ["plate_5000_holes.step", "screws_10000.step", "bodies_1000_unique.step"].contains(&name.as_str()) {
+            continue; // too slow for here. benchmarks/correctness_check.py has them
+        }
+        let model = open(&generated(name));
+        let masses = masses(&generated(name), &model);
+        let placed: Vec<Mass> = Scene::of(&model).instances.iter().map(|i| masses[i.body].placed(i)).collect();
+        let volume: f64 = placed.iter().map(|m| m.solid.as_ref().unwrap().volume).sum();
+        let want = want["volume_mm3"].as_f64().unwrap();
+        assert!((volume / want - 1.).abs() < 1e-6, "{name}: {volume} instead of {want}");
+        assert!(placed.iter().all(|m| m.basis == Basis::Exact), "{name}");
+        for (g, mass) in model.geometry.iter().flatten().zip(&masses) {
+            let faces: f64 = g.faces().iter().map(|f| f.area).sum();
+            let area = mass.area.clone().unwrap();
+            assert!((area / faces - 1.).abs() < 1e-5, "{name}: {area} instead of {faces}");
+        }
+    }
+
+    let block = open(&generated("block.step"));
+    let exact = &masses(&generated("block.step"), &block)[0];
+    assert!((exact.area.clone().unwrap() - 2200.).abs() < 1e-6 && exact.solid.clone().unwrap().center.length() < 1e-9, "{exact:?}");
+    // The second time, no kernel is needed.
+    let again = mass::of(&|| Err("asked again".into()), &generated("block.step"), &block, &|| true).unwrap();
+    assert_eq!(&again[0], exact);
+    // Unless what was kept is damaged.
+    std::fs::write(block.exact.as_ref().unwrap().with_extension("mass"), b"[]").unwrap();
+    assert!(mass::of(&|| Err("asked again".into()), &generated("block.step"), &block, &|| true).unwrap_err().contains("asked again"));
+    let stopped = mass::of(&|| Ok(Kernel::at(std::env::current_exe().unwrap())), &generated("block.step"), &block, &|| false);
+    assert_eq!(stopped.unwrap_err(), "stopped");
+    assert_eq!(&masses(&generated("block.step"), &block)[0], exact);
+
+    // One side is missing. And a block that states what it is made of.
+    let changed = |name: &str, old: &str, new: &str, extra: &str| {
+        let text = std::fs::read_to_string(generated("block.step")).unwrap().replace("\r\n", "\n");
+        assert!(text.contains(old));
+        let file = folder.join(name);
+        std::fs::write(&file, text.replace(old, new).replace("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"))).unwrap();
+        file
+    };
+    let open_file = changed("open.step", "(#17,#137,#237,#284,#331,#338)", "(#17,#137,#237,#284,#331)", "");
+    let open_block = open(&open_file);
+    let open_mass = &masses(&open_file, &open_block)[0];
+    assert!(open_mass.solid.as_ref().unwrap_err().contains("not closed") && open_mass.area.is_ok(), "{open_mass:?}");
+
+    let property = |unit: &str| format!("#9001=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT({unit}.GRAM.));\n#9002=DERIVED_UNIT_ELEMENT(#9001,1.0);\n#9003=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n#9004=DERIVED_UNIT_ELEMENT(#9003,-3.0);\n#9005=DERIVED_UNIT((#9002,#9004));\n#9006=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(2.7),#9005);\n#9007=PROPERTY_DEFINITION('Density','',#5);\n#9008=REPRESENTATION('',(#9006),#345);\n#9009=PROPERTY_DEFINITION_REPRESENTATION(#9007,#9008);\n");
+    let part = |name: &str, unit: &str| open(&changed(name, "#4 = ", "#4 = ", &property(unit))).structure.bodies.remove(0);
+    let aluminum = part("aluminum.step", "$,");
+    assert!((mass::density(&aluminum).unwrap() - 2700.).abs() < 1e-9 && aluminum.material.is_empty(), "{:?}", aluminum.properties);
+    assert_eq!(mass::density(&part("odd.step", ".EXA.,")), None);
+}
+
 fn outlines(folder: &Path) {
     let kernel = common::kernel();
     let cache = Cache::new(folder.join("outlines"), LIMIT);
@@ -446,7 +505,7 @@ fn awkward_shapes(folder: &Path) {
         near(about["normal"][0].as_f64().unwrap(), -1.); // out of the material, as for any other plane
         let edge = body.edges().iter().position(|e| e.flags & RECOGNIZED != 0).unwrap() as u32;
         let middle = measure::point(&spline, &scene, Item::Spot(Id::Edge(0, edge), Spot::Middle)).unwrap().unwrap();
-        assert!(middle.0.distance(dvec3(-5., -10., 0.)) < 1e-6 && middle.1 == Basis::Recognized, "{middle:?}");
+        assert!(middle.0.distance(dvec3(-5., -10., 0.)) < 1e-6 && middle.1 == Basis::Fitted, "{middle:?}");
     }
 }
 

@@ -748,8 +748,8 @@ impl App {
         };
         match value.basis {
             Basis::Exact => amount,
-            Basis::Recognized => format!("{amount} (recognized)"),
-            Basis::Fitted => format!("about {amount}"),
+            Basis::Fitted => format!("{amount} (recognized)"),
+            Basis::Sampled => format!("about {amount}"),
         }
     }
 

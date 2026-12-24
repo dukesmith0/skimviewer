@@ -251,7 +251,14 @@ fn points(corners: &[[f32; 3]]) -> Result<(Vec<u32>, usize), &'static str> {
 
 /// The same triangles with their edges, and what is wrong with them.
 pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
-    let corners = raw.positions();
+    let (found, edges) = defects(raw.positions())?;
+    Ok((body(raw.positions(), &edges, Some(raw))?, found))
+}
+
+type Line = [[f32; 3]; 2];
+
+/// What is wrong with these triangles, and their sharp edges.
+pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
     let (numbers, count) = points(corners)?;
     let mut found = Defects::default();
     let mut parent: Vec<u32> = room(count)?;
@@ -316,7 +323,7 @@ pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
     if edges.len() > MANY_EDGES && edges.len() > different / 4 {
         edges.clear();
     }
-    Ok((body(corners, &edges, Some(raw))?, found))
+    Ok((found, edges))
 }
 
 /// One face, because an STL does not know any. Its positions are the ones in the file, which have 32 bits anyway.

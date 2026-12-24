@@ -1,4 +1,5 @@
 #include "exact.h"
+#include "process.h"
 #include "send.h"
 
 #include <BRepAlgoAPI_Section.hxx>
@@ -6,6 +7,10 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Sinert.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BinTools.hxx>
@@ -22,6 +27,7 @@
 #include <fstream>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -102,7 +108,81 @@ std::optional<gp_Pnt> crossing(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   return corner.More() ? std::optional(BRep_Tool::Pnt(TopoDS::Vertex(corner.Current()))) : std::nullopt;
 }
 
+// Whether every edge of a shell has a face on both sides, with the material on the same side of both.
+bool closed(const TopoDS_Shape& body) {
+  int shells = 0;
+  for (TopExp_Explorer shell(body, TopAbs_SHELL); shell.More(); shell.Next(), shells++) {
+    NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> sides;
+    for (TopExp_Explorer it(shell.Current(), TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+      const int side = edge.Orientation() == TopAbs_FORWARD ? 1 : edge.Orientation() == TopAbs_REVERSED ? -1 : 0;
+      if (side == 0 || BRep_Tool::Degenerated(edge)) continue;
+      if (int* both = sides.ChangeSeek(edge)) *both += side;
+      else sides.Bind(edge, side);
+    }
+    for (const int both : sides)
+      if (both != 0) return false;
+  }
+  const bool loose = TopExp_Explorer(body, TopAbs_FACE, TopAbs_SHELL).More();
+  return !loose && (shells == 1 || (shells > 1 && TopExp_Explorer(body, TopAbs_SOLID).More()));
+}
+
 } // namespace
+
+std::string masses(const std::filesystem::path& exact) {
+  constexpr double care[] = {1e-6, 1e-9};
+  struct Part {
+    size_t body;
+    TopoDS_Face face;
+    GProp_GProps volume[2], area[2];
+    bool good = false;
+  };
+  const std::vector<TopoDS_Shape> bodies = read(exact);
+  std::vector<gp_Pnt> middles; // far from the origin, small bodies would lose digits
+  std::vector<Part> parts;
+  for (size_t b = 0; b < bodies.size(); b++) {
+    Bnd_Box box;
+    attempt([&] { BRepBndLib::Add(bodies[b], box, false); });
+    middles.push_back(box.IsVoid() || box.IsOpen() ? gp_Pnt() : gp_Pnt((box.CornerMin().XYZ() + box.CornerMax().XYZ()) / 2));
+    for (TopExp_Explorer it(bodies[b], TopAbs_FACE); it.More(); it.Next()) parts.push_back({b, TopoDS::Face(it.Current())});
+  }
+  parallel_for(int(parts.size()), std::max(1, int(std::thread::hardware_concurrency())), [&](int i) {
+    Part& part = parts[i];
+    if (part.face.Orientation() != TopAbs_FORWARD && part.face.Orientation() != TopAbs_REVERSED) return;
+    part.good = attempt([&] {
+      BRepGProp_Face face(part.face);
+      for (int c = 0; c < 2; c++) {
+        BRepGProp_Domain border(part.face), again(part.face); // a border can be walked along once
+        part.volume[c] = BRepGProp_Vinert(face, border, middles[part.body], care[c]);
+        part.area[c] = BRepGProp_Sinert(face, again, middles[part.body], care[c]);
+      }
+    });
+  });
+  std::string out;
+  size_t next = 0;
+  for (size_t b = 0; b < bodies.size(); b++) {
+    bool good = true;
+    GProp_GProps volume[2], area[2];
+    for (int c = 0; c < 2; c++) volume[c] = area[c] = GProp_GProps(middles[b]);
+    for (; next < parts.size() && parts[next].body == b; next++) {
+      good &= parts[next].good;
+      for (int c = 0; c < 2; c++) volume[c].Add(parts[next].volume[c]), area[c].Add(parts[next].area[c]);
+    }
+    const gp_Pnt p = volume[0].CentreOfMass(), q = volume[1].CentreOfMass();
+    for (const double v : {volume[0].Mass(), volume[1].Mass(), area[0].Mass(), area[1].Mass(), p.SquareDistance(q)}) good &= std::isfinite(v);
+    if (!good) { // JSON has no word for infinite
+      out += ",null";
+      continue;
+    }
+    char line[600];
+    std::snprintf(line, sizeof line, ",{\"closed\":%s,\"volume\":[%.17g,%.17g],\"area\":[%.17g,%.17g],\"center\":[[%.17g,%.17g,%.17g],[%.17g,%.17g,%.17g]]}",
+                  closed(bodies[b]) ? "true" : "false", volume[0].Mass(), volume[1].Mass(), area[0].Mass(), area[1].Mass(),
+                  p.X(), p.Y(), p.Z(), q.X(), q.Y(), q.Z());
+    out += line;
+  }
+  if (!out.empty()) out[0] = ' ';
+  return "[" + out + "]";
+}
 
 std::string distance(const std::filesystem::path& exact, const std::wstring& first, const std::wstring& second, const std::wstring& place) {
   const std::vector<TopoDS_Shape> bodies = read(exact);

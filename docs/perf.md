@@ -9,6 +9,24 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
+## Step 6a: volume and center of mass (2026-12-24, not finished)
+
+The kernel command `mass`, once for each unique body, all faces on 16 threads. The answer is then kept beside the cached model. **One run each, and the areas were not worked out**, because of a mistake that is fixed but not measured again. Areas will make it slower.
+
+| Model | Unique bodies | Volumes, ms | Largest difference between precision 1e-6 and 1e-9 |
+|---|---|---|---|
+| KR600_R2830-4.stp | 60 | 1986 | 3.1e-6 |
+| RC_Buggy_2_front_suspension.stp | 91 | 1763, and 2443 in a second run | 3.2e-6 |
+| bodies_1000_unique.step | 1000 | 450 | |
+| 11752.stp | 1 | 378 | 1.9e-7 |
+| Ventilator.stp | 1 | 315 | 3.7e-5 |
+| as1-oc-214.stp | 5 | 74 | 4.7e-9 |
+| The NIST files | | 35 to 370 | 5.6e-5 in `nist_ctc_02_asme1_ap203` |
+
+- **Against known sizes:** the generated models are right to 6e-13, and `spline_cylinder` to 1.4e-7. The target is 1e-6
+- **Against a precision of 1e-11**, on 8 files: where the two results agree to 1e-5, the careful one is right to 2e-7. `nist_ctc_02_asme1_ap203` does not agree, and is off by 7.1e-5
+- To repeat: `mass.py` and `truth.py` in `benchmarks/results/tools/volumes`
+
 ## Step 5b: ideas that won (2026-12-24)
 
 **mimalloc 3.7.3 in the kernel program: in.** It takes the place of Windows' own memory management, which all threads have to share. Median / 95th percentile of 10 runs with the DLLs that are shipped, in turns with the kernel before it.

@@ -19,6 +19,8 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
 - **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
+- **A `BRepGProp_Domain` can be walked along once.** The volume used it up, and the area with the same one was 0, without an error. Give each calculation its own (`masses` in `exact.cpp`)
+- **OCCT's estimate of a volume's error is far too small**: below 1e-7 for `Ventilator`, where three precisions differ by 3.8e-5. Work it out with 1e-6 and 1e-9 and compare
 - **The smallest distance misses shapes that cross with no edge nearby**, such as two balls. Check for crossing separately (`exact.cpp`)
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
 - **It writes to stdout in two different ways**, which corrupts a pipe. Clear the message printers and disconnect `std::cout`
@@ -65,11 +67,15 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Numbers with 15 digits are expensive.** Rounding to four places alone makes our `inspect` and `find_faces` answers 16 to 35 % shorter in tokens
 - **A list of bodies does not scale.** 50 bodies cost 6,700 to 12,000 tokens. An AI needs counts and key sizes first, and the list only on request
 - **JSON errors from serde quote the text that did not fit.** Text from a stranger's file would then reach the AI as part of our message. Give the line and column only
+- **What a file states can be a default that nobody chose.** The NIST files give a density of 1000 kg/m³ next to a volume and a mass of 0, and `RC_Buggy` has a density of 1.0 without a unit. Say where a value comes from, and ignore one without a proper unit
+- **clap 4: a list of positional arguments that may start with "-" swallows the options after it.** `measure FILE ID --json` lost its `--json`. Use one field for each argument
+- **clap 4: a struct with the same name as the command it is flattened into stops the program at the start**, because both become a group of that name. `#[group(skip)]` on the struct
 - **Networking comes in through default features.** The transports of `rmcp` bring it, and `links` in `egui-winit` brings a browser launcher. `cargo deny` stops both
 
 ## Testing and measuring
 
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
+- **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
 - **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it

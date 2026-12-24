@@ -64,6 +64,11 @@ impl Kernel {
     }
 }
 
+/// Names the contents of a file, so that one can tell whether an answer is still about the same ones.
+pub fn hash(path: &Path) -> io::Result<String> {
+    Ok(blake3::Hash::from(cache::digest(File::open(path)?)?).to_hex()[..12].to_string())
+}
+
 /// Opens a STEP or STL file, or a cache file by its own path. `preview` asks for quick versions first.
 pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
     let ends_in = |name| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(name));
@@ -139,18 +144,28 @@ pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on:
 
 /// Where the exact shapes of this file are, if they were at `exact`. Reads it again if the cache has been emptied.
 pub fn exact(path: &Path, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<PathBuf, String> {
-    let exact = exact.ok_or("the exact shapes of this file could not be kept, so this distance cannot be measured")?;
+    let exact = exact.ok_or("the exact shapes of this file could not be kept, so this cannot be measured")?;
     if !exact.is_file() && open(path, false, on)?.exact.as_deref() != Some(exact) {
         return Err("the file has changed. Open it again".into());
     }
     Ok(exact.to_path_buf())
 }
 
+/// Lets the kernel work out the volume, area and center of mass of every body. The JSON is described in kernel/src/exact.h.
+pub fn mass(kernel: &Kernel, exact: &Path, wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
+    answer(kernel, &["mass".as_ref(), exact.as_os_str()], wanted)
+}
+
 /// Lets the kernel work out the distance between two items. What they and the answer look like is in kernel/src/exact.h.
 pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
     let mut arguments = vec!["measure".as_ref(), exact.as_os_str()];
     arguments.extend(question.map(OsStr::new));
-    let answer = run(kernel, &arguments, &mut |record| match record {
+    answer(kernel, &arguments, wanted)
+}
+
+/// For what has one record as its answer.
+fn answer(kernel: &Kernel, arguments: &[&OsStr], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
+    let answer = run(kernel, arguments, &mut |record| match record {
         Some(record) => Ok(Some(record.payload)),
         None if wanted() => Ok(None),
         None => Err(STOPPED.into()),

@@ -3,34 +3,49 @@
 mod common;
 
 use common::model;
-use glam::DAffine3;
+use glam::{DAffine3, dvec3};
 use serde_json::Value;
 use skimview_core::cache::{Cache, LIMIT};
+use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
+use skimview_core::mass::{Mass, Solid};
+use skimview_core::measure::Basis;
 use skimview_core::render::Scene;
-use skimview_core::shot;
+use skimview_core::model::{Model, Part};
+use skimview_core::{inspect, shot};
 
 fn expected() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/generated/expected.json");
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-fn info(name: &str) -> Value {
-    let model = model(name);
-    shot::info(&model, &Scene::of(&model), 0..usize::MAX)
+/// Long numbers. The saved models have no exact geometry to work out the real ones, which tests/kernel.rs does.
+fn some_masses(model: &Model) -> Vec<Mass> {
+    let solid = Solid { volume: 123_456_789.123_456, center: dvec3(-1234.567891, -2345.678912, -3456.789123) };
+    vec![Mass { area: Ok(1_234_567.891_234), solid: Ok(solid), basis: Basis::Sampled }; model.structure.bodies.len()]
+}
+
+fn summary(model: &Model) -> Value {
+    inspect::summary(model, &Scene::of(model), &Matter { masses: &some_masses(model), density: Some(7850.123) })
+}
+
+fn group(model: &Model, name: &str) -> Vec<Value> {
+    serde_json::from_value(inspect::group(model, &Scene::of(model), &Matter { masses: &some_masses(model), density: None }, name, 0..usize::MAX).unwrap()["list"].take()).unwrap()
 }
 
 #[test]
-fn info_matches_the_known_answers() {
+fn the_summary_matches_the_known_answers() {
     for (file, want) in expected().as_object().unwrap() {
         let name = file.strip_suffix(".step").unwrap();
         if ["plate_5000_holes", "screws_10000", "bodies_1000_unique"].contains(&name) {
             continue; // too large to save
         }
-        let got = info(name);
-        assert_eq!(got["body_count"], want["bodies"], "{name}");
-        assert_eq!(got["unique_shapes"], want["unique_bodies"], "{name}");
-        assert_eq!(got["failed_faces"].as_array().unwrap().len(), 0, "{name}");
+        let model = model(name);
+        let got = summary(&model);
+        assert_eq!(got["bodies"], want["bodies"], "{name}");
+        assert_eq!(got["different_parts"], want["unique_bodies"], "{name}");
+        assert_eq!(shot::failed_faces(&model, &Scene::of(&model)), [], "{name}");
+        assert_eq!(got["envelope"]["basis"], "exact", "{name}");
         for axis in 0..3 {
             let (got, want) = (got["envelope"]["size"][axis].as_f64().unwrap(), want["envelope_mm"][axis].as_f64().unwrap());
             assert!((got - want).abs() < 1e-6, "{name}: {got} mm instead of {want}");
@@ -41,12 +56,11 @@ fn info_matches_the_known_answers() {
 #[test]
 fn tree_names_and_colors_are_kept() {
     let want = &expected()["nested_assembly_colors.step"]["tree"]["top assembly"];
-    let got = info("nested_assembly_colors");
-    let mut bodies = got["bodies"].as_array().unwrap().iter();
+    let mut bodies = group(&model("nested_assembly_colors"), "bodies").into_iter();
     for group in ["straight", "rotated 90"] {
         for leaf in want[group].as_array().unwrap() {
             let body = bodies.next().unwrap();
-            assert_eq!(body["path"], serde_json::json!(["top assembly", group, leaf]));
+            assert_eq!((&body["name"], body["in"].as_str()), (leaf, Some(group)));
             let color = if leaf.as_str().unwrap().starts_with("bracket") { "#e61a1a" } else { "#1a33e6" };
             assert_eq!(body["color"], color, "{leaf}");
         }
@@ -108,14 +122,71 @@ fn exact_sizes_are_in_the_tables() {
 fn turned_bodies_have_their_true_size() {
     let turned = |place| {
         let model = common::placed("cylinder", &[place]); // radius 5, height 20
-        let facts = shot::info(&model, &Scene::of(&model), 0..usize::MAX);
-        let envelope = &facts["bodies"][0]["envelope"];
-        let size: Vec<f64> = envelope["size"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        (size, envelope["exact"].as_bool().unwrap())
+        let body = group(&model, "bodies").remove(0);
+        let size: Vec<f64> = body["size"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        (size, body["size_basis"].is_null())
     };
     let close = |size: &[f64], expected: [f64; 3], slack: f64| size.iter().zip(expected).all(|(a, b)| (a - b).abs() <= slack);
     let (size, exact) = turned(DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_4));
     assert!(close(&size, [10., 10., 20.], 0.1) && !exact, "{size:?}");
     let (size, exact) = turned(DAffine3::from_rotation_x(std::f64::consts::FRAC_PI_2));
     assert!(close(&size, [10., 20., 10.], 1e-6) && exact, "{size:?}");
+}
+
+/// Whoever made the file can write anything into it, and as much as they like.
+#[test]
+fn a_summary_is_short_whatever_the_file_holds() {
+    let mut huge = common::placed("nested_assembly_colors", &vec![DAffine3::IDENTITY; 10_000]);
+    let long = |i: usize| format!("{i}{}", "ä".repeat(1000));
+    huge.structure.bodies = (0..huge.structure.bodies.len()).map(|i| Part { name: long(i), material: long(i), description: long(i), properties: vec![(long(0), long(1)); 500], ..Default::default() }).collect();
+    huge.structure.nodes.iter_mut().enumerate().for_each(|(i, n)| (n.name, n.body) = (long(i), i as i32 % 2));
+    for text in [&mut huge.structure.file.name, &mut huge.structure.file.schema, &mut huge.structure.file.system, &mut huge.structure.file.date, &mut huge.structure.file.unit] {
+        *text = long(7);
+    }
+    let length = summary(&huge).to_string().len();
+    assert!(length < 1800, "{length} bytes"); // a hash, units and warnings still have to fit below 2048
+    let part = &group(&huge, "parts")[0];
+    assert!(part["copies"] == 5000 && part.to_string().len() < 20_000, "{part}");
+    for (name, _) in expected().as_object().unwrap().iter().filter(|(n, _)| !["plate_5000_holes", "screws_10000", "bodies_1000_unique"].contains(&n.strip_suffix(".step").unwrap())) {
+        let length = summary(&model(name.strip_suffix(".step").unwrap())).to_string().len();
+        assert!(length < 1800, "{name}: {length} bytes");
+    }
+}
+
+/// A mass needs a density that somebody stated. Without one there is a reason, and never a guess.
+#[test]
+fn a_mass_says_which_density_was_used() {
+    let mut parts = common::model("nested_assembly_colors");
+    let whole = |model: &Model, masses: &[Mass], density| inspect::summary(model, &Scene::of(model), &Matter { masses, density })["whole"].take();
+    let liter = Mass { area: Ok(60_000.), solid: Ok(Solid { volume: 1e6, center: dvec3(1., 2., 3.) }), basis: Basis::Exact };
+    let masses = vec![liter.clone(); parts.structure.bodies.len()];
+    let none = whole(&parts, &masses, None);
+    assert_eq!((none["volume"].as_f64(), none["density"].as_str(), none["basis"].as_str()), (Some(6e6), None, Some("exact")), "{none}");
+    assert!(none["mass_kg"].as_str().unwrap().contains("the file states no density"));
+    let steel = whole(&parts, &masses, Some(7850.));
+    assert_eq!((steel["mass_kg"].as_f64(), steel["density"].as_str()), (Some(47.1), Some("7850 kg/m³, as you said")));
+
+    parts.structure.bodies[0].properties = vec![("Density".into(), "1000 kg m^-3".into())];
+    assert!(whole(&parts, &masses, None)["mass_kg"].is_string(), "one part is not enough");
+    parts.structure.bodies.iter_mut().for_each(|b| b.properties = vec![("Density".into(), "1000 kg m^-3".into())]);
+    let stated = whole(&parts, &masses, None);
+    assert_eq!((stated["mass_kg"].as_f64(), stated["density"].as_str()), (Some(6.), Some("stated in the file, for each part")));
+
+    // One body that is not closed: no total, and it is named. The area is still known.
+    let mut open = masses;
+    open[parts.structure.instances()[1].body].solid = Err("its surface is not closed".into());
+    let some = whole(&parts, &open, Some(7850.));
+    let why = some["volume"].as_str().unwrap();
+    assert!(why.starts_with("not available: b") && why.contains("b2") && why.ends_with("its surface is not closed"), "{why}");
+    assert!(some["area"].is_number() && some["mass_kg"].is_null() && some["center_of_mass"].is_null(), "{some}");
+}
+
+#[test]
+fn what_was_left_out_is_said() {
+    let parts = common::model("nested_assembly_colors");
+    let masses = some_masses(&parts);
+    let group = |name, range| inspect::group(&parts, &Scene::of(&parts), &Matter { masses: &masses, density: None }, name, range);
+    let some = group("bodies", 1..3).unwrap();
+    assert_eq!((some["count"].as_u64(), some["list"].as_array().unwrap().len(), some["list"][0]["id"].as_str()), (Some(6), 2, Some("b2")));
+    assert!(group("holes", 0..9).unwrap_err().contains("parts, bodies, radii, file"));
 }

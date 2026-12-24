@@ -23,7 +23,7 @@ fn picture(name: &str, shot: &Shot) -> (Image, serde_json::Value) {
 }
 
 fn picture_of(model: &Model, shot: &Shot) -> (Image, serde_json::Value) {
-    take(&mut Renderer::new(true).unwrap(), model, &mut Scene::of(model), shot, true).unwrap()
+    take(&mut Renderer::new(true).unwrap(), model, &mut Scene::of(model), shot).unwrap()
 }
 
 /// Drawn the way the app does it, with a camera and colors of its own.
@@ -83,16 +83,16 @@ fn both_colors_and_all_instances_are_there() {
     let red = pixels(&image).filter(|(_, _, [r, g, b])| *r > 100 && *g < 60 && *b < 60).count();
     let blue = pixels(&image).filter(|(_, _, [r, g, b])| *b > 100 && *r < 60 && *g < 90).count();
     assert!(red > 2000 && blue > 1000, "{red} red and {blue} blue pixels");
-    assert_eq!(facts["visible"], serde_json::json!(["b1", "b2", "b3", "b4", "b5", "b6"]));
+    assert_eq!(facts["visible"], "b1-b6");
 }
 
 #[test]
 fn hide_isolate_and_highlight() {
     let ids = |list: &[u32]| list.iter().map(|&b| Id::Body(b)).collect::<Vec<_>>();
     let (_, facts) = picture("nested_assembly_colors", &Shot { hide: ids(&[0, 3]), ..shot("iso") });
-    assert_eq!(facts["visible"], serde_json::json!(["b2", "b3", "b5", "b6"]));
+    assert_eq!(facts["visible"], "b2-b3, b5-b6");
     let (_, facts) = picture("nested_assembly_colors", &Shot { isolate: ids(&[4]), ..shot("iso") });
-    assert_eq!(facts["visible"], serde_json::json!(["b5"]));
+    assert_eq!(facts["visible"], "b5");
 
     let (image, _) = picture("block", &shot("iso"));
     assert_eq!(orange(&image), 0);
@@ -106,10 +106,10 @@ fn hide_isolate_and_highlight() {
 fn transparent_shows_what_is_inside() {
     let solid = picture("nested_boxes", &shot("iso")).0;
     let (clear, facts) = picture("nested_boxes", &Shot { style: Style::Transparent, ..shot("iso") });
-    assert_eq!(facts["visible"], serde_json::json!(["b1", "b2", "b3"]), "all of them can be seen");
+    assert_eq!(facts["visible"], "b1-b3", "all of them can be seen");
     let far_apart = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::X * 1000.)]);
     let (_, facts) = picture_of(&far_apart, &Shot { style: Style::Transparent, fit: vec![Id::Body(0)], ..shot("front") });
-    assert_eq!(facts["visible"], serde_json::json!(["b1"]), "the other one is outside the picture");
+    assert_eq!(facts["visible"], "b1", "the other one is outside the picture");
     let edge = |image: &Image| pixels(image).filter(|(x, y, _)| (150..250).contains(x) && (150..250).contains(y)).map(|p| u64::from(p.2[1])).collect::<Vec<_>>();
     let spread = |values: Vec<u64>| values.iter().max().unwrap() - values.iter().min().unwrap();
     assert!(spread(edge(&clear)) > 40, "no inner edges are visible");
@@ -120,7 +120,7 @@ fn transparent_shows_what_is_inside() {
 fn asking_for_something_that_is_not_there_says_what_is() {
     let model = model("nested_assembly_colors");
     let mut renderer = Renderer::new(true).unwrap();
-    let mut fail = |shot: Shot| take(&mut renderer, &model, &mut Scene::of(&model), &shot, false).err().unwrap();
+    let mut fail = |shot: Shot| take(&mut renderer, &model, &mut Scene::of(&model), &shot).err().unwrap();
     assert_eq!(fail(Shot { hide: vec![Id::Body(8)], ..shot("iso") }), "No body b9. This file has b1 to b6.");
     assert_eq!(fail(Shot { highlight: vec![Id::Face(1, 3)], ..shot("iso") }), "No b2.f4. Body b2 has f1 to f3.");
     assert!(fail(Shot { hide: vec![Id::Face(1, 0)], ..shot("iso") }).contains("use b2 instead"));
@@ -132,11 +132,11 @@ fn asking_for_something_that_is_not_there_says_what_is() {
 fn fit_fills_the_picture_with_what_was_asked_for() {
     let (_, whole) = picture("nested_assembly_colors", &shot("front"));
     let (_, part) = picture("nested_assembly_colors", &Shot { fit: vec![Id::Body(1)], ..shot("front") });
-    assert!(part["camera"]["picture_height"].as_f64() < whole["camera"]["picture_height"].as_f64());
+    assert!(part["camera"][5].as_f64() < whole["camera"][5].as_f64(), "it shows fewer mm");
 
     let mut lost = placed("block", &[DAffine3::IDENTITY]);
     lost.geometry[0] = None;
-    let error = take(&mut Renderer::new(true).unwrap(), &lost, &mut Scene::of(&lost), &Shot { fit: vec![Id::Body(0)], ..shot("iso") }, false).err().unwrap();
+    let error = take(&mut Renderer::new(true).unwrap(), &lost, &mut Scene::of(&lost), &Shot { fit: vec![Id::Body(0)], ..shot("iso") }).err().unwrap();
     assert!(error.contains("b1 has no shape"), "{error}");
 }
 
@@ -213,15 +213,17 @@ fn hardware_and_software_agree() {
     for style in [Style::Solid, Style::Transparent] {
         let shot = Shot { style, ..shot("iso") };
         let model = model("nested_assembly_colors");
-        let (a, _) = take(&mut hardware, &model, &mut Scene::of(&model), &shot, false).unwrap();
+        let (a, _) = take(&mut hardware, &model, &mut Scene::of(&model), &shot).unwrap();
         let (b, _) = picture("nested_assembly_colors", &shot);
         assert!(difference(&a, &b) < 0.6, "{style:?}: {}", difference(&a, &b));
     }
 }
 
-/// Mean difference per channel, 0 to 255.
-fn strings(value: &serde_json::Value) -> Vec<&str> {
-    value.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect()
+/// The bodies or faces in "b1-b3, b5" or "b2.f1-f6".
+fn count(ids: &serde_json::Value) -> usize {
+    let number = |id: &str| id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<usize>().unwrap();
+    let run = |run: &str| run.split_once('-').map_or(1, |(first, last)| number(last) + 1 - number(first.rsplit('.').next().unwrap()));
+    ids.as_str().unwrap().split(", ").filter(|r| !r.is_empty()).map(run).sum()
 }
 
 #[test]
@@ -229,7 +231,7 @@ fn labels_name_what_can_be_seen() {
     let (plain, _) = picture("block", &shot("iso"));
     let (image, facts) = picture("block", &Shot { labels: Labels::Faces, ..shot("iso") });
     assert!(difference(&plain, &image) > 0.1);
-    assert_eq!((strings(&facts["labels"]["drawn"]).len(), &facts["labels"]["left_out"]), (3, &0.into()), "an iso view of a block shows three faces");
+    assert_eq!((count(&facts["labels"]["drawn"]), &facts["labels"]["left_out"]), (3, &0.into()), "an iso view of a block shows three faces");
     let (again, _) = picture("block", &Shot { labels: Labels::Faces, ..shot("iso") });
     assert!(image.rgba == again.rgba, "the same picture twice is the same bytes");
 
@@ -237,10 +239,10 @@ fn labels_name_what_can_be_seen() {
     assert_eq!(facts["labels"]["drawn"], facts["visible"]);
     // One can see through the outer boxes, so the inner ones have labels too.
     let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Bodies, style: Style::Transparent, ..shot("iso") });
-    assert_eq!(strings(&facts["labels"]["drawn"]), ["b1", "b2", "b3"]);
+    assert_eq!(facts["labels"]["drawn"], "b1-b3");
 
     let (_, facts) = picture("nested_assembly_colors", &Shot { labels: Labels::Faces, width: 90, height: 60, ..shot("iso") });
-    let (drawn, left_out) = (strings(&facts["labels"]["drawn"]).len(), facts["labels"]["left_out"].as_u64().unwrap());
+    let (drawn, left_out) = (count(&facts["labels"]["drawn"]), facts["labels"]["left_out"].as_u64().unwrap());
     assert!(drawn > 0 && left_out > 0, "{drawn} drawn and {left_out} left out");
 }
 
@@ -338,6 +340,22 @@ fn the_size_box_shows_the_sizes_that_can_be_seen() {
     assert_ne!(picture("nested_boxes", &one).1["sizes"], picture("nested_boxes", &Shot { envelope: true, ..shot("iso") }).1["sizes"]);
 }
 
+/// To the last pixel, and also after a trip through JSON.
+#[test]
+fn the_camera_in_a_reply_repeats_the_picture() {
+    let first = Shot { camera: Camera::angles(33.3, 21.7), fit: vec![Id::Face(1, 1)], zoom: 1.7, ..shot("iso") };
+    let (image, facts) = picture("nested_assembly_colors", &first);
+    let settings: [f64; 6] = serde_json::from_str(&facts["camera"].to_string()).unwrap();
+    let (again, same) = picture("nested_assembly_colors", &Shot { camera: Camera::from_settings(settings), framed: true, ..shot("iso") });
+    assert!(image.rgba == again.rgba && facts["camera"] == same["camera"], "{facts} and {same}");
+}
+
+#[test]
+fn zoom_enlarges_the_middle() {
+    let height = |zoom| picture("block", &Shot { zoom, ..shot("top") }).1["camera"][5].as_f64().unwrap();
+    assert!((height(1.) / height(4.) - 4.).abs() < 1e-6);
+}
+
 #[test]
 fn a_sheet_has_four_views_and_the_size_asked_for() {
     let whole = Shot { width: 401, height: 303, labels: Labels::Bodies, envelope: true, ..Default::default() };
@@ -346,7 +364,7 @@ fn a_sheet_has_four_views_and_the_size_asked_for() {
     assert_eq!((image.width, image.height, image.rgba.len()), (401, 303, 401 * 303 * 4));
     let views: Vec<_> = facts["views"].as_array().unwrap().iter().map(|v| v["view"].as_str().unwrap()).collect();
     assert_eq!(views, ["iso", "front", "top", "right"]);
-    assert!(facts["views"][1]["camera"]["elevation_degrees"] == 0. && facts["views"][1]["visible"].is_array());
+    assert!(facts["views"][1]["camera"][1] == 0. && facts["views"][1]["visible"].is_string());
 }
 
 fn cut(normal: [f64; 3], offset: f64) -> Option<Section> {
@@ -479,7 +497,7 @@ fn an_stl_is_only_filled_if_it_is_closed() {
     assert_areas(&cut_areas(&mesh("nested_boxes", 0), flat), &[2200.]);
     assert_eq!(cut_areas(&mesh("block", 1), flat), [0.]);
     let (_, facts) = picture_of(&mesh("block", 1), &Shot { section: Some(flat), ..shot("top") });
-    assert_eq!((&facts["section"]["left_open"], &facts["warnings"]), (&serde_json::json!(["b1"]), &serde_json::json!([])), "nobody has looked for holes, but the cut is not filled");
+    assert_eq!(facts["section"]["left_open"], "b1", "nobody has looked for holes, but the cut is not filled");
 }
 
 /// `benchmarks/stl` is only on the owner's PC. The pictures are for looking at.
@@ -500,8 +518,8 @@ fn real_stl_files_can_be_drawn() {
                 continue;
             }
         };
-        let (image, facts) = take(&mut renderer, &model, &mut Scene::of(&model), &Shot { envelope: true, ..shot("iso") }, true).unwrap();
-        assert_eq!(facts["visible"], serde_json::json!(["b1"]), "{name}");
+        let (image, facts) = take(&mut renderer, &model, &mut Scene::of(&model), &Shot { envelope: true, ..shot("iso") }).unwrap();
+        assert_eq!(facts["visible"], "b1", "{name}");
         std::fs::write(out.join(format!("stl-{name}.png")), render::png(&image).unwrap()).unwrap();
     }
 }
@@ -560,7 +578,7 @@ fn a_plane_beside_the_model_changes_nothing() {
     // Everything on the other side is cut away, and somebody who asks for that has made a mistake.
     let model = model("block"); // 30 mm high around the origin
     for offset in [-500., -15.] {
-        let error = take(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), &Shot { section: cut([0., 0., 1.], offset), ..shot("iso") }, true).err().unwrap();
+        let error = take(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), &Shot { section: cut([0., 0., 1.], offset), ..shot("iso") }).err().unwrap();
         assert!(error.contains("from -15 to 15 mm"), "{error}");
     }
 }
@@ -621,10 +639,10 @@ fn a_click_on_a_cut_chooses_the_body_and_not_what_was_there() {
 #[test]
 fn labels_do_not_name_what_a_cut_covers() {
     let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Faces, section: cut([0., 0., 1.], 0.), ..shot("top") });
-    let drawn = strings(&facts["labels"]["drawn"]);
-    assert_eq!(drawn.len(), 2, "from above, only the bottoms of the two hollows can be seen: {drawn:?}");
+    let drawn = &facts["labels"]["drawn"];
+    assert_eq!(count(drawn), 2, "from above, only the bottoms of the two hollows can be seen: {drawn}");
     let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Bodies, section: cut([0., 0., 1.], 0.), ..shot("top") });
-    assert_eq!(strings(&facts["labels"]["drawn"]), ["b1", "b2", "b3"]);
+    assert_eq!(facts["labels"]["drawn"], "b1-b3");
 }
 
 #[test]
@@ -632,7 +650,7 @@ fn what_is_cut_away_is_not_visible() {
     let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::X * 100.)]);
     for shot in [shot("iso"), Shot { style: Style::Transparent, ..shot("iso") }] {
         let (_, facts) = picture_of(&model, &Shot { labels: Labels::Bodies, section: cut([1., 0., 0.], 50.), ..shot });
-        assert_eq!((strings(&facts["visible"]), strings(&facts["labels"]["drawn"])), (vec!["b1"], vec!["b1"]));
+        assert_eq!((&facts["visible"], &facts["labels"]["drawn"]), (&"b1".into(), &"b1".into()));
     }
 }
 

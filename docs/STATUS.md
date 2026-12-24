@@ -5,14 +5,14 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | Step | State |
 |---|---|
 | 0. Kernel and timing | done |
-| 1. Cache, renderer, CLI `render` and `info` | done |
+| 1. Cache, renderer, CLI `render` and `info` (now `inspect`) | done |
 | 2. MCP server, labels, contact sheet | done |
 | 3. App window | done |
 | 4. Measuring | done |
 | 5. Section view | done |
 | 5b. Speed experiments (added by the owner on 2026-12-24) | done. mimalloc, "hidden bodies last" and a thread for each logical processor are in, the others lost, see `docs/perf.md` |
 | 6. STL, export, preferences | done |
-| 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | |
+| 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | **in progress, paused by the owner on 2026-12-24.** On the branch `step-6a-analysis`, not merged, see below |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
 | 6c. Icons, light and dark themes, menus (added by the owner on 2026-12-24). The icon files are complete now, and `docs/menus-and-shipping.md` proposes the menus | |
 | 7. Installer, file types, README, draft release | |
@@ -22,7 +22,23 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 
 Read `docs/HANDOFF.md` first. It has the next action, the branches and what is half done.
 
+## Step 6a so far
+
+Only on the branch `step-6a-analysis`. `main` still has the commands `info`, `faces` and `sheet`.
+
+| Part | State |
+|---|---|
+| The CLI and MCP read the same requests and give the same answers, to the byte | built, tested |
+| `inspect` as a summary: under 1,800 bytes for the generated models, and for 10,000 bodies with names of 1,000 letters. Not measured on `KR600` and `RC_Buggy` yet | built, tested |
+| `render` with any angle, zoom, aiming at a body, face or edge, and a camera that repeats the picture | built. The picture tests have not run since |
+| Volume, area, center of mass, and mass from a density | built. Volumes of the generated models are right to 1.4e-7. **Areas from the kernel were all 0**, which a new test found. The fix is written and not tested |
+| Neighbors of a face, and names for holes, fillets, chamfers and pockets | a first draft that nothing has compiled |
+| `check`, `section`, `diff`, extras of `measure`, the 20 questions | not started |
+
 ## What works
+
+On `main`, after Step 6:
+
 
 - `skimview render`, `sheet` and `info` on STEP files, with a cache, instancing, colors, edges, transparency, hide, isolate, highlight, labels and a size box
 - The app: opens files by dialog, drop or command line, shows bodies while they load, tree, properties, isolate, hide, transparent, views, and leafing through a folder
@@ -100,26 +116,36 @@ Two findings changed the picture:
 | No faces and no radii on STL files. A mesh is one body with one surface, with its sharp and open edges | The owner, on 2026-12-24: not necessary, and no time should go into it |
 | The CLI and MCP never assume a unit for an STL. The app assumes mm and says so | Approved by the owner on 2026-12-24 |
 | Edges and holes of an STL are not looked for by default. The option is in Display and in Preferences, `--stl-edges` in the CLI and `stl_edges` over MCP | The owner, on 2026-12-24 |
-| `skimview info` and `inspect` look for holes in an STL anyway | Whether it is closed is part of their answer. It takes 0.3 s for a million triangles |
+| `inspect` looks for holes in an STL anyway | Whether it is closed is part of their answer. It takes 0.3 s for a million triangles |
 | A cut through an STL is filled if the mesh is closed, also with that option off | The section works that out by itself, much faster |
 | On an STL, a click while measuring takes the nearest corner of the mesh, and elsewhere the point under the mouse | There are no faces to measure. Before, a click on the surface gave no distance at all |
 | STL files are not cached | Reading and preparing one takes 40 of the 216 ms for 950,000 triangles. A cache file would be larger than the STL (84 instead of 50 bytes for each triangle) and has to be read too |
 | A model without enough memory for it gives an error, for STL files | Rust would end the program |
 | Export writes mm, or the file's own numbers for an STL whose unit nobody has given. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
 | Quality comes before speed: an experiment that loses a face, moves an ID or changes a measured value is dropped, however fast it is | The owner, on 2026-12-24: meet the speed targets, but be wary of what it does to quality |
-| Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture. Comes with Step 6a, today both use 1024 |
+| Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture. Built in Step 6a, `main` still uses 1024 |
 | A spline recognized as a cylinder, plane and so on counts as "fitted" in the replies, with its largest deviation. What the app calls "about" is "sampled" | The owner's three marks are exact, sampled and fitted. Recognized shapes are within 0.0001 mm, but not exact |
+| `info`, `faces` and `sheet` are gone. They are `inspect`, `find` and `render --view four` (Step 6a) | Nothing has been released, so nobody depends on the old names, and fewer commands are easier to learn |
+| The code that answers a request is in the CLI's crate (`desk.rs`, `request.rs`), and the engine only calculates (Step 6a) | The CLI and MCP are one program. The app does not need it |
+| An assistant gets at most 100 entries of a list. The command line has no such limit (Step 6a) | Long answers cost an assistant tokens. A script may want everything |
+| A volume is worked out twice, with precisions of 1e-6 and 1e-9. If they agree to 1e-5 it is "exact", otherwise "sampled" (Step 6a) | OCCT's own estimate of its error is far too small. On 8 files compared with a precision of 1e-11, the ones that agree were right to 2e-7 |
+| A total for the whole file only if every body has a volume. If not, the answer names the bodies and the reason (Step 6a) | A sum without some of the bodies would look right and be wrong |
+| A density from the file counts only with a unit of mass per volume (Step 6a) | `RC_Buggy` says "density 1.0" without a unit. The NIST files say 1000 kg/m³, which looks like a default of the CAD program. The answer says that it is stated in the file |
+| An STL whose triangles all face inward still has a volume (Step 6a) | The surface is closed, and which way round it was written says nothing about the size |
+| The name of a feature is always "inferred", and faces that no rule fits are listed as "unknown" with the reason (Step 6a, in the draft) | The brief: never a guess |
 | mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
 | The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
 
 ## Missed or open
 
 - Compared with other programs so far: the quality of Ottogeo's answers, and the tokens of one kind of answer. Everything else comes after Step 7, as the owner decided. `docs/benchmarks.md` has the state
-- **`inspect` is far too long for an AI on real assemblies:** 9,365 tokens for the first 50 bodies of `KR600`, 12,024 for `RC_Buggy`. Step 6a makes it a summary under 2 KB
-- Sizes over MCP are up to 0.0000002 mm too large, such as 50.0000002 for a ring of 50 mm. That is within the promised 1e-6 mm, but costs tokens and looks odd. Round it in Step 6a
+- **`inspect` is far too long for an AI on real assemblies:** 9,365 tokens for the first 50 bodies of `KR600`, 12,024 for `RC_Buggy`. Step 6a makes it a summary under 2 KB, which is built and not merged
+- Sizes over MCP are up to 0.0000002 mm too large, such as 50.0000002 for a ring of 50 mm. That is within the promised 1e-6 mm, but costs tokens and looks odd. Rounded in Step 6a, not merged
 - The first body of a new large file takes 0.8 to 0.95 s, but one run in twenty 1.1 to 1.3 s. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
 - An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
-- The design asks for more than the CLI and MCP do today: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a
+- The design asks for more than the CLI and MCP on `main` do: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a, see "Step 6a so far"
+- The brief asks for a test of 20 questions after each tool. None has run yet, although `inspect` and `render` are built
+- The volume of `Ventilator` and of `nist_ctc_02_asme1_ap203` is only good to about 1e-4, and is marked "sampled"
 - A body that the file hides comes at the very end. Who shows it while the file still loads waits longer for it than before, see `docs/perf.md`
 - Small STL files miss their target of 150 ms by 8 to 21 ms, see the table. Most of that time is the graphics driver starting: the CLI needs 136 ms for a picture of a block, 52 ms if Windows draws it without the driver, and 15 ms without a picture. Idea, not tried: draw the first picture without the driver and change over when it is ready. Worth it if another viewer turns out to be faster in the comparison after Step 7
 - `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects

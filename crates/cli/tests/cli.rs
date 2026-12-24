@@ -17,18 +17,25 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn info_as_json_has_units_and_a_schema() {
-    let out = run(&["info", fixture("nested_assembly_colors").to_str().unwrap(), "--json"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!((json["schema"].as_u64(), json["units"].as_str(), json["body_count"].as_u64()), (Some(1), Some("mm"), Some(6)));
-    assert_eq!(json["bodies"][3]["id"], "b4");
+fn json_has_units_a_schema_and_the_hash_of_the_file() {
+    let file = fixture("nested_assembly_colors");
+    let ask = |more: &[&str]| -> Value {
+        let out = run(&[&["inspect", file.to_str().unwrap(), "--json"], more].concat());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let json = ask(&[]);
+    assert_eq!((json["schema"].as_u64(), json["units"].as_str(), json["bodies"].as_u64()), (Some(2), Some("mm"), Some(6)));
+    assert_eq!(json["hash"], skimview_core::load::hash(&file).unwrap());
+    let json = ask(&["--expand", "bodies", "--limit", "2", "--from", "3"]);
+    assert_eq!((json["list"][1]["id"].as_str(), json["list"].as_array().unwrap().len()), (Some("b4"), 2));
+    assert_eq!(json["omitted"], serde_json::json!({"count": 4, "next_from": 5}));
 }
 
 #[test]
-fn info_for_people() {
-    let out = run(&["info", fixture("block").to_str().unwrap()]);
-    assert!(text(&out.stdout).contains("10.000 x 20.000 x 30.000 mm"), "{}", text(&out.stdout));
+fn a_summary_for_people() {
+    let out = run(&["inspect", fixture("block").to_str().unwrap()]);
+    assert!(text(&out.stdout).contains("10 x 20 x 30 mm"), "{}", text(&out.stdout));
     assert_eq!(text(&out.stderr), "");
 }
 
@@ -36,16 +43,16 @@ fn info_for_people() {
 fn faces_and_sizes() {
     let (cylinder, block) = (fixture("cylinder"), fixture("block"));
     let (cylinder, block) = (cylinder.to_str().unwrap(), block.to_str().unwrap());
-    let out = text(&run(&["faces", cylinder, "--type", "cylinder"]).stdout);
-    assert!(out.starts_with("b1.f") && out.contains("  radius 5 mm") && out.trim_end().ends_with("1 faces"), "{out}");
-    let id = out.split_whitespace().next().unwrap();
-    assert_eq!(text(&run(&["measure", cylinder, id]).stdout), "area            628.318531 mm²\nradius          5 mm\ndiameter        10 mm\n");
+    let out = text(&run(&["find", cylinder, "--type", "cylinder"]).stdout);
+    assert!(out.contains("count             1\n") && out.contains("  radius 5 mm"), "{out}");
+    let id = out.split_whitespace().find(|word| word.starts_with("b1.f")).unwrap();
+    assert_eq!(text(&run(&["measure", cylinder, id]).stdout), format!("area              628.318531 mm²\nbasis             exact\ndiameter          10 mm\nitems             {id}\nradius            5 mm\n"));
     let json: Value = serde_json::from_slice(&run(&["measure", cylinder, id, "--json"]).stdout).unwrap();
-    assert_eq!((json["values"][2]["value"].as_f64(), json["values"][2]["unit"].as_str(), json["values"][2]["basis"].as_str()), (Some(10.), Some("mm"), Some("exact")));
+    assert_eq!((json["diameter"].as_f64(), json["units"].as_str(), json["basis"].as_str()), (Some(10.), Some("mm"), Some("exact")));
     // A minus sign in front must not be taken for an option.
     let out = run(&["measure", block, "-3,0,0", "0,-4,0", "--json"]);
     let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
-    assert_eq!(json["values"][0]["value"].as_f64(), Some(5.));
+    assert_eq!(json["distance"].as_f64(), Some(5.));
 }
 
 #[test]
@@ -53,12 +60,14 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
     let block = fixture("block");
     let block = block.to_str().unwrap();
     for (args, message) in [
-        (vec!["info", "no such file.skim"], "cannot open no such file.skim"),
+        (vec!["inspect", "no such file.skim"], "cannot open no such file.skim"),
         (vec!["render", block, "-o", "no/such/folder/a.png"], "there is no folder"),
         (vec!["render", block, "-o", ".", "--size", "16x16"], "ends in .png"),
         (vec!["render", block, "-o", block], "ends in .png"), // it would replace the model
         (vec!["measure", block, "b1.f1", "b1.f7"], "No b1.f7. Body b1 has f1 to f6."),
-        (vec!["faces", block, "--body", "b2"], "No body b2. This file has only b1."),
+        (vec!["find", block, "--body", "b2"], "No body b2. This file has only b1."),
+        (vec!["inspect", block, "--expand", "bodies", "--from", "2"], "There are only 1"),
+        (vec!["render", block, "-o", "never-written.png", "--size", "9000x16"], "from 16 to 8192"),
         (vec!["render", block, "-o", "never-written.png", "--hide", "b2"], "No body b2. This file has only b1."),
     ] {
         let out = run(&args);
@@ -82,20 +91,20 @@ fn pyramid(name: &str) -> PathBuf {
 fn an_stl_has_no_unit_and_no_faces() {
     let path = pyramid("cli");
     let file = path.to_str().unwrap();
-    let out = run(&["info", file]);
+    let out = run(&["inspect", file]);
     assert_eq!(text(&out.stderr), "warning: 4 open edges\n");
-    for part in ["STL, text", "3.000 x 4.000 x 5.000 file units", "not stated in the file", "4 triangles"] {
+    for part in ["STL, text", "3 x 4 x 5 file units", "not stated in the file", "triangles         4"] {
         assert!(text(&out.stdout).contains(part), "no {part} in {}", text(&out.stdout));
     }
-    assert!(text(&run(&["info", file, "--units", "in"]).stdout).contains("76.200 x 101.600 x 127.000 mm"));
+    assert!(text(&run(&["inspect", file, "--units", "in"]).stdout).contains("76.2 x 101.6 x 127 mm"));
     let out = run(&["measure", file, "0,0,0", "3,4,0"]);
-    assert!(text(&out.stdout).starts_with("distance        5 file units"), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("distance          5 file units"), "{}", text(&out.stdout));
     let block = fixture("block");
-    for (args, message) in [(vec!["faces", file], "has triangles but no faces"), (vec!["info", block.to_str().unwrap(), "--units", "mm"], "STEP file says")] {
+    for (args, message) in [(vec!["find", file], "has triangles but no faces"), (vec!["inspect", block.to_str().unwrap(), "--units", "mm"], "STEP file says")] {
         let out = run(&args);
         assert!(out.status.code() == Some(1) && text(&out.stderr).contains(message), "{args:?}: {}", text(&out.stderr));
     }
-    assert_eq!(run(&["info", file, "--units", "ft"]).status.code(), Some(2));
+    assert_eq!(run(&["inspect", file, "--units", "ft"]).status.code(), Some(2));
     std::fs::remove_file(path).unwrap();
 }
 
@@ -107,8 +116,8 @@ fn a_model_can_be_exported() {
     let (assembly, target) = (fixture("nested_assembly_colors"), target.to_str().unwrap());
     let out = run(&["export", assembly.to_str().unwrap(), "-o", target, "--body", "b2", "--json"]);
     let facts: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
-    let read: Value = serde_json::from_slice(&run(&["info", target, "--units", "mm", "--json"]).stdout).unwrap();
-    assert!(facts["triangles"].as_u64().unwrap() > 0 && facts["triangles"] == read["bodies"][0]["triangles"], "{facts}");
+    let read: Value = serde_json::from_slice(&run(&["inspect", target, "--units", "mm", "--json"]).stdout).unwrap();
+    assert!(facts["triangles"].as_u64().unwrap() > 0 && facts["triangles"] == read["mesh"]["triangles"], "{facts}");
     assert_eq!(read["mesh"]["closed"], true);
     for (args, message) in [(vec!["export", target, "-o", target], "that is the file to export"), (vec!["export", target, "-o", "a.step"], "ends in .stl"), (vec!["export", target, "-o", "never.stl", "--quality", "coarse"], "Only a STEP file"), (vec!["export", target, "-o", "never.stl", "--body", "b2"], "No body b2")] {
         let out = run(&args);
@@ -132,7 +141,7 @@ fn render_writes_a_png_and_describes_it() {
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!((&bytes[16..20], &bytes[20..24]), (&64u32.to_be_bytes()[..], &48u32.to_be_bytes()[..]));
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!((json["visible"][0].as_str(), json["camera"]["azimuth_degrees"].as_f64()), (Some("b1"), Some(330.)));
+    assert_eq!((json["visible"].as_str(), json["camera"][0].as_f64()), (Some("b1"), Some(330.)));
 }
 
 #[test]
@@ -145,7 +154,7 @@ fn a_section_is_drawn_and_described() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     std::fs::remove_file(&path).unwrap();
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json["section"], serde_json::json!({"normal": [0., 0., 1.], "offset": -22., "cut": ["b1"], "left_open": []}));
+    assert_eq!(json["section"], serde_json::json!({"normal": [0, 0, 1], "offset": -22, "cut": "b1"}));
     *args.last_mut().unwrap() = "0,0,1,-30";
     let out = run(&args);
     assert!(out.status.code() == Some(1) && text(&out.stderr).contains("from -30 to 30 mm"), "{}", text(&out.stderr));

@@ -15,11 +15,16 @@
 #include <STEPConstruct_Styles.hxx>
 #include <STEPConstruct_UnitContext.hxx>
 #include <STEPControl_Reader.hxx>
+#include <StepBasic_DerivedUnit.hxx>
+#include <StepBasic_DerivedUnitElement.hxx>
 #include <StepBasic_MeasureWithUnit.hxx>
+#include <StepBasic_NamedUnit.hxx>
 #include <StepBasic_Product.hxx>
 #include <StepBasic_ProductDefinition.hxx>
 #include <StepBasic_ProductDefinitionFormation.hxx>
 #include <StepBasic_ProductDefinitionRelationship.hxx>
+#include <StepBasic_SiUnit.hxx>
+#include <StepBasic_Unit.hxx>
 #include <StepData_Factors.hxx>
 #include <StepData_StepModel.hxx>
 #include <StepGeom_Axis2Placement3d.hxx>
@@ -187,7 +192,7 @@ private:
       if (value.empty()) continue;
       auto& details = details_[product.get()];
       const std::string label = text(item->Name());
-      if (material && details.material.empty()) details.material = value;
+      if (material && details.material.empty() && !as<StepRepr_DescriptiveRepresentationItem>(item).IsNull()) details.material = value; // its density is a number
       else details.properties.push_back({label.empty() ? name : label, value});
     }
   }
@@ -202,8 +207,33 @@ private:
     if (auto real = as<StepRepr_RealRepresentationItem>(item)) return number(real->Value());
     if (auto integer = as<StepRepr_IntegerRepresentationItem>(item)) return std::to_string(integer->Value());
     if (auto measure = as<StepRepr_MeasureRepresentationItem>(item))
-      return measure->Measure().IsNull() ? "" : number(measure->Measure()->ValueComponent());
+      if (const auto amount = measure->Measure(); !amount.IsNull()) return number(amount->ValueComponent()) + unit_text(amount->UnitComponent());
     return "";
+  }
+
+  // Like " kg m^-3". Empty if one of its parts has no short name here.
+  static std::string unit_text(const StepBasic_Unit& unit) {
+    static constexpr const char* prefixes[] = {"E", "P", "T", "G", "M", "k", "h", "da", "d", "c", "m", "u", "n", "p", "f", "a"};
+    static constexpr const char* names[] = {"m", "g", "s", "A", "K", "mol", "cd", "rad", "sr", "Hz", "N", "Pa", "J", "W", "C"}; // the others are electrical
+    const auto name = [](const occ::handle<StepBasic_NamedUnit>& one) -> std::string {
+      const auto si = as<StepBasic_SiUnit>(one);
+      if (si.IsNull() || si->Name() >= std::size(names) || (si->HasPrefix() && si->Prefix() >= std::size(prefixes))) return "";
+      return std::string(si->HasPrefix() ? prefixes[si->Prefix()] : "") + names[si->Name()];
+    };
+    std::string out;
+    if (const auto derived = unit.DerivedUnit(); !derived.IsNull()) {
+      for (int i = 1; i <= derived->NbElements(); i++) {
+        const auto element = derived->ElementsValue(i);
+        const std::string one = element.IsNull() ? "" : name(element->Unit());
+        if (one.empty() || element->Exponent() == 0) return "";
+        char power[32] = "";
+        if (element->Exponent() != 1) std::snprintf(power, sizeof power, "^%g", element->Exponent());
+        out += " " + one + power;
+      }
+    } else if (const std::string one = name(unit.NamedUnit()); !one.empty()) {
+      out = " " + one;
+    }
+    return out;
   }
 
   void read_layers() {

@@ -27,7 +27,7 @@ Its answers come from `docs/ottogeo-report.md`. Ours come from our tests. The sa
 | Size of `KR600` | 2517 x 1303 x 2941 mm, by our own calculation | 5652 x 5650 x 3798 mm | see left |
 | Bodies in `KR600` | 60, the file lists 60 solids | 61 | right |
 | Distance between trimmed faces | known | right, 8 of 8 | right, and also gives the closest points and the angle |
-| Volume, area and validity of a whole model | known | volume right on simple solids, 0.86 % off on `spline_cylinder` | **cannot answer yet** |
+| Volume, area and validity of a whole model | known | volume right on simple solids, 0.86 % off on `spline_cylinder` | **cannot answer yet.** In work: volume right to 0.000014 % on `spline_cylinder`, area not tested |
 | Tolerances written in the file (PMI) | known for 4 NIST files | right on 3 of 4, and does not say what is missing on the fourth | **cannot answer yet** |
 | Differences between two files | known | finds them | **cannot answer yet** |
 | Pictures | | none | yes |
@@ -48,7 +48,7 @@ One answer to "what is in this file", counted with `o200k_base`, which is only a
 | `screws_10000` | 10,000 | **59,371** | 6,709 for the first 50 bodies |
 | The list of tools, once per session | | 3,234 | 1,257 |
 
-**For real assemblies ours is far too long today.** Step 6a replaces it with a summary under 2 KB. Rounding the numbers alone would save 16 to 24 %.
+**For real assemblies ours is far too long today.** Step 6a replaces it with a summary under 2 KB. That is built, but neither released nor counted in tokens, so the table shows what we had before it. Rounding the numbers alone would save 16 to 24 %.
 
 ## Still to be measured
 
@@ -71,7 +71,7 @@ This comes after Step 7, when our own program is complete.
 - **`plate_5000_holes` does not finish.** A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **8 faces of `KR600` cannot be shown**
 - **10,000 bodies cut by a section** are slower than 60 pictures a second. So is an MCP picture of 10,000 bodies with face labels: 60 ms instead of 50
-- **No volume, mass, tolerances, pass/fail checks or comparison of two files yet.** They are planned for Step 6a
+- **No volume, mass, tolerances, pass/fail checks or comparison of two files yet.** They come with Step 6a, which is in work
 
 ## How it is measured
 

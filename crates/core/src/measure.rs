@@ -4,6 +4,7 @@
 use crate::load::{self, Event, Kernel};
 use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_REVERSED, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
 use crate::render::Scene;
+use crate::reply::rounded;
 use crate::section::Section;
 use crate::shot;
 use crate::stl;
@@ -78,22 +79,22 @@ impl FromStr for Item {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Basis {
     Exact,
-    /// The file gives a spline, which is this shape to 0.0001 mm.
-    Recognized,
-    /// From triangles.
+    /// The file gives a spline, which is this shape to 0.0001 mm. The app calls it recognized.
     Fitted,
+    /// From triangles. The app says "about".
+    Sampled,
 }
 
 impl Basis {
     pub fn name(self) -> &'static str {
-        ["exact", "recognized", "fitted"][self as usize]
+        ["exact", "fitted", "sampled"][self as usize]
     }
 
     fn of(flags: u32) -> Self {
         if flags & FACE_APPROXIMATE != 0 {
-            Self::Fitted
+            Self::Sampled
         } else if flags & RECOGNIZED != 0 {
-            Self::Recognized
+            Self::Fitted
         } else {
             Self::Exact
         }
@@ -141,7 +142,7 @@ fn placed<'a>(model: &'a Model, scene: &'a Scene, id: Id) -> Result<Placed<'a>, 
 }
 
 /// Without rounding errors, so that exact sizes stay as they are.
-fn scale(world: &DAffine3) -> f64 {
+pub(crate) fn scale(world: &DAffine3) -> f64 {
     let scale = world.matrix3.determinant().abs().cbrt();
     if (scale - 1.).abs() < 1e-9 { 1. } else { scale }
 }
@@ -240,7 +241,7 @@ pub fn point(model: &Model, scene: &Scene, item: Item) -> Result<Option<(DVec3, 
 
 /// Of an upright box, and whether it is exact.
 pub fn sizes((low, high, exact): (DVec3, DVec3, bool)) -> [Value; 3] {
-    let (size, basis) = (high - low, if exact { Basis::Exact } else { Basis::Fitted });
+    let (size, basis) = (high - low, if exact { Basis::Exact } else { Basis::Sampled });
     [("X size", size.x), ("Y size", size.y), ("Z size", size.z)].map(|(name, amount)| Value { name, amount, kind: Kind::Length, basis })
 }
 
@@ -260,7 +261,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
             out.extend(sizes(scene.envelope(b).ok_or("This part is still loading")?));
             if model.structure.mesh {
                 let area = part.geometry.faces()[0].area * part.scale.powi(2);
-                out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Fitted });
+                out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Sampled });
             }
         }
         Id::Face(_, i) => {
@@ -268,8 +269,8 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
             readable(id, &face)?;
             let (radius, radius2) = (face.radius * part.scale, face.radius2 * part.scale);
             // Of the spline itself, whatever it was recognized as.
-            let rough = basis == Basis::Fitted || face.flags & FACE_ROUGH_AREA != 0;
-            out.push(Value { name: "area", amount: face.area * part.scale.powi(2), kind: Kind::Area, basis: if rough { Basis::Fitted } else { Basis::Exact } });
+            let rough = basis == Basis::Sampled || face.flags & FACE_ROUGH_AREA != 0;
+            out.push(Value { name: "area", amount: face.area * part.scale.powi(2), kind: Kind::Area, basis: if rough { Basis::Sampled } else { Basis::Exact } });
             match FACE_KINDS[face.kind as usize] {
                 "cylinder" | "sphere" => out.extend([length("radius", radius), length("diameter", 2. * radius)]),
                 "cone" => out.push(Value { name: "half angle", amount: face.radius2.abs().to_degrees(), kind: Kind::Angle, basis }),
@@ -280,7 +281,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
         Id::Edge(_, i) | Id::Cut(_, i) => {
             let edge = part.geometry.edges()[i as usize];
             let radius = edge.radius * part.scale;
-            out.push(Value { basis: if basis == Basis::Fitted { basis } else { Basis::Exact }, ..length("length", edge.length * part.scale) });
+            out.push(Value { basis: if basis == Basis::Sampled { basis } else { Basis::Exact }, ..length("length", edge.length * part.scale) });
             if edge.kind == 2 {
                 out.extend([length("radius", radius), length("diameter", 2. * radius)]);
             }
@@ -324,10 +325,10 @@ pub fn two(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Two, String
             let part = placed(model, scene, id)?;
             let basis = part.basis(id);
             let line = match id {
-                Id::Edge(_, i) | Id::Cut(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis != Basis::Recognized).map(|e| [part.point(e.start), part.point(e.end)]),
+                Id::Edge(_, i) | Id::Cut(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis != Basis::Fitted).map(|e| [part.point(e.start), part.point(e.end)]),
                 _ => None,
             };
-            Ok::<_, String>((part.form(id), part.center(id), line, basis, if basis == Basis::Fitted { basis } else { Basis::Exact }))
+            Ok::<_, String>((part.form(id), part.center(id), line, basis, if basis == Basis::Sampled { basis } else { Basis::Exact }))
         };
         [look(a)?, look(b)?]
     };
@@ -430,7 +431,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
             Id::Face(_, i) => readable(id, &part.geometry.faces()[i as usize])?,
             Id::Edge(..) | Id::Cut(..) => {}
         }
-        if part.basis(id) == Basis::Fitted {
+        if part.basis(id) == Basis::Sampled {
             return Err(if let Id::Cut(..) = id { format!("{id} is only known from point to point, so there is no exact distance to it") } else { triangles() });
         }
         let body = scene.instances[id.body() as usize].body;
@@ -479,21 +480,36 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
         }
         _ => return Err("Measure one or two items".into()),
     };
-    let units = model.structure.units();
-    let values: Vec<Json> = values.iter().map(|v| json!({ "name": v.name, "value": v.amount, "unit": unit(v.kind, units), "basis": v.basis.name() })).collect();
-    let mut out = json!({ "schema": shot::SCHEMA, "items": items.iter().map(Item::to_string).collect::<Vec<_>>(), "values": values });
+    let mut out = json!({ "items": items.iter().map(Item::to_string).collect::<Vec<_>>() });
+    if let Some(basis) = values.iter().map(|v| v.basis).max() {
+        out["basis"] = basis.name().into();
+        tell(&mut out, &values, basis);
+    }
     if let Some(points) = closest {
         out["closest_points"] = json!(points.map(|p| p.to_array()));
     }
     Ok(out)
 }
 
-/// `units` are those of a length.
-fn unit(kind: Kind, units: &str) -> String {
-    match kind {
-        Kind::Length => units.into(),
-        Kind::Area => format!("{units}²"),
-        Kind::Angle => "°".into(),
+/// One field for each value, such as "area" or "angle_degrees", and one more if it has another basis than the rest.
+fn tell(out: &mut Json, values: &[Value], basis: Basis) {
+    for value in values {
+        let name = match value.name {
+            "X" | "Y" | "Z" => "point",
+            "X size" | "Y size" | "Z size" => "size",
+            name => name,
+        };
+        let name = name.replace(' ', "_") + if value.kind == Kind::Angle { "_degrees" } else { "" };
+        if value.basis != basis {
+            out[format!("{name}_basis")] = value.basis.name().into();
+        }
+        if !matches!(name.as_str(), "point" | "size") {
+            out[name] = json!(value.amount);
+        } else if let Json::Array(list) = &mut out[&name] {
+            list.push(json!(value.amount));
+        } else {
+            out[name] = json!([value.amount]);
+        }
     }
 }
 
@@ -518,7 +534,8 @@ pub fn faces(scene: &Scene, filter: Filter) -> Vec<(Id, Face)> {
     bodies.flat_map(of_body).filter(|(id, f)| wanted(*id, f)).collect()
 }
 
-/// The faces that match, from the first to the last of these, with everything about them.
+/// The faces that match, from the first to the last of these, with everything about them. Those without a basis have
+/// that of the list.
 pub fn list(model: &Model, scene: &Scene, filter: Filter, range: std::ops::Range<usize>) -> Result<Json, String> {
     if model.structure.mesh {
         return Err(stl::NO_FACES.into());
@@ -529,24 +546,26 @@ pub fn list(model: &Model, scene: &Scene, filter: Filter, range: std::ops::Range
     let all = faces(scene, filter);
     let some = all.iter().take(range.end).skip(range.start);
     let some = some.map(|(id, _)| describe(model, scene, *id)).collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "schema": shot::SCHEMA, "units": "mm", "face_count": all.len(), "faces": some }))
+    Ok(json!({ "count": all.len(), "basis": Basis::Exact.name(), "faces": some }))
 }
 
 pub fn describe(model: &Model, scene: &Scene, id: Id) -> Result<Json, String> {
     let part = placed(model, scene, id)?;
     let Id::Face(_, i) = id else { return Err(format!("{id} is not a face")) };
     let face = part.geometry.faces()[i as usize];
-    let mut out = json!({ "id": id.to_string(), "type": FACE_KINDS[face.kind as usize], "basis": part.basis(id).name() });
-    for value in one(model, scene, Item::Whole(id)).unwrap_or_default() {
-        out[value.name.replace(' ', "_")] = json!(value.amount);
-        if value.basis == Basis::Fitted && part.basis(id) != Basis::Fitted {
-            out["area_basis"] = value.basis.name().into(); // the area is the only one that can be less exact than the rest
-        }
+    let basis = part.basis(id);
+    let mut out = json!({ "id": id.to_string(), "type": FACE_KINDS[face.kind as usize] });
+    if basis != Basis::Exact {
+        out["basis"] = basis.name().into();
     }
+    let mut values = one(model, scene, Item::Whole(id)).unwrap_or_default();
+    values.retain(|v| v.name != "diameter"); // `report` says it. Here it would only repeat the radius
+    tell(&mut out, &values, basis);
+    let rough = |v: DVec3| json!(v.to_array().map(|v| rounded(v, 3))); // for orientation. `report` has the exact ones
     match part.form(id) {
-        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (json!(p.to_array()), json!(n.to_array())),
-        Some(Form::Axis(p, d)) => (out["axis_point"], out["axis"]) = (json!(p.to_array()), json!(d.to_array())),
-        Some(Form::Point(p)) => out["center"] = json!(p.to_array()),
+        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (rough(p), json!(n.to_array())),
+        Some(Form::Axis(p, d)) => (out["axis_point"], out["axis"]) = (rough(p), json!(d.to_array())),
+        Some(Form::Point(p)) => out["center"] = rough(p),
         None => {}
     }
     if face.flags & crate::model::FACE_FAILED != 0 {

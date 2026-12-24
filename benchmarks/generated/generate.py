@@ -161,6 +161,35 @@ single("far_from_origin.step",
 single("tiny.step", cq.Workplane().box(0.1, 0.1, 0.1).faces(">Z").workplane().hole(0.04), "0.1 mm cube",
        faces=7, volume_mm3=0.001 - PI * 0.02**2 * 0.1, envelope_mm=[0.1, 0.1, 0.1], hole_diameter_mm=0.04)
 
+# --- Features: one of each kind, all of them reaching the top at z = 20 -----------------------------
+tip = 3 / math.tan(math.radians(59))  # of a 118 degree drill
+at = lambda x, y, z=20: cq.Workplane("XY", origin=(x, y, z))
+plate = (cq.Workplane().box(100, 60, 20, centered=(True, True, False))
+         .edges("|Z and >X and >Y").fillet(5).edges("|Z and <X and >Y").chamfer(3)
+         .cut(at(-35, -15).circle(4).extrude(-20))
+         .cut(at(-15, -15).circle(3).extrude(-10))
+         .cut(cq.Workplane(obj=cq.Solid.makeCone(3, 0, tip, cq.Vector(-15, -15, 10), cq.Vector(0, 0, -1))))
+         .cut(at(10, -15).circle(3).extrude(-20)).cut(at(10, -15).circle(6).extrude(-5))
+         .cut(at(-38, 10).circle(2.5).extrude(-20))
+         .cut(cq.Workplane(obj=cq.Solid.makeCone(5, 2.5, 2.5, cq.Vector(-38, 10, 20), cq.Vector(0, 0, -1))))
+         .cut(at(25, 12).rect(20, 12).extrude(-6))
+         .union(at(-20, 15).circle(5).extrude(8))
+         .cut(at(35, -15, 22).sphere(6)))
+single("features.step", plate, "plate with features",
+       faces=26, envelope_mm=[100, 60, 28],
+       volume_mm3=100 * 60 * 20 - 25 * (1 - PI / 4) * 20 - 4.5 * 20 - PI * 16 * 20 - PI * 9 * (10 + tip / 3)
+       - PI * (9 * 20 + 27 * 5) - PI * (6.25 * 20 + 2.5 * (25 + 12.5 + 6.25) / 3 - 6.25 * 2.5) - 20 * 12 * 6
+       + PI * 25 * 8 - PI * 16 * 14 / 3,
+       features={"through hole": {"diameter_mm": 8, "depth_mm": 20, "at_mm": [-35, -15]},
+                 "blind hole": {"diameter_mm": 6, "depth_mm": 10, "at_mm": [-15, -15]},
+                 "counterbored hole": {"diameter_mm": 6, "counterbore_mm": [12, 5], "depth_mm": 20, "at_mm": [10, -15]},
+                 "countersunk hole": {"diameter_mm": 5, "countersink_mm": [10, 90], "depth_mm": 20, "at_mm": [-38, 10]},
+                 "pocket": {"size_mm": [20, 12], "depth_mm": 6, "at_mm": [25, 12]},
+                 "boss": {"diameter_mm": 10, "height_mm": 8, "at_mm": [-20, 15]},
+                 "fillet": {"radius_mm": 5, "at_mm": [45, 25]},
+                 "chamfer": {"width_mm": 3 * math.sqrt(2), "at_mm": [-48.5, 28.5]},
+                 "unknown": {"type": "sphere", "radius_mm": 6, "at_mm": [35, -15]}})
+
 # --- Tree, names, colors, nested and rotated instances ----------------------------------------
 d = Doc()
 bracket = d.part(cq.Workplane().box(30, 10, 5), "bracket", (0.9, 0.1, 0.1))

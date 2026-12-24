@@ -40,6 +40,8 @@ The first four come from the owner's goals. The others are proposed. Measure all
 
 PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux, auto-update.
 
+`.obj` and `.3mf` files are planned for later (the owner, 2026-12-24). The README names them as planned.
+
 ## 2. Architecture
 
 ```
@@ -184,10 +186,9 @@ One flat, memory-mappable file per model:
 - Triangle range per face, so a click maps to a face ID
 - **Face table (64-bit):** type, radius, axis, origin, normal, area
 - **Edge table (64-bit):** type, length, radius, centre, endpoints, and how its two faces meet: convex, concave, tangent or unknown
-- **Body table (64-bit):** volume, surface area and center of mass, worked out once for each unique body, or why there are none
 - Body tree, instance transforms, names, colors, metadata
 
-Next to it, store the repaired exact geometry in OCCT's binary format. Freeform measurements on a reopened file can then load that rather than repeating parse and repair.
+Next to it, a small file with the volume, surface area and center of mass of each unique body, once somebody has asked for them. Also next to it, store the repaired exact geometry in OCCT's binary format. Freeform measurements on a reopened file can then load that rather than repeating parse and repair.
 
 The cache lives on the local disk only: no network copy and no in-memory cache of past models. Limit it to 2 GB, oldest removed first. Preferences has a "Clear cache" button that shows the current size, because the cache is a second copy of possibly proprietary geometry. Write to a temporary file, then rename. A corrupt cache is deleted and rebuilt.
 
@@ -233,7 +234,7 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 
 **Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
 
-**Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on. `inspect` and `skimview info` always look for holes, because "closed" is part of their answer.
+**Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on. `inspect` always looks for holes, because "closed" is part of its answer.
 
 ### Icons and themes
 
@@ -304,12 +305,11 @@ Exact cut outlines, needed to measure on the section, come from the kernel after
 ## 8. CLI
 
 ```
-skimview render FILE -o out.png [--view iso|front|back|left|right|top|bottom]
-                                [--camera AZ,EL] [--fit BODY|FACE] [--zoom N] [--size 512x512]
+skimview render FILE -o out.png [--view iso|front|back|left|right|top|bottom|four]
+                                [--camera AZ,EL] [--fit ID,...] [--zoom N] [--size 512x512]
                                 [--section NX,NY,NZ,OFFSET] [--style solid|transparent]
                                 [--hide ID,...] [--isolate ID,...] [--highlight ID,...]
                                 [--labels bodies|faces|none] [--envelope]
-skimview sheet   FILE -o out.png      # iso, front, top and right in one image
 skimview inspect FILE [--expand GROUP] [--density KG/M3]  # was: info
 skimview find    FILE [--body ID] [--type cylinder] [--radius R] [--feature hole]
                       [--next-to FACE [--edge convex|concave|tangent]]       # was: faces
@@ -321,7 +321,7 @@ skimview export  FILE -o out.stl [--body ID] [--quality coarse|fine]
 skimview mcp
 ```
 
-`inspect`, `find`, `diff` and every other command that lists things take `--limit N` and `--from N`. `sheet` and `export` have no MCP tool.
+`inspect`, `find`, `diff` and every other command that lists things take `--limit N` and `--from N`. `export` has no MCP tool. `--view four` shows iso, front, top and right in one image. `--camera` also takes the six numbers from the reply of an earlier picture, and repeats it.
 
 - `--json` on every command, with a versioned schema. Always include units
 - Data goes to stdout, messages to stderr. Exit codes are documented: 0 done, 1 it could not be done, 2 wrong usage. For `check`, 0 is only a pass, 3 is a fail and 4 is not verified
@@ -357,7 +357,7 @@ Version 1 is headless: the server does not control an open app window.
 
 ### Analysis, the same in CLI and MCP
 
-A command and its tool call the same function in `skimview-core` and return the same JSON. The front ends only read the request and pass on the answer.
+A command and its tool call the same function (`crates/cli/src/desk.rs`) and return the same JSON. `skimview-core` does the calculating. The front ends only read the request and pass on the answer.
 
 **Every reply:**
 

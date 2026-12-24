@@ -12,7 +12,7 @@ VIEWS = ["iso", "front", "back", "left", "right", "top", "bottom"]
 def main(*files):
     os.environ["SKIMVIEW_CACHE"] = str(ROOT / "benchmarks/results/cache")
     for file in map(Path, files):
-        subprocess.run([ROOT / "target/release/skimview.exe", "info", file], check=True, capture_output=True)  # fills the cache
+        subprocess.run([ROOT / "target/release/skimview.exe", "inspect", file], check=True, capture_output=True)  # fills the cache
         server = subprocess.Popen([ROOT / "target/release/skimview.exe", "mcp", "--allow", file.resolve().parent], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
         def ask(method, parameters, number):

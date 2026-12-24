@@ -4,20 +4,24 @@ use crate::annotate::{self, Anchor, Pen, Place};
 use crate::camera::{Camera, corners, extent};
 use crate::model::{FACE_FAILED, Id, Model};
 use crate::render::{self, Ids, Image, Renderer, Scene, Show, Style, View};
+use crate::reply::{ranges, rounded};
 use crate::section::Section;
 use crate::stl;
 use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
-use std::ops::Range;
 
 /// The version of everything written as JSON. Raise it when a field changes meaning or goes away.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 #[derive(Clone, Debug)]
 pub struct Shot {
     pub camera: Camera,
+    /// Take the camera as it is, and do not move it to where the model is.
+    pub framed: bool,
     /// What to fill the picture with. Empty: everything that is shown.
     pub fit: Vec<Id>,
+    /// 2 shows the middle of the picture twice as large.
+    pub zoom: f64,
     pub width: u32,
     pub height: u32,
     pub style: Style,
@@ -56,9 +60,11 @@ impl Default for Shot {
     fn default() -> Self {
         Self {
             camera: Camera::named("iso").expect("a known view"),
+            framed: false,
             fit: Vec::new(),
-            width: 1024,
-            height: 1024,
+            zoom: 1.,
+            width: 512,
+            height: 512,
             style: Style::Solid,
             hide: Vec::new(),
             isolate: Vec::new(),
@@ -123,8 +129,8 @@ pub fn graphics(e: windows::core::Error) -> String {
     format!("the graphics device failed: {}", e.message())
 }
 
-/// Draws one picture. With `details`, also says what can be seen in it, which takes a little longer.
-pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Shot, details: bool) -> Result<(Image, Value), String> {
+/// Draws one picture, and says what can be seen in it.
+pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Shot) -> Result<(Image, Value), String> {
     for (name, value) in [("width", shot.width), ("height", shot.height)] {
         if !(SMALLEST..=LARGEST).contains(&value) {
             return Err(format!("The {name} must be from {SMALLEST} to {LARGEST} pixels, not {value}."));
@@ -175,56 +181,42 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         Some((low, high, _)) if shot.fit.is_empty() => corners(low, high).to_vec(),
         _ => scene.points(&shot.fit),
     };
-    camera.fit(points, f64::from(shot.width) / f64::from(shot.height));
+    if !shot.framed {
+        camera.fit(points, f64::from(shot.width) / f64::from(shot.height));
+    }
+    camera.height /= shot.zoom;
+    let (camera, settings) = repeatable(camera);
     let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, background: [1.; 3], scale: 1., floor: None, section: shot.section };
     let large = shot.width * shot.height > 4096 * 4096; // gigabytes, on the graphics card
     let failed = |e| if large { format!("{}. Try a smaller picture", graphics(e)) } else { graphics(e) };
     renderer.draw(scene, &view).map_err(failed)?;
     let mut image = renderer.image().map_err(failed)?;
     let solid = shot.style == Style::Solid;
-    let ids = if shot.envelope || shot.labels != Labels::None || (details && solid) { Some(renderer.ids(scene, &view).map_err(failed)?) } else { None };
+    let ids = if shot.envelope || shot.labels != Labels::None || solid { Some(renderer.ids(scene, &view).map_err(failed)?) } else { None };
     if large {
         renderer.forget_picture();
     }
 
-    let (azimuth, elevation) = camera.direction();
-    let failed_faces = failed_faces(model, scene);
-    let mut facts = json!({
-        "schema": SCHEMA,
-        "units": units,
-        "width": shot.width,
-        "height": shot.height,
-        "camera": {
-            "azimuth_degrees": tidy(azimuth),
-            "elevation_degrees": tidy(elevation),
-            "target": camera.target.to_array(),
-            "picture_height": camera.height,
-        },
-        "failed_faces": names(&failed_faces),
-        "warnings": model.warnings(),
-        "hidden_in_file": names(&hidden_in_file),
-    });
+    let mut facts = json!({ "camera": settings, "hidden_in_file": ranges(&hidden_in_file) });
     if let Some(section) = shot.section {
         let (cut, open) = scene.cuts();
-        facts["section"] = json!({ "normal": section.normal().to_array(), "offset": section.offset, "cut": names(&cut), "left_open": names(&open) });
+        facts["section"] = json!({ "normal": section.normal().to_array(), "offset": section.offset, "cut": ranges(&cut), "left_open": ranges(&open) });
     }
     let mut seen = vec![false; scene.instances.len()];
-    if details || shot.labels == Labels::Bodies {
-        if !solid {
-            // One can see through everything, so whatever is inside the picture is visible.
-            for (i, seen) in seen.iter_mut().enumerate().filter(|(i, _)| !scene.show().hidden[*i]) {
-                let points = scene.points(&[Id::Body(i as u32)]);
-                let kept = shot.section.is_none_or(|s| points.iter().any(|p| s.above(*p) < 0.));
-                let on_screen = points.into_iter().map(|p| camera.axes.transpose() * (p - camera.target));
-                let (half, aspect) = (camera.height / 2., view.aspect());
-                *seen = kept && extent(on_screen).is_some_and(|(low, high)| low.x < half * aspect && high.x > -half * aspect && low.y < half && high.y > -half);
-            }
-        } else {
-            ids.iter().flat_map(Ids::iter).flatten().for_each(|(body, _)| seen[body as usize] = true);
+    if !solid {
+        // One can see through everything, so whatever is inside the picture is visible.
+        for (i, seen) in seen.iter_mut().enumerate().filter(|(i, _)| !scene.show().hidden[*i]) {
+            let points = scene.points(&[Id::Body(i as u32)]);
+            let kept = shot.section.is_none_or(|s| points.iter().any(|p| s.above(*p) < 0.));
+            let on_screen = points.into_iter().map(|p| camera.axes.transpose() * (p - camera.target));
+            let (half, aspect) = (camera.height / 2., view.aspect());
+            *seen = kept && extent(on_screen).is_some_and(|(low, high)| low.x < half * aspect && high.x > -half * aspect && low.y < half && high.y > -half);
         }
-        let seen: Vec<Id> = (0..).map(Id::Body).zip(&seen).filter(|(_, s)| **s).map(|(id, _)| id).collect();
-        facts["visible"] = json!(names(&seen));
+    } else {
+        ids.iter().flat_map(Ids::iter).flatten().for_each(|(body, _)| seen[body as usize] = true);
     }
+    let visible: Vec<Id> = (0..).map(Id::Body).zip(&seen).filter(|(_, s)| **s).map(|(id, _)| id).collect();
+    facts["visible"] = ranges(&visible).into();
 
     let pen = Pen::new((shot.width.min(shot.height) / 64).clamp(13, 28));
     let mut taken = Vec::new();
@@ -258,9 +250,17 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         let id = |(body, face)| if faces { Id::Face(body, face) } else { Id::Body(body) };
         let (mut drawn, left_out) = annotate::label(&mut image, &pen, &anchors, taken, |key| id(key).to_string());
         drawn.sort_unstable();
-        facts["labels"] = json!({ "drawn": drawn.into_iter().map(|key| id(key).to_string()).collect::<Vec<_>>(), "left_out": left_out });
+        facts["labels"] = json!({ "drawn": ranges(&drawn.into_iter().map(id).collect::<Vec<_>>()), "left_out": left_out });
     }
     Ok((image, facts))
+}
+
+/// With rounded numbers: azimuth, elevation, the point in the middle and the height. Who passes them back gets the
+/// same picture, to the last pixel.
+fn repeatable(camera: Camera) -> (Camera, [f64; 6]) {
+    let ((azimuth, elevation), at) = (camera.direction(), camera.target);
+    let settings = [azimuth, elevation, at.x, at.y, at.z, camera.height].map(|v| rounded(v, 6));
+    (Camera::from_settings(settings), settings)
 }
 
 fn faces_viewer(scene: &Scene, camera: &Camera, (body, face): (u32, u32)) -> bool {
@@ -276,7 +276,7 @@ pub fn shown_envelope(scene: &Scene) -> Option<(DVec3, DVec3, bool)> {
     boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2 && b.2))
 }
 
-/// Four views in one picture: iso, front, top and right. The camera and fit of `shot` are not used.
+/// Four views in one picture: iso, front, top and right. The camera of `shot` is not used.
 pub fn sheet(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Shot) -> Result<(Image, Value), String> {
     let (left, top) = (shot.width / 2, shot.height / 2);
     let (right, bottom) = (shot.width - left, shot.height - top);
@@ -284,14 +284,14 @@ pub fn sheet(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &S
     let mut facts = Value::Null;
     let mut views = Vec::new();
     for (view, x, y, width, height) in [("iso", 0, 0, left, top), ("front", left, 0, right, top), ("top", 0, top, left, bottom), ("right", left, top, right, bottom)] {
-        let one = Shot { camera: Camera::named(view).expect("a known view"), fit: Vec::new(), width, height, title: view, ..shot.clone() };
-        let (image, mut about) = take(renderer, model, scene, &one, true)?;
+        let one = Shot { camera: Camera::named(view).expect("a known view"), width, height, title: view, ..shot.clone() };
+        let (image, mut about) = take(renderer, model, scene, &one)?;
         let bytes = width as usize * 4;
         for (row, line) in image.rgba.chunks_exact(bytes).enumerate() {
             let at = ((y as usize + row) * shot.width as usize + x as usize) * 4;
             sheet.rgba[at..at + bytes].copy_from_slice(line);
         }
-        let mut part = json!({ "view": view, "x": x, "y": y, "width": width, "height": height });
+        let mut part = json!({ "view": view });
         for key in ["camera", "visible", "labels", "sizes"] {
             if let Some(value) = about.as_object_mut().and_then(|a| a.remove(key)) {
                 part[key] = value;
@@ -304,82 +304,8 @@ pub fn sheet(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &S
     for (from, to) in [(across, across + 2. * down + DVec2::Y), (down, down + 2. * across + DVec2::X)] {
         annotate::line(&mut sheet, from, to, 1., [190; 3], |_, _| true);
     }
-    (facts["width"], facts["height"], facts["views"]) = (shot.width.into(), shot.height.into(), views.into());
+    facts["views"] = views.into();
     Ok((sheet, facts))
-}
-
-fn tidy(degrees: f64) -> f64 {
-    (degrees * 1e6).round() / 1e6
-}
-
-/// Everything known about a file, apart from its geometry. Lists only these bodies.
-pub fn info(model: &Model, scene: &Scene, list: Range<usize>) -> Value {
-    let structure = &model.structure;
-    let path = |mut node: usize| {
-        let mut names = vec![structure.nodes[node].name.as_str()];
-        while let Ok(parent) = usize::try_from(structure.nodes[node].parent) {
-            names.push(&structure.nodes[parent].name);
-            node = parent;
-        }
-        names.reverse();
-        names
-    };
-    let bodies: Vec<Value> = scene
-        .instances
-        .iter()
-        .enumerate()
-        .take(list.end)
-        .skip(list.start)
-        .map(|(b, instance)| {
-            let part = &structure.bodies[instance.body];
-            let geometry = model.geometry[instance.body].as_ref();
-            let id = Id::Body(b as u32);
-            json!({
-                "id": id.to_string(),
-                "name": structure.nodes[instance.node].name,
-                "path": path(instance.node),
-                "shape": instance.body + 1,
-                "faces": (!structure.mesh).then(|| geometry.map_or(0, |g| g.faces().len())),
-                "edges": geometry.map_or(0, |g| g.edges().len()),
-                "triangles": geometry.map_or(0, |g| g.triangles()),
-                "color": (instance.color != 0).then(|| color(instance.color)),
-                "hidden_in_file": instance.hidden,
-                "envelope": scene.envelope(b as u32).map(|(low, high, exact)| envelope([low.to_array(), high.to_array()], exact)),
-                "part": part.name,
-                "part_id": part.part_id,
-                "description": part.description,
-                "material": part.material,
-                "layers": part.layers,
-                "properties": part.properties,
-            })
-        })
-        .collect();
-    let around = || scene.envelope(0).map(|(low, high, exact)| envelope([low.to_array(), high.to_array()], exact));
-    let mut facts = json!({
-        "schema": SCHEMA,
-        "units": structure.units(),
-        "file": structure.file,
-        "envelope": model.summary.envelope.map(|corners| envelope(corners, true)).or_else(|| if structure.mesh { around() } else { None }),
-        "body_count": scene.instances.len(),
-        "unique_shapes": structure.bodies.len(),
-        "failed_faces": names(&failed_faces(model, scene)),
-        "warnings": model.warnings(),
-        "bodies": bodies,
-    });
-    if structure.mesh {
-        let defects = &model.summary.defects;
-        facts["mesh"] = defects.as_ref().map_or(json!({}), |d| json!(d));
-        facts["mesh"]["closed"] = json!(defects.as_ref().map(|d| d.closed()));
-        facts["mesh"]["unreadable"] = model.summary.unreadable.into();
-        let unit = &structure.file.unit;
-        facts["file"]["unit"] = if unit.is_empty() { "not stated in the file".into() } else { format!("{unit}, as you said. The file does not state it").into() };
-    }
-    facts
-}
-
-fn envelope([low, high]: [[f64; 3]; 2], exact: bool) -> Value {
-    let size: [f64; 3] = std::array::from_fn(|i| high[i] - low[i]);
-    json!({ "low": low, "high": high, "size": size, "exact": exact })
 }
 
 pub fn color(rgba: u32) -> String {

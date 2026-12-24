@@ -90,6 +90,11 @@ impl Camera {
         Self { target: DVec3::ZERO, axes: DMat3::from_cols(right, toward.cross(right), toward), height: 1. }
     }
 
+    /// Azimuth, elevation, the point in the middle and the height.
+    pub fn from_settings([azimuth, elevation, x, y, z, height]: [f64; 6]) -> Self {
+        Self { target: DVec3::new(x, y, z), height, ..Self::angles(azimuth, elevation) }
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         VIEWS.iter().find(|v| v.0 == name).map(|v| Self::angles(v.1, v.2))
     }

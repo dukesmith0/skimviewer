@@ -114,13 +114,13 @@ fn a_spline_that_is_a_cylinder_says_so() {
     let side = one(&model, &scene, face(&model, &scene, "cylinder", None)).unwrap();
     assert!((value(&side, "radius") - 5.).abs() < 1e-6, "{side:?}");
     // OCCT's area of a spline is never sure.
-    assert_eq!(side.iter().map(|v| v.basis).collect::<Vec<_>>(), [Basis::Fitted, Basis::Recognized, Basis::Recognized]);
+    assert_eq!(side.iter().map(|v| v.basis).collect::<Vec<_>>(), [Basis::Sampled, Basis::Fitted, Basis::Fitted]);
     let ends = faces(&scene, Filter { kind: Some("plane"), ..Default::default() });
     assert_eq!(ends.len(), 2);
     for (id, _) in ends {
         let area = one(&model, &scene, Item::Whole(id)).unwrap()[0];
         // Shown as "about": the tolerance that OCCT gets here is 0.1 %.
-        assert_eq!(area.basis, Basis::Fitted);
+        assert_eq!(area.basis, Basis::Sampled);
         assert!((area.amount / (25. * std::f64::consts::PI) - 1.).abs() < 1e-3, "{area:?}");
     }
 }

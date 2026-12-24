@@ -1,12 +1,23 @@
 use glam::DAffine3;
 use skimview_core::load::Kernel;
 use skimview_core::model::{Geometry, Model, Node, aligned};
+use skimview_core::stl;
 use std::path::Path;
 
 #[allow(dead_code)] // not every test program uses it
 pub fn model(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).with_extension("skim");
     skimview_core::load::open(&path, false, &mut |_| true).unwrap()
+}
+
+/// A saved model as it would be after a trip through an STL file, without some of its triangles.
+#[allow(dead_code)] // not every test program uses it
+pub fn mesh(name: &str, without: usize) -> Model {
+    let mut mesh = stl::read(&stl::write(&model(name), None).unwrap()).unwrap();
+    mesh.corners.drain(..without * 3);
+    let mut model = Model::new(mesh.structure(name));
+    model.geometry[0] = Some(mesh.body().unwrap());
+    model
 }
 
 /// Built by `just kernel`.

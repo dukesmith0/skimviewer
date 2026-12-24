@@ -302,15 +302,16 @@ pub fn box_lines(camera: &Camera, width: u32, height: u32, (low, high): (DVec3, 
     out
 }
 
-/// The box around the model, and its size along each axis that can be seen from here. Returns those sizes.
-pub fn size_box(image: &mut Image, pen: &Pen, camera: &Camera, ids: &Ids, around: (DVec3, DVec3), exact: bool, taken: &mut Vec<Place>) -> Vec<String> {
+/// The box around the model, and its size along each axis that can be seen from here, as `length` writes it. Returns
+/// those sizes.
+pub fn size_box(image: &mut Image, pen: &Pen, camera: &Camera, ids: &Ids, around: (DVec3, DVec3), length: impl Fn(f64) -> String, taken: &mut Vec<Place>) -> Vec<String> {
     let empty = |x: i32, y: i32| (0..ids.width as i32).contains(&x) && (0..ids.height as i32).contains(&y) && ids.data[(y * ids.width as i32 + x) as usize][0] == 0;
     let mut sizes = Vec::new();
     let mut notes = Vec::new();
     for BoxLine { ends: [a, b], behind, size } in box_lines(camera, image.width, image.height, around) {
         line(image, a, b, 1.5, BLUE, |x, y| !behind || empty(x, y));
         if let Some((axis, size)) = size {
-            sizes.push(format!("{} {}{}", ["X", "Y", "Z"][axis], if exact { "" } else { "about " }, millimeters(size)));
+            sizes.push(format!("{} {}", ["X", "Y", "Z"][axis], length(size)));
             notes.push((a + b) / 2.);
         }
     }

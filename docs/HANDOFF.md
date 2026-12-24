@@ -7,14 +7,14 @@ Written on 2026-12-24 for a session with no other context. Read in this order: `
 | | |
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer` |
-| Branch to open | `step-6-stl`, in the worktree `.claude/worktrees/step-6` |
-| `main` | Steps 0 to 5b, complete, all checks passed. Pushed |
-| Not committed yet | Step 6, in that worktree: the STL reader, STL files in the app, the CLI and over MCP, export and preferences. The plan is `docs/superpowers/plans/2026-12-24-step-6-stl-export-preferences.md` |
+| Branch to open | `step-6a-analysis`, in the worktree `.claude/worktrees/step-6` |
+| `main` | Steps 0 to 6, complete, all checks passed. Pushed |
+| Not committed yet | Whatever `git status` shows in that worktree, from Step 6a |
 | Prepared, not committed | `.claude/worktrees/later`, branch `steps-6b-6c-7`: plans for 6a, 6b, 6c and 7, and first code for the thumbnails, the theme colors, the installer, the license list and the README. None of it is built yet, because it needs Step 6 |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
 | Running in the background | Nothing. The research agents are done, see "Experiments" below |
 
-**Current step: 6, STL, export and preferences.** Then 6a (analysis in the CLI and MCP), 6b (Explorer thumbnails), 6c (icons and themes) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo. The owner decided on 2026-12-24 that our own work comes first.
+**Current step: 6a, analysis in the CLI and MCP.** Then 6b (Explorer thumbnails), 6c (icons, themes and menus) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo. The owner decided on 2026-12-24 that our own work comes first.
 
 ## The brief, in short
 
@@ -27,7 +27,7 @@ The owner approved `DESIGN.md`, and on 2026-12-24 its changes for speed and anal
 
 ## Next action
 
-Finish Step 6 in the worktree: all twelve files of `benchmarks/stl` opened and looked at, the stress test with 9.5 million triangles, timings against the targets in DESIGN.md Step 6, then the checks under "Before a merge".
+Step 6a, by its plan `2026-12-24-step-6a-analysis.md`, which is in the worktree `later` under `docs/superpowers/plans` until it is copied. First the shared requests for the CLI and MCP, then `inspect` under 2 KB, then the other tools, each with its 20 questions.
 
 **Settled in Step 5, in case somebody asks:** pictures without a section are the same to the byte as before. 8 bodies in `KR600` really are open: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and one only sees it in a section, because `b12` is open and its cut is not filled.
 
@@ -57,7 +57,10 @@ Every build and every timing takes the lock `benchmarks/results/.lock` first, so
 - Look up a library in Context7 or in its unpacked sources before writing code against it
 - STL benchmarks, Explorer thumbnails, icons, themes, speed experiments and analysis came later in the chat. All are written into DESIGN.md (sections 3, 5, 9, 10, 12 and Steps 5b, 6, 6a, 6b, 6c)
 - Try to meet the speed targets, but quality comes first
-- 2026-12-24: icons instead of words for the tools in the bottom bar (pointer, hand, dashed box, ruler), in one style, and a UI review with the skill `ui-ux-pro-max:ui-ux-pro-max`. Both in Step 6c, see its plan
+- 2026-12-24: icons instead of words for the tools in the bottom bar (pointer, hand, dashed box, ruler), in one style, and a UI review with the skill `ui-ux-pro-max:ui-ux-pro-max`. Both in Step 6c, see its plan. Views, Section and Display at the top right become icons too
+- 2026-12-24: edges and holes of STL files are not looked for by default, only as an option
+- 2026-12-24: the owner asked for an audit of the menus and of how to ship. It is `docs/menus-and-shipping.md`. The owner has the summary, and has not answered yet. Build it like that unless they object
+- Context7 may be used to look things up
 - Geometry code taken from Ottogeo goes into our kernel program and is credited in `THIRD_PARTY_NOTICES.md`. Its Node server stays out
 - From the reference page for the thumbnails (Papa's Best STL Viewer): Left and Right for the next file, Esc to close, and remembering the window's place are built
 
@@ -65,7 +68,7 @@ All decisions about the product itself are in the table in `docs/STATUS.md`.
 
 ## Needed from the owner
 
-Nothing now. The icon set is complete since 2026-12-24. Making the repository or a release public is the owner's decision, and so is code signing.
+Nothing now. Making the repository or a release public is the owner's decision, and so are code signing and winget. The end of `docs/menus-and-shipping.md` has a suggestion for each.
 
 ## Known misses and open points
 
@@ -99,8 +102,11 @@ export PATH="$HOME/miniforge3/envs/skimviewer/Library/bin:$HOME/miniforge3/envs/
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/app.py time FILE...` | Start and reopen times of the app, processor use when idle | 20 s for each file |
 | `python benchmarks/mcp_time.py FILE...` | MCP render times | 10 s for each file |
+| `python benchmarks/stl_time.py [RUNS] [NAME...]` | Start to first picture and memory for STL files. `stress` makes one with 9.5 million triangles and deletes it. Needs `SKIMVIEW_STL` as the folder with the files | 1 minute |
 
 **Before a merge:** `just fixtures`, clippy, `python benchmarks/correctness_check.py`, `just test-safety`, `just test-visual`, and `just test` last and alone, because its 200 ms limit fails when the PC is busy.
+
+**In a worktree** the files that git ignores are missing. Copy the three large models from `benchmarks/generated` of the main folder, or three safety tests skip themselves. The correctness check needs `ROOT` of the main folder. A copied `target/kernel/build` has the wrong paths: delete it, and CMake makes a new one.
 
 `benchmarks/speed`, `correctness`, `stl` and `results` are only on this PC, ignored by git, and read-only except for `results`.
 

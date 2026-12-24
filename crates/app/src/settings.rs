@@ -2,13 +2,42 @@
 
 use serde::{Deserialize, Serialize};
 use skimview_core::cache::Cache;
+use skimview_core::camera::Up;
+use skimview_core::render::{Colors, Style};
 use std::path::{Path, PathBuf};
 
 const MOST_RECENT: usize = 10;
 
+/// How a model is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Display {
+    pub style: Style,
+    pub colors: Colors,
+    pub edges: bool,
+    /// Look for the edges and the holes of an STL file.
+    pub stl_edges: bool,
+    pub floor: bool,
+    pub up: Up,
+    pub inches: bool,
+    pub keep_cube: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self { style: Style::Solid, colors: Colors::Standard, edges: true, stl_edges: false, floor: false, up: Up::Z, inches: false, keep_cube: false }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// When the app starts.
+    pub display: Display,
+    /// The middle button rotates and the left one pans, instead of the other way round.
+    pub middle_rotates: bool,
+    /// Scrolling up moves closer.
+    pub scroll_reversed: bool,
     pub recent: Vec<PathBuf>,
     /// Left, top, width and height in pixels, when not maximized.
     pub window: Option<[i32; 4]>,
@@ -51,6 +80,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_of_an_older_version_still_count() {
+        let old: Settings = serde_json::from_str(r#"{"recent": ["C:/a.step"], "maximized": true, "display": {"inches": true}}"#).unwrap();
+        assert!(old.maximized && old.recent.len() == 1 && old.display == Display { inches: true, ..Default::default() });
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&old).unwrap()).unwrap(), old);
+    }
 
     #[test]
     fn recent_files_are_listed_once_and_newest_first() {

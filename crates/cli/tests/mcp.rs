@@ -124,6 +124,29 @@ fn an_assistant_can_look_at_a_model() {
 }
 
 #[test]
+fn an_stl_is_never_given_a_unit() {
+    let folder = std::env::temp_dir().join(format!("skimview mcp stl {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.stl"), "solid\nfacet\nouter loop\nvertex 0 0 0\nvertex 3 0 0\nvertex 0 4 0\nendloop\nendfacet\nendsolid").unwrap();
+    let mut session = Session::start(&folder);
+    let facts = session.facts("inspect", json!({"file": "a.stl"}));
+    assert_eq!((&facts["units"], &facts["file"]["unit"], &facts["envelope"]["size"]), (&json!("file units"), &json!("not stated in the file"), &json!([3., 4., 0.])));
+    assert_eq!((&facts["mesh"]["closed"], &facts["warnings"]), (&json!(false), &json!(["3 open edges"])));
+    // The unit is an answer to one question, and does not stay for the next.
+    let area = |session: &mut Session, units: Value| session.facts("measure", json!({"file": "a.stl", "items": ["b1"], "units": units}))["values"][3].take();
+    assert_eq!(area(&mut session, json!("cm")), json!({"name": "area", "value": 600., "unit": "mm²", "basis": "fitted"}));
+    assert_eq!(area(&mut session, Value::Null), json!({"name": "area", "value": 6., "unit": "file units²", "basis": "fitted"}));
+    assert!(session.error("find_faces", json!({"file": "a.stl"})).contains("no faces"));
+    assert!(session.error("render", json!({"file": "a.stl", "labels": "faces"})).contains("no faces"));
+    assert!(session.error("inspect", json!({"file": "a.stl", "units": "ft"})).contains("mm, cm, m, in"));
+    let facts = session.facts("render", json!({"file": "a.stl", "width": 100, "height": 100, "envelope": true, "view": "top"}));
+    assert_eq!((&facts["visible"], &facts["sizes"][0]), (&json!(["b1"]), &json!("X about 3")));
+    assert_eq!(session.facts("measure", json!({"file": "a.stl", "items": ["b1.e2"]}))["values"][0]["name"], "length");
+    session.end();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn mistakes_are_explained_and_do_not_end_the_conversation() {
     let mut session = Session::start(&fixtures());
     for (arguments, message) in [

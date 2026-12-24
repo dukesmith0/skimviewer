@@ -5,6 +5,8 @@ use crate::model::{Geometry, Id, Instance, Model, Structure};
 use crate::section::{self, Section};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{DMat3, DVec2, DVec3, Mat4};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::slice;
@@ -32,14 +34,14 @@ macro_rules! shader {
 /// Vertex and pixel shader for the app's panels: positions in pixels, colors blended the way egui wants it.
 pub const PANEL_SHADERS: [&[u8]; 2] = [shader!("panel_vs"), shader!("panel_ps")];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Style {
     #[default]
     Solid,
     Transparent,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Colors {
     /// As in the file.
     #[default]
@@ -179,6 +181,8 @@ struct Batch {
     indices: ID3D11Buffer,
     /// Face colors, edge points, segments.
     tables: [Option<ID3D11ShaderResourceView>; 3],
+    /// If it is on its own.
+    body: Option<Geometry>,
 }
 
 struct Loaded {
@@ -235,6 +239,8 @@ impl Prepared {
 
 pub struct Scene {
     pub instances: Vec<Instance>,
+    /// From an STL file, whose sizes are never called exact.
+    mesh: bool,
     placed: Vec<Vec<u32>>,
     geometry: Vec<Option<Geometry>>,
     /// Where the section cuts a placed body: the plane in the body's own coordinates, and the lines. For measuring only.
@@ -261,7 +267,7 @@ impl Scene {
         let show = Show { hidden: instances.iter().map(|i| i.hidden).collect(), ..Default::default() };
         let count = structure.bodies.len();
         let loaded = (0..count).map(|_| None).collect();
-        Self { placed, outline: BTreeMap::new(), geometry: vec![None; count], bounds: vec![None; count], closed: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, instances }
+        Self { placed, outline: BTreeMap::new(), geometry: vec![None; count], bounds: vec![None; count], closed: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, mesh: structure.mesh, instances }
     }
 
     pub fn of(model: &Model) -> Self {
@@ -280,6 +286,13 @@ impl Scene {
             self.waiting.insert(body);
             self.prepared = None;
         }
+    }
+
+    /// Takes over the placements, after `Structure::set_units`.
+    pub fn place(&mut self, structure: &Structure) {
+        self.instances = structure.instances();
+        self.outline.clear();
+        self.prepared = None;
     }
 
     /// Since the last picture.
@@ -389,7 +402,7 @@ impl Scene {
         let g = self.geometry[*body].as_ref()?;
         // Moves and quarter turns: the box of the turned body is the turned box.
         let straight = world.matrix3.to_cols_array().iter().all(|v| v.abs() < 1e-12 || (v.abs() - 1.).abs() < 1e-12);
-        let exact = straight && g.header.low != g.header.high;
+        let exact = straight && !self.mesh && g.header.low != g.header.high;
         let points: Vec<DVec3> = if straight {
             self.points(&[Id::Body(instance)])
         } else {
@@ -668,13 +681,16 @@ impl Renderer {
     }
 
     fn upload_batch(&self, scene: &mut Scene, bodies: &[Geometry]) -> Result<()> {
-        let (mut positions, mut normals, mut indices) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 3]>::new(), Vec::<u32>::new());
+        /// A large body is on its own, and is not copied: that would take another gigabyte for ten million triangles.
+        fn joined<'a, T: Pod>(bodies: &'a [Geometry], part: impl Fn(&'a Geometry) -> &'a [T]) -> Cow<'a, [T]> {
+            if let [one] = bodies { part(one).into() } else { bodies.iter().flat_map(part).copied().collect::<Vec<_>>().into() }
+        }
+        let (mut first_vertex, mut first_index) = (0, 0);
         let (mut face_of, mut colors) = (Vec::<u32>::new(), Vec::<u32>::new());
         let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 2]>::new());
         let mut starts = Vec::new();
         for g in bodies {
-            let first_vertex = positions.len();
-            starts.push((first_vertex as i32, indices.len() as u32, colors.len() as u32, segments.len() as u32));
+            starts.push((first_vertex as i32, first_index as u32, colors.len() as u32, segments.len() as u32));
             face_of.resize(first_vertex + g.positions().len(), 0);
             for (f, face) in g.faces().iter().enumerate() {
                 for &i in &g.indices()[face.first_index as usize..][..face.index_count as usize] {
@@ -686,18 +702,28 @@ impl Renderer {
                 let first = points.len() as u32 + edge.first_point;
                 segments.extend((1..edge.point_count).map(|i| [first + i - 1, e as u32]));
             }
-            positions.extend_from_slice(g.positions());
-            normals.extend_from_slice(g.normals());
-            indices.extend_from_slice(g.indices());
             points.extend_from_slice(g.edge_points());
+            first_vertex += g.positions().len();
+            first_index += g.indices().len();
         }
+        let body = if let [one] = bodies { Some(one.clone()) } else { None };
+        // An STL gets its edges later. Its triangles stay where they are.
+        let earlier = body.as_ref().and_then(|b| scene.loaded[b.header.body as usize].as_ref().filter(|l| l.batch.body.as_ref().is_some_and(|old| old.same_triangles(b) && old.faces().len() == 1 && b.faces().len() == 1)));
+        let (vertices, indices) = match earlier {
+            Some(old) => (old.batch.vertices.clone(), old.batch.indices.clone()),
+            None => {
+                let vertices = [
+                    Some(self.buffer(&joined(bodies, Geometry::positions), D3D11_BIND_VERTEX_BUFFER)?),
+                    Some(self.buffer(&joined(bodies, Geometry::normals), D3D11_BIND_VERTEX_BUFFER)?),
+                    Some(self.buffer(&face_of, D3D11_BIND_VERTEX_BUFFER)?),
+                ];
+                (vertices, self.buffer(&joined(bodies, Geometry::indices), D3D11_BIND_INDEX_BUFFER)?)
+            }
+        };
         let batch = Arc::new(Batch {
-            vertices: [
-                Some(self.buffer(&positions, D3D11_BIND_VERTEX_BUFFER)?),
-                Some(self.buffer(&normals, D3D11_BIND_VERTEX_BUFFER)?),
-                Some(self.buffer(&face_of, D3D11_BIND_VERTEX_BUFFER)?),
-            ],
-            indices: self.buffer(&indices, D3D11_BIND_INDEX_BUFFER)?,
+            vertices,
+            indices,
+            body,
             tables: [self.table(&colors)?, self.table(&points)?, self.table(&segments)?],
         });
         let ends = starts.iter().skip(1).map(|s| s.3).chain([segments.len() as u32]);

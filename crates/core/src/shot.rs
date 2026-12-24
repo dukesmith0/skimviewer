@@ -5,6 +5,7 @@ use crate::camera::{Camera, corners, extent};
 use crate::model::{FACE_FAILED, Id, Model};
 use crate::render::{self, Ids, Image, Renderer, Scene, Show, Style, View};
 use crate::section::Section;
+use crate::stl;
 use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -29,6 +30,8 @@ pub struct Shot {
     /// The box around everything that is shown, with its sizes.
     pub envelope: bool,
     pub section: Option<Section>,
+    /// Draw the edges of an STL file, if they were looked for.
+    pub stl_edges: bool,
     /// Written in the corner.
     pub title: &'static str,
 }
@@ -63,6 +66,7 @@ impl Default for Shot {
             labels: Labels::None,
             envelope: false,
             section: None,
+            stl_edges: false,
             title: "",
         }
     }
@@ -77,6 +81,9 @@ pub fn check(model: &Model, scene: &Scene, id: Id) -> Result<(), String> {
     let Some(instance) = scene.instances.get(id.body() as usize) else {
         return Err(format!("No body b{}. This file has {}.", id.body() + 1, range("b", bodies)));
     };
+    if let (true, Id::Face(..)) = (model.structure.mesh, id) {
+        return Err(stl::NO_FACES.into());
+    }
     let Some(geometry) = &model.geometry[instance.body] else { return Ok(()) };
     let (letter, number, count) = match id {
         Id::Body(_) => return Ok(()),
@@ -130,6 +137,11 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         return Err(format!("Only whole bodies can be hidden or isolated, so use b{} instead of {id}.", id.body() + 1));
     }
 
+    if model.structure.mesh && shot.labels == Labels::Faces {
+        return Err(stl::NO_FACES.into());
+    }
+
+    let units = model.structure.units();
     let mut hidden: Vec<bool> = scene.instances.iter().map(|i| i.hidden).collect();
     let hidden_in_file: Vec<Id> = (0..).map(Id::Body).zip(&hidden).filter(|(_, h)| **h).map(|(id, _)| id).collect();
     if !shot.isolate.is_empty() {
@@ -153,7 +165,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         let (low, high) = above.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &v| (low.min(v), high.max(v)));
         if low >= 0. {
             let [low, high] = [low, high].map(|v| annotate::number(v + section.offset, 3));
-            return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} mm. What lies beyond the offset is removed."));
+            return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} {units}. What lies beyond the offset is removed."));
         }
     }
 
@@ -164,7 +176,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         _ => scene.points(&shot.fit),
     };
     camera.fit(points, f64::from(shot.width) / f64::from(shot.height));
-    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: true, background: [1.; 3], scale: 1., floor: None, section: shot.section };
+    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, background: [1.; 3], scale: 1., floor: None, section: shot.section };
     let large = shot.width * shot.height > 4096 * 4096; // gigabytes, on the graphics card
     let failed = |e| if large { format!("{}. Try a smaller picture", graphics(e)) } else { graphics(e) };
     renderer.draw(scene, &view).map_err(failed)?;
@@ -179,7 +191,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     let failed_faces = failed_faces(model, scene);
     let mut facts = json!({
         "schema": SCHEMA,
-        "units": "mm",
+        "units": units,
         "width": shot.width,
         "height": shot.height,
         "camera": {
@@ -189,7 +201,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
             "picture_height": camera.height,
         },
         "failed_faces": names(&failed_faces),
-        "warnings": model.structure.warnings(),
+        "warnings": model.warnings(),
         "hidden_in_file": names(&hidden_in_file),
     });
     if let Some(section) = shot.section {
@@ -223,7 +235,8 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     }
     let Some(ids) = ids else { return Ok((image, facts)) };
     if let Some((low, high, exact)) = around {
-        facts["sizes"] = json!(annotate::size_box(&mut image, &pen, &camera, &ids, (low, high), exact, &mut taken));
+        let length = |size| format!("{}{}", if exact { "" } else { "about " }, if units == "mm" { annotate::millimeters(size) } else { annotate::number(size, 3) });
+        facts["sizes"] = json!(annotate::size_box(&mut image, &pen, &camera, &ids, (low, high), length, &mut taken));
     }
     if shot.labels != Labels::None {
         let faces = shot.labels == Labels::Faces;
@@ -326,7 +339,7 @@ pub fn info(model: &Model, scene: &Scene, list: Range<usize>) -> Value {
                 "name": structure.nodes[instance.node].name,
                 "path": path(instance.node),
                 "shape": instance.body + 1,
-                "faces": geometry.map_or(0, |g| g.faces().len()),
+                "faces": (!structure.mesh).then(|| geometry.map_or(0, |g| g.faces().len())),
                 "edges": geometry.map_or(0, |g| g.edges().len()),
                 "triangles": geometry.map_or(0, |g| g.triangles()),
                 "color": (instance.color != 0).then(|| color(instance.color)),
@@ -341,17 +354,27 @@ pub fn info(model: &Model, scene: &Scene, list: Range<usize>) -> Value {
             })
         })
         .collect();
-    json!({
+    let around = || scene.envelope(0).map(|(low, high, exact)| envelope([low.to_array(), high.to_array()], exact));
+    let mut facts = json!({
         "schema": SCHEMA,
-        "units": "mm",
+        "units": structure.units(),
         "file": structure.file,
-        "envelope": model.summary.envelope.map(|corners| envelope(corners, true)),
+        "envelope": model.summary.envelope.map(|corners| envelope(corners, true)).or_else(|| if structure.mesh { around() } else { None }),
         "body_count": scene.instances.len(),
         "unique_shapes": structure.bodies.len(),
         "failed_faces": names(&failed_faces(model, scene)),
-        "warnings": structure.warnings(),
+        "warnings": model.warnings(),
         "bodies": bodies,
-    })
+    });
+    if structure.mesh {
+        let defects = &model.summary.defects;
+        facts["mesh"] = defects.as_ref().map_or(json!({}), |d| json!(d));
+        facts["mesh"]["closed"] = json!(defects.as_ref().map(|d| d.closed()));
+        facts["mesh"]["unreadable"] = model.summary.unreadable.into();
+        let unit = &structure.file.unit;
+        facts["file"]["unit"] = if unit.is_empty() { "not stated in the file".into() } else { format!("{unit}, as you said. The file does not state it").into() };
+    }
+    facts
 }
 
 fn envelope([low, high]: [[f64; 3]; 2], exact: bool) -> Value {

@@ -8,6 +8,8 @@ use std::ops::{Deref, Range};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::stl::{self, Defects};
+
 /// Surface types, as in `surface_kind` in kernel/src/send.cpp.
 pub const FACE_KINDS: [&str; 6] = ["freeform", "plane", "cylinder", "cone", "sphere", "torus"];
 pub const EDGE_KINDS: [&str; 3] = ["freeform", "line", "circle"];
@@ -23,6 +25,9 @@ pub const FACE_BAD_GEOMETRY: u32 = 16;
 pub const FACE_ROUGH_AREA: u32 = 32;
 /// The file gives a spline, but it is a plane, cylinder, cone, sphere, line or circle to 0.0001 mm. Also for edges.
 pub const RECOGNIZED: u32 = 8;
+
+/// What the numbers in an STL file can mean, and how many mm that is.
+pub const UNITS: [(&str, f64); 4] = [("mm", 1.), ("cm", 10.), ("m", 1000.), ("in", 25.4)];
 
 /// Deeper than the kernel ever nests, and shallow enough for code that calls itself per level.
 pub const MOST_LEVELS: usize = 256;
@@ -108,6 +113,8 @@ pub fn aligned(length: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()
 #[derive(Clone)]
 pub struct Geometry {
     bytes: Bytes,
+    /// Holds the positions, normals and indices. The same bytes, unless this body shares them with an earlier version.
+    mesh: Bytes,
     pub header: Header,
     faces: Range<usize>,
     edges: Range<usize>,
@@ -121,9 +128,25 @@ pub struct Geometry {
 impl Geometry {
     /// Checks every count, index and number, because the bytes come from another process or from disk.
     pub fn parse(bytes: Bytes, at: Range<usize>) -> Result<Self, &'static str> {
+        Self::read(bytes, at, None)
+    }
+
+    /// The same triangles with other faces and edges. The block of bytes has no positions, normals and indices.
+    pub fn on(&self, bytes: Bytes, at: Range<usize>) -> Result<Self, &'static str> {
+        Self::read(bytes, at, Some(self))
+    }
+
+    pub fn same_triangles(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.mesh, &other.mesh) && self.positions == other.positions
+    }
+
+    fn read(bytes: Bytes, at: Range<usize>, earlier: Option<&Self>) -> Result<Self, &'static str> {
         let block = bytes.get(at.clone()).ok_or("body block is outside the file")?;
         let head = block.get(..size_of::<Header>()).ok_or("body block is too short")?;
         let header: Header = bytemuck::pod_read_unaligned(head);
+        if earlier.is_some_and(|e| (e.header.vertices, e.header.indices) != (header.vertices, header.indices)) {
+            return Err("body block belongs to other triangles");
+        }
         let mut end = at.start + size_of::<Header>();
         let mut take = |count: u32, size: usize| {
             let start = end;
@@ -134,11 +157,12 @@ impl Geometry {
             header,
             faces: take(header.faces, size_of::<Face>()),
             edges: take(header.edges, size_of::<Edge>()),
-            positions: take(header.vertices, 12),
-            normals: take(header.vertices, 12),
+            positions: earlier.map_or_else(|| take(header.vertices, 12), |e| e.positions.clone()),
+            normals: earlier.map_or_else(|| take(header.vertices, 12), |e| e.normals.clone()),
             edge_points: take(header.edge_points, 12),
-            indices: take(header.indices, 4),
+            indices: earlier.map_or_else(|| take(header.indices, 4), |e| e.indices.clone()),
             face_edges: take(header.face_edges, 4),
+            mesh: earlier.map_or_else(|| bytes.clone(), |e| e.mesh.clone()),
             bytes: bytes.clone(),
         };
         if end != at.end {
@@ -200,7 +224,9 @@ impl Geometry {
         Ok(this)
     }
 
+    /// For the cache, which never holds a body that shares its triangles.
     pub fn block(&self) -> &[u8] {
+        assert!(Arc::ptr_eq(&self.bytes, &self.mesh));
         &self.bytes[self.faces.start - size_of::<Header>()..self.face_edges.end]
     }
     pub fn faces(&self) -> &[Face] {
@@ -210,16 +236,16 @@ impl Geometry {
         bytemuck::cast_slice(&self.bytes[self.edges.clone()])
     }
     pub fn positions(&self) -> &[[f32; 3]] {
-        bytemuck::cast_slice(&self.bytes[self.positions.clone()])
+        bytemuck::cast_slice(&self.mesh[self.positions.clone()])
     }
     pub fn normals(&self) -> &[[f32; 3]] {
-        bytemuck::cast_slice(&self.bytes[self.normals.clone()])
+        bytemuck::cast_slice(&self.mesh[self.normals.clone()])
     }
     pub fn edge_points(&self) -> &[[f32; 3]] {
         bytemuck::cast_slice(&self.bytes[self.edge_points.clone()])
     }
     pub fn indices(&self) -> &[u32] {
-        bytemuck::cast_slice(&self.bytes[self.indices.clone()])
+        bytemuck::cast_slice(&self.mesh[self.indices.clone()])
     }
     pub fn face_edges(&self) -> &[u32] {
         bytemuck::cast_slice(&self.bytes[self.face_edges.clone()])
@@ -307,6 +333,9 @@ impl Node {
 pub struct Structure {
     #[serde(default)]
     pub file: FileInfo,
+    /// From an STL file: one body made of triangles, without faces, exact shapes or a unit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mesh: bool,
     /// Named in the file without any shape, for example because they are in a file of their own.
     #[serde(default)]
     pub missing_parts: u32,
@@ -318,6 +347,11 @@ pub struct Structure {
     pub lost_faces: u32,
     pub bodies: Vec<Part>,
     pub nodes: Vec<Node>,
+}
+
+/// "1 face is missing" or "7 faces are missing", or nothing if there are none.
+pub fn counted(n: usize, one: &str, many: &str) -> Option<String> {
+    (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
 }
 
 /// Without the text at that place, which serde would quote: an AI may read this, and the file may come from anyone.
@@ -350,11 +384,7 @@ impl Structure {
 
     /// What people must know about the file as a whole, in full sentences.
     pub fn warnings(&self) -> Vec<String> {
-        let count = |n: u32, one: &str, many: &str| match n {
-            0 => None,
-            1 => Some(format!("1 {one}")),
-            _ => Some(format!("{n} {many}")),
-        };
+        let count = |n: u32, one, many| counted(n as usize, one, many);
         [
             count(self.missing_parts, "part is in another file, or has no shape, and is missing", "parts are in other files, or have no shape, and are missing"),
             count(self.unplaced_parts, "part has no position in the file and may be missing or in the wrong place", "parts have no position in the file and may be missing or in the wrong place"),
@@ -363,6 +393,25 @@ impl Structure {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// What lengths are given in. Those of a STEP file are always converted to mm.
+    pub fn units(&self) -> &'static str {
+        if self.mesh && self.file.unit.is_empty() { "file units" } else { "mm" }
+    }
+
+    /// Says what the numbers in an STL file mean, so that they turn into mm. With `None` they stay as they are.
+    pub fn set_units(&mut self, name: Option<&str>) -> Result<(), String> {
+        let scale = match name {
+            None => 1.,
+            Some(_) if !self.mesh => return Err("Only an STL file needs a unit. A STEP file says what its numbers mean".into()),
+            Some(name) => UNITS.iter().find(|u| u.0 == name).ok_or_else(|| format!("No unit {name}. Use {}", UNITS.map(|u| u.0).join(", ")))?.1,
+        };
+        if self.mesh {
+            self.file.unit = name.unwrap_or_default().into();
+            self.nodes[0].transform = (scale != 1.).then_some([scale, 0., 0., 0., 0., scale, 0., 0., 0., 0., scale, 0.]);
+        }
+        Ok(())
     }
 
     /// Every placed body, in ID order.
@@ -382,11 +431,17 @@ impl Structure {
     }
 }
 
-/// What the kernel only knows at the end.
+/// What is only known at the end.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     /// Lowest and highest corner in mm, from the exact surfaces.
     pub envelope: Option<[[f64; 3]; 2]>,
+    /// Only for an STL file, after `Model::find_edges`.
+    #[serde(skip)]
+    pub defects: Option<Defects>,
+    /// Triangles of an STL file that are missing, because their numbers make no sense.
+    #[serde(skip)]
+    pub unreadable: usize,
 }
 
 impl Summary {
@@ -425,6 +480,23 @@ impl Model {
     pub fn new(structure: Structure) -> Self {
         let geometry = vec![None; structure.bodies.len()];
         Self { structure, summary: Summary::default(), geometry, exact: None }
+    }
+
+    /// What people must know about the file as a whole.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = self.structure.warnings();
+        out.extend(counted(self.summary.unreadable, "triangle could not be read and is missing", "triangles could not be read and are missing"));
+        out.extend(self.summary.defects.iter().flat_map(Defects::notes));
+        out
+    }
+
+    /// Finds the sharp edges of an STL file, and its holes. Only for those who need them: it takes longer than reading the file.
+    pub fn find_edges(&mut self) -> Result<(), String> {
+        if let (true, None, [Some(raw)]) = (self.structure.mesh, &self.summary.defects, &self.geometry[..]) {
+            let (body, defects) = stl::check(raw)?;
+            (self.geometry[0], self.summary.defects) = (Some(body), Some(defects));
+        }
+        Ok(())
     }
 
     /// Whether every body is there, in its place and finished.
@@ -509,7 +581,7 @@ pub(crate) mod tests {
         let json = r#"{"bodies":[{"name":"a","color":255,"part_id":"","description":"","material":"","layers":[],"properties":[]},{"name":"größe","color":0,"part_id":"","description":"","material":"","layers":[],"properties":[]}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0},{"name":"y","parent":0,"body":1}]}"#;
         Model {
             structure: Structure::parse(json.as_bytes()).unwrap(),
-            summary: Summary { envelope: Some([[0.; 3], [1.; 3]]) },
+            summary: Summary { envelope: Some([[0.; 3], [1.; 3]]), ..Default::default() },
             geometry: [0, 1]
                 .map(|body| {
                     let mut bytes = block();

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{model, placed, without_face};
+use common::{mesh, model, placed, without_face};
 use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
@@ -446,6 +446,64 @@ fn a_body_with_a_hole_in_its_skin_stays_open() {
     }
     let (_, facts) = picture("block", &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
     assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&serde_json::json!(["b1"]), &serde_json::json!([])));
+}
+
+#[test]
+fn an_stl_looks_like_the_model_it_came_from() {
+    for name in ["block", "cylinder"] {
+        let (original, mut mesh) = (model(name), mesh(name, 0));
+        mesh.structure.bodies[0].color = original.structure.instances()[0].color; // an STL cannot say it
+        mesh.find_edges().unwrap();
+        // Without edges, because a line can be a pixel longer when it is drawn from its other end.
+        let plain = View { edges: false, ..view("iso", &original) };
+        let [step, stl] = [&original, &mesh].map(|m| silhouette(&drawn(m, &plain, |_| ())));
+        assert_eq!(stl, step, "{name}");
+        let [step, stl] = [&original, &mesh].map(|m| picture_of(m, &Shot { stl_edges: true, ..shot("iso") }).0);
+        let apart = difference(&stl, &step);
+        if apart >= 0.5 {
+            for (image, kind) in [(&stl, "stl"), (&step, "step")] {
+                std::fs::write(std::env::temp_dir().join(format!("skimview-{name}-{kind}.png")), render::png(image).unwrap()).unwrap();
+            }
+        }
+        assert!(apart < 0.5, "{name}: {apart}"); // the triangles of round faces are lit one by one
+    }
+}
+
+#[test]
+fn an_stl_is_only_filled_if_it_is_closed() {
+    let pi = std::f64::consts::PI;
+    let flat = Section::new([0., 0., 1.], 0.).unwrap();
+    assert_areas(&cut_areas(&mesh("block", 0), flat), &[200.]);
+    assert_areas(&cut_areas(&mesh("torus", 0), flat), &[pi * (25. * 25. - 15. * 15.)]);
+    // All three boxes are one body here.
+    assert_areas(&cut_areas(&mesh("nested_boxes", 0), flat), &[2200.]);
+    assert_eq!(cut_areas(&mesh("block", 1), flat), [0.]);
+    let (_, facts) = picture_of(&mesh("block", 1), &Shot { section: Some(flat), ..shot("top") });
+    assert_eq!((&facts["section"]["left_open"], &facts["warnings"]), (&serde_json::json!(["b1"]), &serde_json::json!([])), "nobody has looked for holes, but the cut is not filled");
+}
+
+/// `benchmarks/stl` is only on the owner's PC. The pictures are for looking at.
+#[test]
+#[ignore = "reads 150 MB"]
+fn real_stl_files_can_be_drawn() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/stl");
+    let folder = std::env::var_os("SKIMVIEW_STL").map_or(folder, PathBuf::from);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/visual");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut renderer = Renderer::new(true).unwrap();
+    for file in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("stl"))) {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let model = match skimview_core::load::open(&file, false, &mut |_| true) {
+            Ok(model) => model,
+            Err(error) => {
+                assert!(error.contains("empty"), "{error}");
+                continue;
+            }
+        };
+        let (image, facts) = take(&mut renderer, &model, &mut Scene::of(&model), &Shot { envelope: true, ..shot("iso") }, true).unwrap();
+        assert_eq!(facts["visible"], serde_json::json!(["b1"]), "{name}");
+        std::fs::write(out.join(format!("stl-{name}.png")), render::png(&image).unwrap()).unwrap();
+    }
 }
 
 #[test]

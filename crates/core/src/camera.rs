@@ -1,6 +1,7 @@
 //! Where the viewer looks from. Always a parallel projection, so sizes on screen can be compared.
 
 use glam::{DMat3, DVec2, DVec3, Mat4, Vec4};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -13,7 +14,7 @@ pub struct Camera {
 }
 
 /// Which way is up in the model.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Up {
     #[default]
     Z,

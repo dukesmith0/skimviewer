@@ -11,7 +11,9 @@ use app::App;
 use egui::ViewportId;
 use settings::Settings;
 use skimview_core::PRODUCT;
-use skimview_core::render::{Renderer, View};
+use skimview_core::model::Id;
+use skimview_core::render::{Renderer, View, png};
+use skimview_core::{shot, stl, writable};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -27,10 +29,16 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Theme, Window, WindowId};
 
 /// From other threads.
+type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
 enum Happened {
     /// `App::receive` has something to do.
     Arrived,
     Chosen(Option<PathBuf>),
+    /// Where to export to, and what that makes. Taken before the question, because another file may arrive meanwhile.
+    Target(PathBuf, Make),
+    /// A question without an answer.
+    Nowhere,
 }
 
 struct Main {
@@ -174,6 +182,7 @@ impl Main {
         match ask {
             Some(Ask::Exit) => events.exit(),
             Some(Ask::ChooseFile) => self.choose_file(),
+            Some(what) => self.choose_target(what),
             None => {}
         }
     }
@@ -184,6 +193,29 @@ impl Main {
         let dialog = rfd::FileDialog::new().set_parent(&open.window).add_filter("CAD models", &app::EXTENSIONS);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || proxy.send_event(Happened::Chosen(dialog.pick_file())));
+    }
+
+    fn choose_target(&mut self, what: Ask) {
+        let (Some(open), Some(document), false) = (&self.open, &self.app.document, self.choosing) else { return };
+        let (ending, part, make): (_, _, Make) = if let Ask::ExportStl(body) = what {
+            let model = document.model.clone(); // shares its triangles
+            (stl::EXTENSION, body.map_or(String::new(), |b| format!(" {}", Id::Body(b))), Box::new(move || stl::write(&model, body)))
+        } else {
+            match open.screen.as_ref().expect("only away during a picture").renderer.image() {
+                Ok(image) => ("png", String::new(), Box::new(move || png(&image).map_err(|e| e.to_string()))),
+                Err(error) => return self.app.error = Some(shot::graphics(error)),
+            }
+        };
+        self.choosing = true;
+        let name = format!("{}{part}.{ending}", document.path.file_stem().unwrap_or_default().to_string_lossy());
+        let dialog = rfd::FileDialog::new().set_parent(&open.window).add_filter(ending.to_uppercase(), &[ending]).set_file_name(name);
+        let (proxy, source) = (self.proxy.clone(), document.path.clone());
+        std::thread::spawn(move || {
+            proxy.send_event(match dialog.save_file() {
+                Some(path) => Happened::Target(path.clone(), Box::new(move || writable(&path, ending, &source).and_then(|()| make()))),
+                None => Happened::Nowhere,
+            })
+        });
     }
 
     fn redraw(&self) {
@@ -237,11 +269,11 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
-        if let Happened::Chosen(file) = event {
-            self.choosing = false;
-            if let Some(file) = file {
-                self.app.open(file);
-            }
+        self.choosing &= matches!(event, Happened::Arrived);
+        match event {
+            Happened::Chosen(Some(file)) => self.app.open(file),
+            Happened::Target(path, make) => self.app.save(path, make),
+            _ => {}
         }
         self.redraw();
     }
@@ -264,6 +296,7 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.finish_saving();
         let Some(open) = &self.open else { return };
         let settings = &mut self.app.settings;
         settings.maximized = open.window.is_maximized();

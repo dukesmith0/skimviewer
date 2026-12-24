@@ -212,23 +212,28 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 
 **Preferences:** settings for viewing the current file, plus defaults, mouse style and cache.
 
+**What else belongs into these menus,** a new Help menu, and how the app and its AI tools ship: `docs/menus-and-shipping.md`, an audit that the owner asked for on 2026-12-24. It is a proposal. Step 6c builds the menus and Step 7 the shipping like that, unless the owner objects.
+
 **Left sidebar (collapsible):**
 - Body tree: show, hide, isolate, select
 - File: name, size, schema, author, organisation, source system, date, native units
 - Part: product names, IDs, descriptions, colors, layers, materials, custom properties
 - Selection: area, length, radius
-- STL shows only what it has: triangle count, size, envelope, whether it is watertight
+- STL shows only what it has: triangle count, size, envelope, and whether it is watertight, once its holes were looked for
 
 **Bottom bar:**
 - Pointer, with an up-arrow menu: Select (drag to rotate), Pan (Shift + drag), Zoom to box, Settings
 - Measure
 - in/mm switch, one click, updates every number on screen
+- The tools are icons, not words: a pointer, a hand for Pan, a dashed box for Zoom to box, and a ruler for Measure. All are drawn as lines in one style, in the color of the text, and the button shows the tool that is active. The name and the key appear under the mouse. Views, Section and Display at the top right become icons in the same style: a cube, a cube with a cut, and an eye (the owner, 2026-12-24, built in Step 6c)
 
 **Keys:** Left and Right open the previous and next model in the same folder. Esc cancels the current tool, then closes the window. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
 **Views:** Home (`4`), Fit (`F`), clickable cube with faces, edges and corners, "Keep cube" toggle.
 
 **Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
+
+**Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on. `inspect` and `skimview info` always look for holes, because "closed" is part of their answer.
 
 ### Icons and themes
 
@@ -404,7 +409,7 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 
 - Register for `.step`, `.stp` and `.stl` through ProgIDs and Registered Applications capabilities
 - Windows does not let an installer silently make itself the default. Offer a button that opens the Default Apps settings page
-- Installer options: file types, desktop shortcut, add CLI to PATH, Explorer thumbnails (off by default)
+- Installer options: file types, desktop shortcut, add CLI to PATH, Explorer thumbnails (off by default). The command line and the MCP server are an add-on for scripts and AI. How that ships is proposed in `docs/menus-and-shipping.md`
 - Also ship a portable zip
 - Unsigned builds will probably trigger SmartScreen. Note this in the README; look at code signing later
 - App: MIT. OCCT is LGPL-2.1: ship it as separate DLLs beside the kernel program, with its license and source link
@@ -454,9 +459,9 @@ STL reader rules, from the owner:
 - Pure Rust. Never start the kernel process for an STL
 - Decide binary or text by checking the file size against the triangle count, never by whether the file starts with "solid"
 - Never trust the triangle count before allocating memory
-- Show the raw triangles first. Merge vertices, find edges and check for holes in the background
+- Show the raw triangles. Merge vertices, find edges and check for holes only on request, and then in the background (changed by the owner on 2026-12-24. It was always, in the background)
 - Work out normals from the triangles, not the stored ones
-- Broken meshes still open, with a short note such as "333 open edges". Leave section cuts unfilled where the mesh isn't closed
+- Broken meshes still open. If their holes were looked for, a short note says "333 open edges". Leave section cuts unfilled where the mesh isn't closed, in any case. Triangles that cannot be read are always reported
 - STL has no units. The app assumes mm and says so. If the largest dimension is under 1, it suggests meters or inches, but never converts automatically. The CLI and MCP give numbers in "file units" until the caller names the unit
 - Accept the untidy text that real programs write: a missing `endsolid`, comma decimals, a byte order mark, several objects
 

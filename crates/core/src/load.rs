@@ -3,6 +3,7 @@
 use crate::cache::{self, Cache};
 use crate::model::{self, Geometry, Model, Structure, Summary};
 use crate::section::Section;
+use crate::stl;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
@@ -23,6 +24,8 @@ const SILENCE: Duration = Duration::from_secs(300);
 const LARGEST_BODY: usize = 1 << 30;
 /// All names and placements together. A million placed parts, the most that the kernel sends, take about 350 MB.
 const LARGEST_STRUCTURE: usize = 512 << 20;
+/// Allowed error, as a share of the model's size. The usual one is a tenth of it.
+const COARSE: &str = "0.005";
 const STOPPED: &str = "stopped";
 
 /// What arrives while a file is being converted. A cached file sends nothing.
@@ -61,12 +64,47 @@ impl Kernel {
     }
 }
 
-/// Opens a STEP file, or a cache file by its own path. `preview` asks for quick versions first.
+/// Opens a STEP or STL file, or a cache file by its own path. `preview` asks for quick versions first.
 pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(cache::EXTENSION)) {
+    let ends_in = |name| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(name));
+    if ends_in(stl::EXTENSION) {
+        return open_stl(path, on);
+    }
+    if ends_in(cache::EXTENSION) {
         return Cache::load_file(path).map_err(|e| format!("cannot open {}: {e}", path.display()));
     }
     open_with(&Kernel::find()?, &Cache::user(), path, preview, on)
+}
+
+/// A STEP file with fewer triangles than usual, for export. It does not go into the cache.
+pub fn coarse(path: &Path) -> Result<Model, String> {
+    if [stl::EXTENSION, cache::EXTENSION].iter().any(|name| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(name))) {
+        return Err("Only a STEP file can be exported with fewer triangles".into());
+    }
+    convert(&Kernel::find()?, path, &["--fine", COARSE], None, &mut |_| true).map(|(model, _)| model)
+}
+
+/// Without the kernel, and without the cache, whose file would be larger than the STL.
+fn open_stl(path: &Path, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
+    let cannot = |e: &dyn std::fmt::Display| format!("cannot open {}: {e}", path.display());
+    let mut send = |event| if on(event) { Ok(()) } else { Err(STOPPED.to_string()) };
+    let mut file = File::open(path).map_err(|e| cannot(&e))?;
+    let size = file.metadata().map_err(|e| cannot(&e))?.len();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size.min(stl::LARGEST as u64) as usize + 1).map_err(|_| cannot(&stl::NO_ROOM))?;
+    // In parts, because somebody may be leafing through a folder.
+    while bytes.len() <= stl::LARGEST && (&mut file).take(64 << 20).read_to_end(&mut bytes).map_err(|e| cannot(&e))? > 0 {
+        send(Event::Waiting)?;
+    }
+    let mesh = stl::read(&bytes).map_err(|e| cannot(&e))?;
+    drop(bytes);
+    let mut model = Model::new(mesh.structure(&path.file_stem().unwrap_or_default().to_string_lossy()));
+    // Before the structure, so that both come together and nobody sees an empty view.
+    let body = mesh.body().map_err(|e| cannot(&e))?;
+    (model.geometry[0], model.summary.unreadable) = (Some(body.clone()), mesh.unreadable);
+    send(Event::Structure(model.structure.clone()))?;
+    send(Event::Body(body))?;
+    Ok(model)
 }
 
 pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
@@ -81,7 +119,8 @@ pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on:
     }
     // The cache only saves time. Without it, for example on a full disk, the file must still open.
     let exact = cache.prepare(&key).ok();
-    let result = convert(kernel, path, preview, exact.as_deref(), on);
+    let how: &[&str] = if preview { &["--preview"] } else { &[] };
+    let result = convert(kernel, path, how, exact.as_deref(), on);
     // If the file was saved in the meantime, nobody knows which version this is.
     let keep = result.as_ref().is_ok_and(|r| r.1) && key_now().is_ok_and(|now| now == key);
     if let Some(exact) = exact {
@@ -160,11 +199,10 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
 }
 
 /// Also returns whether another try would give the same. With more memory, faces that failed may work.
-fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<(Model, bool), String> {
+/// `how` is for the kernel.
+fn convert(kernel: &Kernel, path: &Path, how: &[&str], exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<(Model, bool), String> {
     let mut arguments = vec!["load".as_ref(), path.as_os_str()];
-    if preview {
-        arguments.push("--preview".as_ref());
-    }
+    arguments.extend(how.iter().map(OsStr::new));
     if let Some(exact) = exact {
         arguments.extend(["--exact".as_ref(), exact.as_os_str()]);
     }

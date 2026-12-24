@@ -94,17 +94,26 @@ Measured by research agents with throwaway prototypes, commit 317d331. The main 
 - **Our own reader on all cores: rejected.** It fails on `nist_ctc_04_asme1_ap242-e1` and hangs on `nist_ftc_08_asme1_ap242-e2`
 - Where the time until the first body goes (`KR600` / `RC_Buggy`): reading the text 43 / 42 %, building shapes 25 / 24 %, names, colors and structure 18 / 16 %, who refers to whom 8 / 8 %, the unread check 7 / 10 %. No single step stands out
 
-## Step 6: reading STL, first version (2026-12-24)
+## Step 6: STL files (2026-12-24)
 
-One run each, reader only, not in the app yet. All 12 files in `benchmarks/stl` give exactly the triangles and defects in `expected.json`. "First body" is ready to draw, "checked" adds its edges and counts its defects.
+From launch of the app to the first picture of the model, as median / slowest of 5 runs (7 for the last two). Edges and holes are not looked for, which is the default. `python benchmarks/stl_time.py 5` repeats it.
 
-| File | Read | First body | Checked |
-|---|---|---|---|
-| nasa_moon_tycho.stl | 51 | 83 | 382 |
-| nasa_vesta.stl | 45 | 65 | 296 |
-| nasa_rover_simplified.stl | 21 | 34 | 149 |
-| 3dbenchy.stl | 12 | 19 | 82 |
-| the other eight | up to 17 | up to 25 | up to 99 |
+| File | Triangles | First picture | Target | Memory, at most |
+|---|---|---|---|---|
+| prusa_motor_holder.stl | 2,802 | 158 / 160 | 150 | 86 MB |
+| prusa_einsy_base_ascii.stl (text) | 9,142 | 165 / 183 | 150 | 87 MB |
+| 3dbenchy.stl | 225,706 | 171 / 175 | 150 | 140 MB |
+| nasa_vesta.stl | 807,327 | 202 / 206 | 300 | 301 MB |
+| nasa_moon_tycho.stl | 950,000 | 216 / 220 | 300 | 340 MB |
+| ten copies of it side by side | 9,500,000 | 1146 / 1167 | 2000 | 2046 MB |
+
+- An earlier series of two runs with the last file took 1226 and 1244 ms
+- The app answers within 40 ms while it loads. With the last file usually within 102 ms, once 517 ms
+- **The small files miss their target because of the graphics driver.** The CLI, median / slowest of 15: 136 / 157 ms for a picture of a block, 52 / 55 ms if Windows draws it without the driver (`SKIMVIEW_SOFTWARE=1`), 15 / 18 ms for `info` without a picture
+- **Looking for edges and holes, always on until the owner turned it off:** the last change on the screen came after 160 ms (`prusa_motor_holder`), 182 (`3dbenchy`), 341 (`nasa_vesta`), 436 (`nasa_moon_tycho`) and 5249 ms (ten copies). So it adds 0.2 s to 950,000 triangles and 4 s to 9.5 million
+- **Memory with the check:** 3761 MB for the ten copies at first, and 2674 MB since both versions of the body share their triangles and a single body is not copied for the upload
+
+Inside, for `nasa_moon_tycho`, one run of the release build: reading 10 ms, making the body 30 ms, looking for edges and holes 263 ms. All 12 files in `benchmarks/stl` give exactly the triangles and defects in `expected.json`.
 
 ## Step 5: dragging a section (2026-12-24)
 

@@ -55,6 +55,10 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 - **"solid" at the start says nothing.** `3dbenchy` and `nasa_cubesat_bottom` are binary and start with it. The size decides: 84 + 50 bytes for each triangle. Text cannot match by accident, because four letters read as a count mean more than 7 GB
 - **Two kinds of triangles without area need opposite treatment.** With two equal corners: ignore its sides, or `3dbenchy` gets 493 false defects. With three different corners in a line: keep it, or the same file gets 29 false holes
+- **Finding edges costs more than everything else together.** Sorting the sides of 9.5 million triangles takes 4 s, showing them 1.2 s. It is a step of its own now, only on request
+- **Rust ends the program when a `Vec` gets no memory.** For lists as long as a file says, ask with `try_reserve_exact` and give an error (`room` in `stl.rs`)
+- **Copies are what makes a large mesh expensive.** Not joining a single body before the upload, and sharing the triangles between its two versions, took the peak for 9.5 million triangles from 3.8 to 2.7 GB. Without the check it is 2.0 GB
+- **A file without a color cannot look like its STEP original.** A test compared the two pictures and blamed the mesh. The STEP file simply stated a color. Also compare outlines without edge lines, which are a pixel wide themselves
 
 ## AI and MCP
 
@@ -66,6 +70,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 ## Testing and measuring
 
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
+- **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
 - **A lock that is taken back at once starves everyone who polls for it.** One timing run kept three agents waiting for 17 minutes, although it released the lock after each file. Whoever arrives has to wait longer than one polling interval before the first try

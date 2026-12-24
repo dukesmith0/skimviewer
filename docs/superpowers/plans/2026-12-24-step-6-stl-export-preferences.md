@@ -2,7 +2,9 @@
 
 **Goal:** STL files open in the app, the CLI and over MCP, without the kernel. Models can be saved as STL and PNG. Preferences holds the settings and the cache.
 
-**Architecture:** `stl.rs` turns a file into the same `Structure` and `Geometry` blocks that the kernel sends, so the renderer, picking, sections and the sidebar work as they are. It sends the body twice: first the raw triangles, then the finished one with its edges and a report on its defects.
+**Architecture:** `stl.rs` turns a file into the same `Structure` and `Geometry` blocks that the kernel sends, so the renderer, picking, sections and the sidebar work as they are. It sends the raw triangles. Edges and a report on its defects come only on request, as a second version of the body that shares the triangles in memory and on the graphics card.
+
+**State on 2026-12-24: done.** The owner turned edges and holes off by default while this was built. Results are in `docs/perf.md`, decisions in `docs/STATUS.md`.
 
 **Spec:** DESIGN.md Step 6 in section 11 (reader rules, tests, speed targets), sections 5, 6 and 12.
 
@@ -23,7 +25,7 @@
 - **One body with one surface.** No faces, and no radii fitted to triangles: the owner does not need them
 - **Edges** are drawn where two triangles meet at more than 30°, and where the mesh is open. Each is a straight line between two points, so distances can be measured from there. A mesh so rough that most of its sides are such lines gets none
 - **Normals** come from the triangles. The stored ones are ignored
-- **No cache for STL at first.** Measure reopening, then decide, as DESIGN.md says
+- **No cache for STL.** Reading is only 40 of 216 ms for 950,000 triangles, and a cache file would be larger than the STL
 - **Unit:** the app assumes mm, says so and offers to change it. If the largest dimension is under 1, it suggests meters or inches, but converts nothing by itself
 
 ## Tasks
@@ -37,7 +39,7 @@
 7. **Export:** STL of the whole model or of one body, coarse or fine, and PNG of the view. File menu and CLI. Test: export and read back, with the same triangles, volume and size
 8. **Preferences:** defaults for the view, mouse style, clear cache with its size
 9. **Stress**, in the background: 9.5 million triangles made from 10 copies of `nasa_moon_tycho` in the temp folder, deleted afterward
-10. **Speed experiment 4** (meshoptimizer), if its prototype wins
+10. **Speed experiment 4** (meshoptimizer), if its prototype wins. It lost, see `docs/perf.md`
 
 ## Review focus
 

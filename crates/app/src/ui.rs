@@ -1,15 +1,17 @@
 //! Panels, menus, tree and mouse.
 
-use crate::app::{App, EXTENSIONS, Tool, name_of, short};
+use crate::app::{App, Tool, name_of, short};
 use crate::cube;
+use crate::settings::Display;
 use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{Align, Align2, Area, Button, CentralPanel, Color32, CollapsingHeader, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Layout, Margin, MenuBar, Modifiers, Panel, PointerButton, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
-use glam::{DQuat, DVec2, DVec3};
+use egui::{Align, Align2, Area, Button, CentralPanel, Color32, CollapsingHeader, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Layout, Margin, MenuBar, Modifiers, Panel, PointerButton, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use glam::{DQuat, DVec2, DVec3, Vec3};
 use skimview_core::PRODUCT;
 use skimview_core::annotate::box_lines;
+use skimview_core::cache::Cache;
 use skimview_core::camera::Up;
 use skimview_core::measure::{self, Basis, Item, Spot};
-use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Id};
+use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Id, UNITS};
 use skimview_core::render::{Colors, Pick, Renderer, Style};
 use skimview_core::section::{self, Section};
 use std::cmp::Reverse;
@@ -20,6 +22,10 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     ChooseFile,
+    /// Of everything, or of one body.
+    ExportStl(Option<u32>),
+    /// Of the 3D view as it is.
+    ExportPicture,
     Exit,
 }
 
@@ -131,7 +137,7 @@ fn keys(ui: &Ui, app: &mut App) -> Option<Ask> {
         app.fit();
     }
     if pressed(Modifiers::SHIFT, K::T) {
-        app.style = if app.style == Style::Solid { Style::Transparent } else { Style::Solid };
+        app.display.style = if app.display.style == Style::Solid { Style::Transparent } else { Style::Solid };
     }
     None
 }
@@ -154,10 +160,28 @@ fn menu(ui: &mut Ui, app: &mut App) -> Option<Ask> {
                 });
             });
             ui.separator();
+            let complete = app.document.as_ref().is_some_and(|d| d.complete);
+            let idle = !app.saving();
+            if ui.add_enabled(complete && idle, Button::new("Export STL…")).clicked() {
+                ask = Some(Ask::ExportStl(None));
+            }
+            if let (true, [id]) = (complete && idle && app.document.as_ref().is_some_and(|d| d.scene.instances.len() > 1), &app.selection[..])
+                && ui.button("Export this body as STL…").clicked()
+            {
+                ask = Some(Ask::ExportStl(Some(id.body())));
+            }
+            if ui.add_enabled(app.document.is_some() && idle, Button::new("Export PNG…")).clicked() {
+                ask = Some(Ask::ExportPicture);
+            }
+            ui.separator();
             if ui.button("Exit").clicked() {
                 ask = Some(Ask::Exit);
             }
         });
+        let shown = MenuButton::new("Preferences").config(stay_open()).ui(ui, |ui| preferences(ui, app)).1;
+        if shown.is_none() {
+            app.cache_size = None; // counted again the next time
+        }
         if ui.button(if app.sidebar { "Hide sidebar" } else { "Show sidebar" }).clicked() {
             app.sidebar = !app.sidebar;
         }
@@ -165,12 +189,43 @@ fn menu(ui: &mut Ui, app: &mut App) -> Option<Ask> {
     ask
 }
 
+fn stay_open() -> MenuConfig {
+    MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn preferences(ui: &mut Ui, app: &mut App) {
+    ui.strong("Display");
+    display(ui, app);
+    ui.add_space(4.);
+    let settings = &mut app.settings;
+    if ui.add_enabled(settings.display != app.display, Button::new("Always start like this")).clicked() {
+        settings.display = app.display;
+    }
+    if ui.add_enabled(settings.display != Display::default(), Button::new("Forget that")).clicked() {
+        settings.display = Display::default();
+    }
+    ui.separator();
+    ui.strong("Mouse");
+    ui.radio_value(&mut settings.middle_rotates, false, "Left button rotates, middle button pans");
+    ui.radio_value(&mut settings.middle_rotates, true, "Middle button rotates, left button pans");
+    ui.checkbox(&mut settings.scroll_reversed, "Scroll the other way to zoom");
+    ui.separator();
+    ui.strong("Cache").on_hover_text("Converted models, so that they open at once the next time. They are copies of what is in your files");
+    let size = *app.cache_size.get_or_insert_with(|| Cache::user().size());
+    ui.horizontal(|ui| {
+        ui.label(bytes(size));
+        if ui.add_enabled(size > 0, Button::new("Clear cache")).clicked() {
+            app.cache_size = Some(Cache::user().clear());
+        }
+    });
+}
+
 fn welcome(ui: &mut Ui, rect: Rect) -> Option<Ask> {
     let mut ask = None;
     Area::new(Key::unique("welcome")).constrain_to(rect).anchor(Align2::CENTER_CENTER, vec2(0., 0.)).show(ui.ctx(), |ui| {
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(PRODUCT).heading());
-            ui.label(format!("Drop a {} file here", EXTENSIONS[0].to_uppercase()));
+            ui.label("Drop a STEP or STL file here");
             ui.add_space(6.);
             if ui.add(Button::new("Open…").fill(ui.visuals().widgets.hovered.weak_bg_fill)).clicked() {
                 ask = Some(Ask::ChooseFile);
@@ -210,7 +265,6 @@ fn notes(ui: &mut Ui, app: &mut App, rect: Rect) {
 
 /// Each has an area of its own, because an area takes all clicks in its box, also beside what one sees of it.
 fn view_buttons(ui: &mut Ui, app: &mut App, rect: Rect) {
-    let stay_open = || MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let mut top = 10.;
     let mut area = |name: &str, add: &mut dyn FnMut(&mut Ui)| {
         let shown = Area::new(Key::unique(name)).constrain_to(rect).anchor(Align2::RIGHT_TOP, vec2(-10., top)).show(ui.ctx(), add);
@@ -230,9 +284,9 @@ fn view_buttons(ui: &mut Ui, app: &mut App, rect: Rect) {
     if let Some(section) = app.section {
         area("section", &mut |ui| _ = Frame::popup(ui.style()).show(ui, |ui| section_panel(ui, app, section)));
     }
-    if app.keep_cube {
+    if app.display.keep_cube {
         area("cube", &mut |ui| {
-            if let Some(from) = cube::show(ui, app.camera.axes, app.up) {
+            if let Some(from) = cube::show(ui, app.camera.axes, app.display.up) {
                 app.look(from);
             }
         });
@@ -247,17 +301,17 @@ fn views(ui: &mut Ui, app: &mut App) {
         app.fit();
     }
     ui.vertical_centered(|ui| {
-        if let Some(from) = cube::show(ui, app.camera.axes, app.up) {
+        if let Some(from) = cube::show(ui, app.camera.axes, app.display.up) {
             app.look(from);
         }
     });
-    ui.checkbox(&mut app.keep_cube, "Keep cube");
+    ui.checkbox(&mut app.display.keep_cube, "Keep cube");
 }
 
 fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
     let mut now = Some(section);
     let normal = section.normal();
-    let unit = if app.inches { 25.4 } else { 1. };
+    let unit = if app.display.inches { 25.4 } else { 1. };
     // About the picture: a pixel of movement and what can be seen of it.
     let pixel = app.camera.height / f64::from(app.place[3]) / unit;
     let decimals = (1. - pixel.log10()).clamp(2., 9.) as usize;
@@ -268,7 +322,7 @@ fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
         let mut around = (normal.y + 0.).atan2(normal.x + 0.).to_degrees();
         let mut up = normal.z.clamp(-1., 1.).asin().to_degrees(); // rounding can make it more than 1
         ui.weak("Offset");
-        if ui.add(DragValue::new(&mut offset).speed(pixel).max_decimals(decimals).suffix(if app.inches { " in" } else { " mm" })).changed() {
+        if ui.add(DragValue::new(&mut offset).speed(pixel).max_decimals(decimals).suffix(if app.display.inches { " in" } else { " mm" })).changed() {
             now = Section::new(normal, offset * unit).map(|s| s.with_ghost(section.ghost)).or(now);
         }
         ui.end_row();
@@ -321,31 +375,34 @@ fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
 
 fn display(ui: &mut Ui, app: &mut App) {
     let transparent = "Shift+T changes between solid and transparent";
-    ui.radio_value(&mut app.style, Style::Solid, "Solid").on_hover_text(transparent);
-    ui.radio_value(&mut app.style, Style::Transparent, "Transparent").on_hover_text(transparent);
+    ui.radio_value(&mut app.display.style, Style::Solid, "Solid").on_hover_text(transparent);
+    ui.radio_value(&mut app.display.style, Style::Transparent, "Transparent").on_hover_text(transparent);
     ui.separator();
-    let before = app.colors;
-    ui.radio_value(&mut app.colors, Colors::Standard, "Standard");
-    ui.radio_value(&mut app.colors, Colors::Parts, "Part colors");
-    ui.radio_value(&mut app.colors, Colors::Realistic, "Realistic");
-    if app.colors != before {
+    let before = app.display.colors;
+    ui.radio_value(&mut app.display.colors, Colors::Standard, "Standard");
+    ui.radio_value(&mut app.display.colors, Colors::Parts, "Part colors");
+    ui.radio_value(&mut app.display.colors, Colors::Realistic, "Realistic");
+    if app.display.colors != before {
         app.refresh();
     }
     ui.separator();
-    ui.checkbox(&mut app.edges, "Show edges");
-    ui.checkbox(&mut app.floor, "Floor grid");
+    ui.checkbox(&mut app.display.edges, "Show edges");
+    if ui.checkbox(&mut app.display.stl_edges, "Find edges and holes in STL files").on_hover_text("Shows sharp edges, and says whether the surface is closed. A large file takes a few seconds longer").changed() {
+        app.find_edges();
+    }
+    ui.checkbox(&mut app.display.floor, "Floor grid");
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("Up axis");
-        let mut up = app.up;
+        let mut up = app.display.up;
         ui.radio_value(&mut up, Up::Y, "Y");
         ui.radio_value(&mut up, Up::Z, "Z");
         app.set_up(up);
     });
     ui.horizontal(|ui| {
         ui.label("Units");
-        ui.radio_value(&mut app.inches, true, "in");
-        ui.radio_value(&mut app.inches, false, "mm");
+        ui.radio_value(&mut app.display.inches, true, "in");
+        ui.radio_value(&mut app.display.inches, false, "mm");
     });
 }
 
@@ -367,8 +424,8 @@ fn bottom(ui: &mut Ui, app: &mut App, rect: Rect) {
                     app.use_tool(if measuring { Tool::Select } else { Tool::Measure });
                 }
                 ui.separator();
-                ui.selectable_value(&mut app.inches, true, "in");
-                ui.selectable_value(&mut app.inches, false, "mm");
+                ui.selectable_value(&mut app.display.inches, true, "in");
+                ui.selectable_value(&mut app.display.inches, false, "mm");
             });
         });
     });
@@ -603,11 +660,14 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
 
     if response.drag_started() {
         let start = ui.input(|i| i.pointer.press_origin()).map_or(DVec2::ZERO, |p| app.pixel(p.x, p.y));
-        let plain = response.drag_started_by(PointerButton::Primary) && !ui.input(|i| i.modifiers.shift);
-        let drag = match if plain { app.tool } else { Tool::Pan } {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let plain = response.drag_started_by(PointerButton::Primary) && !shift;
+        let rotates = if app.settings.middle_rotates { response.drag_started_by(PointerButton::Middle) && !shift } else { plain };
+        let drag = match if plain { app.tool } else { Tool::Select } {
             _ if plain && let Some(drag) = grab(app, start) => drag,
-            Tool::Pan => Drag::Pan,
             Tool::ZoomBox => Drag::Box(start),
+            Tool::Pan => Drag::Pan,
+            _ if !rotates => Drag::Pan,
             Tool::Select | Tool::Measure | Tool::Align => Drag::Orbit(pick(app, renderer, start, 0).map_or_else(|| app.middle(), |p| p.point)),
         };
         ui.data_mut(|d| d.insert_temp(memory, drag));
@@ -618,7 +678,7 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
         match drag {
             Drag::Orbit(about) if by != egui::Vec2::ZERO => {
                 app.touched = true;
-                app.camera.orbit(f64::from(-by.x) * 0.4, f64::from(by.y) * 0.4, about, app.up);
+                app.camera.orbit(f64::from(-by.x) * 0.4, f64::from(by.y) * 0.4, about, app.display.up);
             }
             Drag::Pan if by != egui::Vec2::ZERO => {
                 app.touched = true;
@@ -653,6 +713,7 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
 
     if let (Some(pixel), true) = (pointer, response.hovered()) {
         let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+        let scroll = if app.settings.scroll_reversed { -scroll } else { scroll };
         if scroll != 0. || zoom != 1. {
             app.touched = true;
             app.camera.zoom_at((f64::from(-scroll) * 0.004).exp() / f64::from(zoom), pixel, width, height);
@@ -719,6 +780,10 @@ fn pick(app: &mut App, renderer: &mut Renderer, pixel: DVec2, reach: u32) -> Opt
     if scene.geometry(found.id.body()).is_none_or(|g| g.header.stage != FINE) {
         found.id = Id::Body(found.id.body());
     }
+    // An STL is drawn as one face, but has none.
+    if let (true, Id::Face(b, _)) = (app.document.as_ref()?.model.structure.mesh, found.id) {
+        found.id = Id::Body(b);
+    }
     Some(found)
 }
 
@@ -734,7 +799,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     let toward = view.camera.axes.z_axis;
     let pixels_per_mm = f64::from(view.height) / view.camera.height;
     let document = app.document.as_ref()?;
-    let scene = &document.scene;
+    let (scene, mesh) = (&document.scene, document.model.structure.mesh);
     // How much it counts, how far away it is, what it is, and a point that must be visible for it.
     let mut near: Vec<(u8, f64, Item, DVec3)> = Vec::new();
     let away = |p: DVec3| view.camera.pixel(p, view.width, view.height).distance(pixel);
@@ -746,6 +811,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
             g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(|&e| Id::Edge(b, e)).collect()
         }
         Some(id @ (Id::Edge(..) | Id::Cut(..))) => vec![id],
+        Some(Id::Body(b)) if mesh => (0..scene.geometry(b)?.edges().len() as u32).map(|e| Id::Edge(b, e)).collect(),
         _ => Vec::new(),
     };
     for id in &edges {
@@ -760,6 +826,16 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
         if edges.len() == 1 {
             near.extend(at(Spot::Middle).map(|p| (2, away(p), Item::Spot(*id, Spot::Middle), p)));
         }
+    }
+    // An STL has corners everywhere. The nearest one is meant, unless there is the corner of a sharp edge.
+    if let (true, Some(found)) = (mesh, &found) {
+        let (g, world) = (scene.geometry(found.id.body())?, scene.instances[found.id.body() as usize].world);
+        let there = (world.inverse().transform_point3(found.point) - g.origin()).as_vec3();
+        let near_enough = (3. * reach / pixels_per_mm / world.matrix3.x_axis.length()) as f32;
+        // shortcut: looks at every corner, 3 ms for a million triangles. A grid, if that is ever felt
+        let corners = g.positions().iter().map(|&p| Vec3::from(p)).filter(|p| p.distance_squared(there) <= near_enough * near_enough);
+        let corners = corners.map(|p| world.transform_point3(g.origin() + p.as_dvec3())).map(|p| (3, away(p), Item::Point(p, Basis::Fitted), p));
+        near.extend(corners.min_by(|a, b| a.1.total_cmp(&b.1)));
     }
     // The center of a hole is in the air, so it can belong to any circle that is in view.
     let bodies = (0..scene.instances.len() as u32).filter_map(|b| Some((b, scene.geometry(b)?, Id::Edge as fn(u32, u32) -> Id)));
@@ -781,7 +857,8 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     near.sort_by(|a, b| order(a).cmp(&order(b)).then(a.1.total_cmp(&b.1)));
     let mut seen = |p: DVec3| pick(app, renderer, view.camera.pixel(p, view.width, view.height), 2).is_none_or(|front| (front.point - p).dot(toward) * pixels_per_mm < 4.);
     let best = near.into_iter().take(8).find(|n| seen(n.3)).map(|n| n.2);
-    best.or(found.map(|p| Item::Whole(p.id)))
+    // There is no distance to the whole of a mesh, so a click on it means that point.
+    best.or(found.map(|p| if mesh && matches!(p.id, Id::Body(_)) { Item::Point(p.point, Basis::Fitted) } else { Item::Whole(p.id) }))
 }
 
 /// For everything that is selected.
@@ -830,6 +907,19 @@ fn side(ui: &mut Ui, app: &mut App) {
         ];
         table(ui, "file", &facts);
     });
+    let mesh = document.model.structure.mesh;
+    let unit = file.unit.clone();
+    if mesh {
+        let mut chosen = unit.as_str();
+        ui.horizontal(|ui| {
+            ui.label("Unit").on_hover_text("An STL file does not say what its numbers mean");
+            let shown = if unit.is_empty() { "mm (assumed)" } else { &unit };
+            ComboBox::from_id_salt("unit").selected_text(shown).show_ui(ui, |ui| UNITS.iter().for_each(|(name, _)| _ = ui.selectable_value(&mut chosen, *name, *name)));
+        });
+        if chosen != unit {
+            app.set_units(chosen);
+        }
+    }
     ui.separator();
     Panel::bottom("properties").resizable(true).default_size(250.).size_range(60.0..=(ui.available_height() * 0.55).max(60.)).show(ui, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| properties(ui, app));
@@ -992,7 +1082,16 @@ fn properties(ui: &mut Ui, app: &App) {
         && let Some(size) = document.envelope(id.body())
     {
         facts.extend(measure::sizes(size).iter().map(|v| (v.name, app.value(v))));
-        facts.push(("Faces", geometry.map_or(0, |g| g.faces().len()).to_string()));
+        if document.model.structure.mesh {
+            let found = &document.model.summary.defects;
+            let area = measure::one(&document.model, &document.scene, Item::Whole(id)).ok().and_then(|v| v.into_iter().find(|v| v.name == "area"));
+            facts.extend(area.map(|v| ("Area", app.value(&v))));
+            facts.push(("Triangles", geometry.map_or(0, |g| g.triangles()).to_string()));
+            facts.push(("Watertight", found.as_ref().map_or("not checked", |d| if d.closed() { "yes" } else { "no" }).to_string()));
+            facts.extend(found.iter().map(|d| ("Pieces", d.pieces.to_string())));
+        } else {
+            facts.push(("Faces", geometry.map_or(0, |g| g.faces().len()).to_string()));
+        }
     }
     table(ui, "selection", &facts);
     ui.add_space(6.);
@@ -1015,7 +1114,7 @@ fn properties(ui: &mut Ui, app: &App) {
 mod tests {
     use super::*;
     use crate::app::Document;
-    use crate::app::tests::opened;
+    use crate::app::tests::{opened, opened_mesh};
     use crate::window::Painter;
     use skimview_core::camera::Camera;
     use skimview_core::model::Node;
@@ -1166,6 +1265,54 @@ mod tests {
     }
 
     #[test]
+    fn an_stl_has_a_unit_to_choose_and_no_faces() {
+        let mut me = Person::at(opened_mesh("block", 1.), (1000, 700), 1.);
+        me.click(CENTER, PointerButton::Primary);
+        assert_eq!(me.app.selection, [Id::Body(0)]);
+        assert!(me.find("Faces").is_none());
+        assert_eq!([me.value("Watertight").0, me.value("Triangles").0, me.value("Area").0], ["not checked", "12", "about 2200 mm²"]);
+        me.photo("stl");
+        me.choose("mm (assumed)");
+        me.choose("cm");
+        assert_eq!(me.app.document.as_ref().unwrap().model.structure.file.unit, "cm");
+        me.key(K::M, Modifiers::NONE);
+        me.click(CENTER, PointerButton::Primary);
+        assert!(matches!(me.app.measurement.items[..], [Item::Point(..)]), "{:?}", me.app.measurement.items);
+        // Beside a corner, although nobody looked for edges.
+        let corner = me.app.document.as_ref().unwrap().scene.points(&[Id::Body(0)]).into_iter().max_by(|a, b| a.dot(me.app.camera.axes.z_axis).total_cmp(&b.dot(me.app.camera.axes.z_axis))).unwrap();
+        let [x, y] = pixel_of(&me.app, corner).to_array().map(|v| v as f32);
+        me.click(pos2(x + me.app.place[0] as f32 - 3., y + me.app.place[1] as f32 + 3.), PointerButton::Primary);
+        assert!(matches!(me.app.measurement.items[..], [_, Item::Point(p, _)] if p.distance(corner) < 1e-3), "{:?} and not {corner}", me.app.measurement.items);
+        assert!(me.app.measurement.problem.is_none() && me.find("Distance").is_some(), "{:?}", me.seen);
+        me.choose("Display");
+        me.choose("Find edges and holes in STL files");
+        me.photo("stl-edges");
+    }
+
+    #[test]
+    fn preferences_are_kept_and_the_mouse_can_change() {
+        let mut me = Person::new("block");
+        let turned = |me: &mut Person, button| {
+            let before = me.app.camera;
+            me.drag(CENTER, CENTER + vec2(60., 0.), button);
+            (before.axes != me.app.camera.axes, before.target != me.app.camera.target)
+        };
+        assert!(turned(&mut me, PointerButton::Primary).0 && !turned(&mut me, PointerButton::Middle).0);
+        me.choose("Preferences");
+        me.choose("Floor grid");
+        me.choose("Always start like this");
+        me.choose("Middle button rotates, left button pans");
+        me.choose("Scroll the other way to zoom");
+        assert!(me.find("Clear cache").is_some());
+        me.photo("preferences");
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((turned(&mut me, PointerButton::Primary), turned(&mut me, PointerButton::Middle).0), ((false, true), true));
+        let settings = me.app.settings.clone();
+        assert!(settings.display.floor && settings.middle_rotates && settings.scroll_reversed);
+        assert!(App::new(settings, Arc::new(|| ())).display.floor);
+    }
+
+    #[test]
     fn click_drag_and_scroll_in_the_view() {
         let mut me = Person::new("block");
         me.click(CENTER, PointerButton::Primary);
@@ -1277,7 +1424,7 @@ mod tests {
     #[test]
     fn nothing_invisible_is_in_the_way() {
         let mut me = Person::new("nested_boxes");
-        me.app.keep_cube = true;
+        me.app.display.keep_cube = true;
         me.choose("Section");
         for name in ["Views", "Turn", "Front"] {
             let camera = me.app.camera;
@@ -1552,13 +1699,13 @@ mod tests {
         me.press(pos2(700., 330.), PointerButton::Primary, false);
         me.photo("zoomed");
         me.app.fit();
-        (me.app.colors, me.app.floor, me.app.keep_cube, me.app.sidebar) = (Colors::Realistic, true, true, false);
+        (me.app.display.colors, me.app.display.floor, me.app.display.keep_cube, me.app.sidebar) = (Colors::Realistic, true, true, false);
         me.app.refresh();
         me.photo("realistic");
-        (me.app.colors, me.app.style) = (Colors::Parts, Style::Transparent);
+        (me.app.display.colors, me.app.display.style) = (Colors::Parts, Style::Transparent);
         me.app.refresh();
         me.photo("transparent");
-        (me.app.style, me.app.colors, me.app.floor, me.app.sidebar) = (Style::Solid, Colors::Standard, false, true);
+        (me.app.display.style, me.app.display.colors, me.app.display.floor, me.app.sidebar) = (Style::Solid, Colors::Standard, false, true);
         me.app.use_tool(Tool::Measure);
         me.photo("measure-nothing");
         let holes = measure::faces(&me.app.document.as_ref().unwrap().scene, measure::Filter { kind: Some("cylinder"), ..Default::default() });
@@ -1648,11 +1795,11 @@ mod tests {
 
         me.choose("Display");
         me.choose("Transparent");
-        assert_eq!(me.app.style, Style::Transparent);
+        assert_eq!(me.app.display.style, Style::Transparent);
         me.key(K::Escape, Modifiers::NONE);
         assert!(me.asked.is_none() && me.find("Transparent").is_none(), "Esc only closes the menu");
         me.key(K::T, Modifiers::SHIFT);
-        assert_eq!(me.app.style, Style::Solid);
+        assert_eq!(me.app.display.style, Style::Solid);
         me.app.tool = Tool::ZoomBox;
         let before = me.app.camera;
         me.press(CENTER, PointerButton::Primary, true);

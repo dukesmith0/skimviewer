@@ -1,4 +1,4 @@
-//! `skimview`: pictures and facts from STEP files, for people, scripts and AI assistants.
+//! `skimview`: pictures and facts from STEP and STL files, for people, scripts and AI assistants.
 
 mod mcp;
 
@@ -7,16 +7,16 @@ use serde_json::{Value, json};
 use skimview_core::annotate;
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::measure::{self, Filter, Item};
-use skimview_core::model::{FACE_KINDS, Id, Model};
+use skimview_core::model::{FACE_KINDS, Id, Model, UNITS};
 use skimview_core::render::{self, Image, Renderer, Scene, Style};
 use skimview_core::section::{self, Section};
 use skimview_core::shot::{self, Labels, Shot};
-use skimview_core::load;
+use skimview_core::{load, save, stl, writable};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Look at STEP files from the command line. Everything runs on this computer: no network, ever.
+/// Look at STEP and STL files from the command line. Everything runs on this computer: no network, ever.
 ///
 /// Data goes to standard output and messages to standard error.
 /// Exit codes: 0 done, 1 it could not be done, 2 wrong usage.
@@ -25,7 +25,7 @@ use std::process::ExitCode;
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Print the result as JSON. Lengths are in mm
+    /// Print the result as JSON
     #[arg(long, global = true)]
     json: bool,
 }
@@ -37,8 +37,11 @@ enum Command {
     /// Draw four views in one picture: iso, front, top and right
     Sheet(Picture),
     /// List bodies, size and metadata
-    Info { file: PathBuf },
-    /// List the faces, with their type, area, radius and place
+    Info {
+        #[command(flatten)]
+        source: Source,
+    },
+    /// List the faces of a STEP file, with their type, area, radius and place
     Faces {
         file: PathBuf,
         /// Only the faces of this body
@@ -51,12 +54,27 @@ enum Command {
         #[arg(long, value_name = "MM")]
         radius: Option<f64>,
     },
+    /// Save a model as a binary STL file, in mm
+    Export {
+        #[command(flatten)]
+        source: Source,
+        /// Where to write it. The name must end in .stl
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Only this body
+        #[arg(long, value_name = "ID", value_parser = body)]
+        body: Option<u32>,
+        /// Coarse has fewer triangles on round faces: up to 0.5 % of the model's size beside them, and not 0.05 %
+        #[arg(long, value_parser = ["coarse", "fine"], default_value = "fine")]
+        quality: String,
+    },
     /// Measure one item, or how two lie to each other
     ///
     /// An item is a body (b3), a face (b3.f17), an edge (b3.e5), a point of an edge (b3.e5.start, .end, .middle or
     /// .center), or any point in mm (10,20,30).
     Measure {
-        file: PathBuf,
+        #[command(flatten)]
+        source: Source,
         #[arg(value_name = "ITEM", allow_hyphen_values = true)]
         first: Item,
         #[arg(value_name = "ITEM", allow_hyphen_values = true)]
@@ -68,6 +86,14 @@ enum Command {
         #[arg(long, value_name = "FOLDER", default_value = ".")]
         allow: Vec<PathBuf>,
     },
+}
+
+#[derive(Args)]
+struct Source {
+    file: PathBuf,
+    /// For an STL file, which does not say what its numbers mean. They are converted to mm then
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    units: Option<String>,
 }
 
 #[derive(Args)]
@@ -87,7 +113,8 @@ struct Render {
 
 #[derive(Args)]
 struct Picture {
-    file: PathBuf,
+    #[command(flatten)]
+    source: Source,
     /// Where to write the picture. The name must end in .png
     #[arg(short, long)]
     output: PathBuf,
@@ -115,6 +142,9 @@ struct Picture {
     /// Cut the model with a plane and take away the side that the normal points to. The offset is the plane's distance from the origin in mm: 0,0,1,25 removes everything above z = 25
     #[arg(long, value_name = "NX,NY,NZ,OFFSET", value_parser = plane, allow_hyphen_values = true)]
     section: Option<Section>,
+    /// Find and draw the sharp edges of an STL file
+    #[arg(long)]
+    stl_edges: bool,
 }
 
 fn body(text: &str) -> Result<u32, String> {
@@ -156,9 +186,10 @@ fn main() -> ExitCode {
         }
         Command::Sheet(args) => picture(args, Shot::default(), cli.json, shot::sheet),
         Command::Mcp { allow } => mcp::serve(allow),
-        Command::Info { file } => info(file, cli.json),
+        Command::Info { source } => info(source, cli.json),
         Command::Faces { file, body, kind, radius } => faces(file, Filter { body: *body, kind: kind.as_deref(), radius: *radius }, cli.json),
-        Command::Measure { file, first, second } => measure(file, &[Some(*first), *second].into_iter().flatten().collect::<Vec<_>>(), cli.json),
+        Command::Export { source, output, body, quality } => export(source, output, *body, quality == "coarse", cli.json),
+        Command::Measure { source, first, second } => measure(source, &[Some(*first), *second].into_iter().flatten().collect::<Vec<_>>(), cli.json),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -169,15 +200,24 @@ fn main() -> ExitCode {
     }
 }
 
-fn open(file: &Path) -> Result<(Model, Scene), String> {
-    let model = load::open(file, false, &mut |_| true)?;
+fn open(source: &Source, stl_edges: bool) -> Result<(Model, Scene), String> {
+    let mut model = load::open(&source.file, false, &mut |_| true)?;
+    if stl_edges {
+        model.find_edges()?;
+    }
+    prepare(model, source)
+}
+
+/// Says what is wrong with it.
+fn prepare(mut model: Model, source: &Source) -> Result<(Model, Scene), String> {
+    model.structure.set_units(source.units.as_deref())?;
     let scene = Scene::of(&model);
     match shot::failed_faces(&model, &scene).len() {
         0 => {}
         1 => eprintln!("warning: 1 face could not be displayed"),
         n => eprintln!("warning: {n} faces could not be displayed"),
     }
-    for warning in model.structure.warnings() {
+    for warning in model.warnings() {
         eprintln!("warning: {warning}");
     }
     Ok((model, scene))
@@ -195,26 +235,22 @@ fn print_json(value: &Value) -> Result<(), String> {
     print(&serde_json::to_string_pretty(value).expect("JSON values can always be written"))
 }
 
-/// Writes beside the old file and then takes its place, so that a full disk never leaves half a file.
-fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.part", std::process::id()));
-    let part = path.with_file_name(name);
-    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("cannot write {}: {e}", path.display())
-    })
+fn export(source: &Source, output: &Path, body: Option<u32>, coarse: bool, json: bool) -> Result<(), String> {
+    writable(output, stl::EXTENSION, &source.file)?;
+    let (model, scene) = if coarse { prepare(load::coarse(&source.file)?, source)? } else { open(source, false)? };
+    body.map_or(Ok(()), |b| shot::check(&model, &scene, Id::Body(b)))?;
+    let bytes = stl::write(&model, body)?;
+    save(output, &bytes)?;
+    let triangles = stl::count(&bytes);
+    if json {
+        return print_json(&json!({ "schema": shot::SCHEMA, "units": model.structure.units(), "file": output.to_string_lossy(), "triangles": triangles, "failed_faces": shot::names(&shot::failed_faces(&model, &scene)), "warnings": model.warnings() }));
+    }
+    print(&format!("{triangles} triangles"))
 }
 
 fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Renderer, &Model, &mut Scene, &Shot) -> Result<(Image, Value), String>) -> Result<(), String> {
     // Before the long part, not after it. The ending also keeps a slip of the hand from replacing a model by its picture.
-    if args.output.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
-        return Err(format!("cannot write {}: choose a name that ends in .png", args.output.display()));
-    }
-    let folder = args.output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    if !folder.is_dir() {
-        return Err(format!("cannot write {}: there is no folder {}", args.output.display(), folder.display()));
-    }
+    writable(&args.output, "png", &args.source.file)?;
     let shot = Shot {
         width: args.size.0,
         height: args.size.1,
@@ -223,6 +259,7 @@ fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Render
         isolate: args.isolate.clone(),
         highlight: args.highlight.clone(),
         section: args.section,
+        stl_edges: args.stl_edges,
         labels: Labels::named(&args.labels).expect("checked by clap"),
         envelope: args.envelope,
         ..shot
@@ -230,7 +267,7 @@ fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Render
     // Starting the graphics device takes about as long as reading a cached model.
     let (renderer, model) = std::thread::scope(|scope| {
         let renderer = scope.spawn(|| Renderer::new(std::env::var_os("SKIMVIEW_SOFTWARE").is_some()));
-        let model = open(&args.file);
+        let model = open(&args.source, args.stl_edges);
         (renderer.join().expect("no panic"), model)
     });
     let (mut renderer, (model, mut scene)) = (renderer.map_err(shot::graphics)?, model?);
@@ -256,7 +293,7 @@ fn notes(facts: &Value, all: bool) -> Vec<String> {
 }
 
 fn faces(file: &Path, filter: Filter, json: bool) -> Result<(), String> {
-    let (model, scene) = open(file)?;
+    let (model, scene) = open(&Source { file: file.into(), units: None }, false)?;
     let facts = measure::list(&model, &scene, filter, 0..usize::MAX)?;
     if json {
         return print_json(&facts);
@@ -279,9 +316,9 @@ fn faces(file: &Path, filter: Filter, json: bool) -> Result<(), String> {
     print(&out)
 }
 
-fn measure(file: &Path, items: &[Item], json: bool) -> Result<(), String> {
-    let (model, scene) = open(file)?;
-    let facts = measure::report(file, &model, &scene, items, &|| true)?;
+fn measure(source: &Source, items: &[Item], json: bool) -> Result<(), String> {
+    let (model, scene) = open(source, measure::about_edges(items))?;
+    let facts = measure::report(&source.file, &model, &scene, items, &|| true)?;
     if json {
         return print_json(&facts);
     }
@@ -293,8 +330,8 @@ fn measure(file: &Path, items: &[Item], json: bool) -> Result<(), String> {
     print(&lines.collect::<Vec<_>>().join("\n"))
 }
 
-fn info(file: &Path, json: bool) -> Result<(), String> {
-    let (model, scene) = open(file)?;
+fn info(source: &Source, json: bool) -> Result<(), String> {
+    let (model, scene) = open(source, true)?;
     let facts = shot::info(&model, &scene, 0..usize::MAX);
     if json {
         return print_json(&facts);
@@ -316,17 +353,19 @@ fn info(file: &Path, json: bool) -> Result<(), String> {
         ("Made with", &f.system),
         ("Date", &f.date),
         ("Schema", &f.schema),
-        ("File units", &f.unit),
     ] {
         line(label, value);
     }
-    if let Some([low, high]) = model.summary.envelope {
-        line("Size", &format!("{:.3} x {:.3} x {:.3} mm", high[0] - low[0], high[1] - low[1], high[2] - low[2]));
+    line("File units", facts["file"]["unit"].as_str().unwrap_or(""));
+    let size: Vec<String> = facts["envelope"]["size"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|v| format!("{v:.3}")).collect();
+    if !size.is_empty() {
+        line("Size", &format!("{} {}", size.join(" x "), model.structure.units()));
     }
     line("Bodies", &format!("{} ({} different)", scene.instances.len(), model.structure.bodies.len()));
     for body in facts["bodies"].as_array().into_iter().flatten() {
         let path: Vec<&str> = body["path"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        out += &format!("  {:<7} {:>5} faces  {}\n", body["id"].as_str().unwrap_or(""), body["faces"], safe(&path.join(" / ")));
+        let (count, of) = if model.structure.mesh { (&body["triangles"], "triangles") } else { (&body["faces"], "faces") };
+        out += &format!("  {:<7} {count:>5} {of}  {}\n", body["id"].as_str().unwrap_or(""), safe(&path.join(" / ")));
     }
     print(out.trim_end())
 }
@@ -365,17 +404,5 @@ mod tests {
         assert_eq!(notes(&facts, true).len(), 2);
         assert_eq!(notes(&facts, false), ["warning: 1 body has holes in its surface, so its cut is not filled"]);
         assert!(notes(&json!({ "hidden_in_file": [] }), true).is_empty());
-    }
-
-    #[test]
-    fn a_failed_write_leaves_nothing_behind_and_the_old_file_alone() {
-        let folder = std::env::temp_dir().join(format!("skimview save {}", std::process::id()));
-        std::fs::create_dir_all(folder.join("folder.png")).unwrap();
-        save(&folder.join("a.png"), b"old").unwrap();
-        save(&folder.join("a.png"), b"new").unwrap();
-        assert_eq!(std::fs::read(folder.join("a.png")).unwrap(), b"new");
-        assert!(save(&folder.join("folder.png"), b"no").unwrap_err().contains("cannot write"));
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "no .part file is left");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

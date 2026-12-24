@@ -10,6 +10,7 @@ Our own numbers. Median, on the PC described in `docs/perf.md`.
 
 - **A model opened before is on screen in 0.17 to 0.18 s**, from launch, also an assembly with 5,744 faces
 - **The window is there after about 0.06 s**
+- **An STL file with 950,000 triangles is on screen 0.22 s after launch**, and one with 9.5 million after 1.2 s
 - **An AI gets a picture in 15 to 42 ms** once the model is loaded, also with 10,000 bodies
 - **10,000 placed screws load in 0.45 s.** With OCCT's own way of reading the structure it was 22 s
 - **A lost face is never kept quiet.** Every load counts the faces that could not be shown. In the 39 real files that is 8 of 4,123 faces in `KR600`, all under 1.6 mm, and none in the other 38
@@ -58,13 +59,14 @@ This comes after Step 7, when our own program is complete.
 | Ottogeo 0.10.1 | The same questions: right or wrong, tokens, time. Also questions that we cannot answer | first token counts, see above |
 | [F3D](https://github.com/f3d-app/f3d) 4.0.1 | STEP and STL: launch to finished picture, and the picture itself | downloaded |
 | [Foxtrot](https://github.com/Formlabs/foxtrot), commit `69fb376` | STEP: the same, and its volumes, because its own README says that it fails on some surfaces | to be built |
-| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture | downloaded. Ours opens STL from Step 6 on |
+| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture | downloaded |
 
 ## Limitations
 
 - **`inspect` is too long for an AI on real assemblies**: 9,365 tokens for `KR600`, where Ottogeo needs 382
 - **Windows only**
-- **No STL yet.** The reader works and is tested, the app does not use it before Step 6
+- **STL files have no faces here**, so no radii, holes or flat areas are recognized on them. Points, corners and distances can be measured. Whether a mesh has holes is only checked on request
+- **A very large STL file needs much memory**: 2.0 GB for 9.5 million triangles and 0.34 GB for 950,000. If there is not enough, it says so and does not open
 - **A new large file takes about a second** until its first body: 0.78 s for `KR600` and 0.95 s for `RC_Buggy`, and 1.1 to 1.3 s in one run of twenty. Everything is there after 3.1 and 3.7 s
 - **`plate_5000_holes` does not finish.** A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **8 faces of `KR600` cannot be shown**

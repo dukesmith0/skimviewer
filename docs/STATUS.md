@@ -11,10 +11,10 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | 4. Measuring | done |
 | 5. Section view | done |
 | 5b. Speed experiments (added by the owner on 2026-12-24) | done. mimalloc, "hidden bodies last" and a thread for each logical processor are in, the others lost, see `docs/perf.md` |
-| 6. STL, export, preferences | |
+| 6. STL, export, preferences | done |
 | 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
-| 6c. Icons, light and dark themes (added by the owner on 2026-12-24). The icon files are complete now | |
+| 6c. Icons, light and dark themes, menus (added by the owner on 2026-12-24). The icon files are complete now, and `docs/menus-and-shipping.md` proposes the menus | |
 | 7. Installer, file types, README, draft release | |
 | After 7: comparison with F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo (added by the owner on 2026-12-24) | first numbers for Ottogeo in `docs/benchmarks.md` |
 
@@ -29,6 +29,9 @@ Read `docs/HANDOFF.md` first. It has the next action, the branches and what is h
 - Measuring in the app (button or M), with `skimview measure` and `skimview faces`, and over MCP. Every number says whether it is exact, recognized from a spline, or fitted to triangles
 - `skimview mcp`, with the tools `render`, `inspect`, `find_faces` and `measure`. The real Claude Code, given only this server, described an assembly correctly: bodies, colors, places, size and a face ID
 - The section view: any plane, in the app, with `--section` and over MCP. Cuts are filled and hatched for each body, and can be measured in the app
+- STL files, binary and text, in the app, the CLI and over MCP, without the kernel. All 12 files in `benchmarks/stl` have the triangles and defects of `expected.json`, and every picture was looked at. Edges and holes are looked for on request
+- Export: STL of everything or of one body, from the app and with `skimview export`, and a PNG of the view
+- Preferences: how the app starts, mouse buttons, scroll direction, and the cache with its size
 - All 33 NIST files and all 6 speed files open and match the reviewed values. Every render was looked at
 - A kernel that crashes, hangs, lies, runs out of memory or is killed gives a readable error and leaves nothing in the cache
 
@@ -44,6 +47,10 @@ Release build on the owner's PC, with other programs running. `docs/perf.md` has
 | Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 0.78 s (`KR600`) and 0.95 s (`RC_Buggy`), a quick version of all of them 0.1 s later. One run in twenty takes 1.1 to 1.3 s. It was 1.07 and 1.35 s before mimalloc | met, except for the slowest runs |
 | MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
 | Dragging a section | 60 pictures a second, 16.7 ms each | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
+| First picture of an STL file, from launch: under 250,000 triangles | under 150 ms | 158 to 171 ms, 183 ms | **missed** by 8 to 21 ms |
+| The same with 950,000 triangles | under 300 ms | 216 ms, 220 ms | met |
+| The same with 9.5 million triangles | under 2 s | 1.15 to 1.23 s, 1.24 s | met |
+| Reopen an STL file | under 200 ms | the same as the first time, because it is not cached | met for the three files under 250,000 triangles. **Missed** by 2 ms at 807,000 (`nasa_vesta`), by 16 ms at 950,000, and by a second at 9.5 million |
 | Processor use when nothing happens | none | 0.0 % | met |
 | Lengths | 1e-6 mm | plane, cylinder, circle and trimmed faces match | met |
 
@@ -92,6 +99,13 @@ Two findings changed the picture:
 | MCP gets seven tools: inspect, find, measure, section, check, render and diff. `export` stays in the app and the CLI. `info` becomes `inspect`, and `faces` becomes `find` | The owner's limit is seven, and approved these on 2026-12-24 |
 | No faces and no radii on STL files. A mesh is one body with one surface, with its sharp and open edges | The owner, on 2026-12-24: not necessary, and no time should go into it |
 | The CLI and MCP never assume a unit for an STL. The app assumes mm and says so | Approved by the owner on 2026-12-24 |
+| Edges and holes of an STL are not looked for by default. The option is in Display and in Preferences, `--stl-edges` in the CLI and `stl_edges` over MCP | The owner, on 2026-12-24 |
+| `skimview info` and `inspect` look for holes in an STL anyway | Whether it is closed is part of their answer. It takes 0.3 s for a million triangles |
+| A cut through an STL is filled if the mesh is closed, also with that option off | The section works that out by itself, much faster |
+| On an STL, a click while measuring takes the nearest corner of the mesh, and elsewhere the point under the mouse | There are no faces to measure. Before, a click on the surface gave no distance at all |
+| STL files are not cached | Reading and preparing one takes 40 of the 216 ms for 950,000 triangles. A cache file would be larger than the STL (84 instead of 50 bytes for each triangle) and has to be read too |
+| A model without enough memory for it gives an error, for STL files | Rust would end the program |
+| Export writes mm, or the file's own numbers for an STL whose unit nobody has given. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
 | Quality comes before speed: an experiment that loses a face, moves an ID or changes a measured value is dropped, however fast it is | The owner, on 2026-12-24: meet the speed targets, but be wary of what it does to quality |
 | Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture. Comes with Step 6a, today both use 1024 |
 | A spline recognized as a cylinder, plane and so on counts as "fitted" in the replies, with its largest deviation. What the app calls "about" is "sampled" | The owner's three marks are exact, sampled and fitted. Recognized shapes are within 0.0001 mm, but not exact |
@@ -107,6 +121,7 @@ Two findings changed the picture:
 - An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
 - The design asks for more than the CLI and MCP do today: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a
 - A body that the file hides comes at the very end. Who shows it while the file still loads waits longer for it than before, see `docs/perf.md`
+- Small STL files miss their target of 150 ms by 8 to 21 ms, see the table. Most of that time is the graphics driver starting: the CLI needs 136 ms for a picture of a block, 52 ms if Windows draws it without the driver, and 15 ms without a picture. Idea, not tried: draw the first picture without the driver and change over when it is ready. Worth it if another viewer turns out to be faster in the comparison after Step 7
 - `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects
 - `KR600` has 60 bodies here and 61 in DESIGN.md, with the same 4,123 faces. The file itself lists 60 solids, so 60 is right
 - `KR600` has 8 faces that cannot be displayed, all under 1.6 mm. DESIGN.md expected 10

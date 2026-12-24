@@ -6,6 +6,7 @@ use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_K
 use crate::render::Scene;
 use crate::section::Section;
 use crate::shot;
+use crate::stl;
 use glam::{DAffine3, DVec3};
 use serde_json::{Value as Json, json};
 use std::f64::consts::FRAC_PI_2;
@@ -256,7 +257,11 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
     let mut out = Vec::new();
     match id {
         Id::Body(b) => {
-            return Ok(sizes(scene.envelope(b).ok_or("This part is still loading")?).into());
+            out.extend(sizes(scene.envelope(b).ok_or("This part is still loading")?));
+            if model.structure.mesh {
+                let area = part.geometry.faces()[0].area * part.scale.powi(2);
+                out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Fitted });
+            }
         }
         Id::Face(_, i) => {
             let face = part.geometry.faces()[i as usize];
@@ -319,10 +324,10 @@ pub fn two(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Two, String
             let part = placed(model, scene, id)?;
             let basis = part.basis(id);
             let line = match id {
-                Id::Edge(_, i) | Id::Cut(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis == Basis::Exact).map(|e| [part.point(e.start), part.point(e.end)]),
+                Id::Edge(_, i) | Id::Cut(_, i) => Some(part.geometry.edges()[i as usize]).filter(|e| e.kind == 1 && basis != Basis::Recognized).map(|e| [part.point(e.start), part.point(e.end)]),
                 _ => None,
             };
-            Ok::<_, String>((part.form(id), part.center(id), line, basis, Basis::Exact))
+            Ok::<_, String>((part.form(id), part.center(id), line, basis, if basis == Basis::Fitted { basis } else { Basis::Exact }))
         };
         [look(a)?, look(b)?]
     };
@@ -451,6 +456,11 @@ pub fn apart([a, b]: [DVec3; 2], basis: Basis) -> Value {
     Value { name: "distance", amount, kind: Kind::Length, basis }
 }
 
+/// Whether an STL file needs `Model::find_edges` first.
+pub fn about_edges(items: &[Item]) -> bool {
+    items.iter().any(|item| matches!(item.id(), Some(Id::Edge(..))))
+}
+
 /// Everything about one or two items, for scripts and assistants.
 pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Json, String> {
     let (closest, values) = match *items {
@@ -469,7 +479,8 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
         }
         _ => return Err("Measure one or two items".into()),
     };
-    let values: Vec<Json> = values.iter().map(|v| json!({ "name": v.name, "value": v.amount, "unit": unit(v.kind), "basis": v.basis.name() })).collect();
+    let units = model.structure.units();
+    let values: Vec<Json> = values.iter().map(|v| json!({ "name": v.name, "value": v.amount, "unit": unit(v.kind, units), "basis": v.basis.name() })).collect();
     let mut out = json!({ "schema": shot::SCHEMA, "items": items.iter().map(Item::to_string).collect::<Vec<_>>(), "values": values });
     if let Some(points) = closest {
         out["closest_points"] = json!(points.map(|p| p.to_array()));
@@ -477,11 +488,12 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
     Ok(out)
 }
 
-pub fn unit(kind: Kind) -> &'static str {
+/// `units` are those of a length.
+fn unit(kind: Kind, units: &str) -> String {
     match kind {
-        Kind::Length => "mm",
-        Kind::Area => "mm²",
-        Kind::Angle => "°",
+        Kind::Length => units.into(),
+        Kind::Area => format!("{units}²"),
+        Kind::Angle => "°".into(),
     }
 }
 
@@ -508,6 +520,9 @@ pub fn faces(scene: &Scene, filter: Filter) -> Vec<(Id, Face)> {
 
 /// The faces that match, from the first to the last of these, with everything about them.
 pub fn list(model: &Model, scene: &Scene, filter: Filter, range: std::ops::Range<usize>) -> Result<Json, String> {
+    if model.structure.mesh {
+        return Err(stl::NO_FACES.into());
+    }
     if let Some(body) = filter.body {
         shot::check(model, scene, Id::Body(body))?;
     }

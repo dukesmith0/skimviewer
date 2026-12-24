@@ -1,6 +1,6 @@
 //! What is open and how it is shown. Nothing here draws, so the fast tests cover it.
 
-use crate::settings::Settings;
+use crate::settings::{Display, Settings};
 use glam::{DMat3, DVec2, DVec3};
 use skimview_core::section::Section;
 use skimview_core::annotate::{millimeters, number};
@@ -8,8 +8,8 @@ use skimview_core::camera::{Camera, Up, extent};
 use skimview_core::load::{self, Event, Kernel};
 use skimview_core::measure::{self, Basis, Item, Kind, Two, Value};
 use skimview_core::model::{FINE, Geometry, Id, Model, Structure};
-use skimview_core::render::{Colors, Floor, Scene, Show, Style, View};
-use skimview_core::shot;
+use skimview_core::render::{Floor, Scene, Show, View};
+use skimview_core::{save, shot, stl};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, channel};
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::HSTRING;
 
-pub const EXTENSIONS: [&str; 2] = ["step", "stp"];
+pub const EXTENSIONS: [&str; 3] = ["step", "stp", stl::EXTENSION];
 
 /// From the thread that reads a file.
 enum Message {
@@ -133,6 +133,12 @@ impl Document {
         if self.complete { self.size.get(self.revision, || shot::shown_envelope(&self.scene)) } else { None }
     }
 
+    /// The largest side, if the file is an STL that is smaller than 1 and nobody has said yet what that means.
+    fn tiny(&self) -> Option<f64> {
+        let unknown = self.model.structure.units() != "mm";
+        self.size().filter(|_| unknown).map(|(low, high, _)| (high - low).max_element()).filter(|size| *size < 1.)
+    }
+
     fn change(&mut self, edit: impl FnOnce(&mut Show)) {
         let mut show = self.scene.show().clone();
         edit(&mut show);
@@ -209,12 +215,7 @@ pub struct App {
     pub place: [u32; 4],
     /// Pixels per point.
     pub scale: f32,
-    pub style: Style,
-    pub colors: Colors,
-    pub edges: bool,
-    pub floor: bool,
-    pub up: Up,
-    pub inches: bool,
+    pub display: Display,
     pub tool: Tool,
     pub measurement: Measurement,
     pub section: Option<Section>,
@@ -226,9 +227,12 @@ pub struct App {
     pub selection: Vec<Id>,
     /// Scroll the tree to this part.
     pub reveal: Option<usize>,
-    pub keep_cube: bool,
     pub sidebar: bool,
     pub settings: Settings,
+    /// In bytes. Only known while the preferences are open.
+    pub cache_size: Option<u64>,
+    /// A file that is being written, and how that went.
+    saving: Option<(PathBuf, Receiver<Result<(), String>>)>,
     /// Makes the window call `receive`, from any thread.
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -239,19 +243,14 @@ impl App {
             document: None,
             loading: None,
             error: None,
-            camera: home(Up::Z),
+            camera: home(settings.display.up),
             touched: false,
             fitted: None,
             last: None,
             new_texts: true,
             place: [0, 0, 1, 1],
             scale: 1.,
-            style: Style::Solid,
-            colors: Colors::Standard,
-            edges: true,
-            floor: false,
-            up: Up::Z,
-            inches: false,
+            display: settings.display,
             tool: Tool::Select,
             measurement: Measurement::default(),
             section: None,
@@ -260,9 +259,10 @@ impl App {
             untraced: None,
             selection: Vec::new(),
             reveal: None,
-            keep_cube: false,
             sidebar: true,
             settings,
+            cache_size: None,
+            saving: None,
             wake,
         }
     }
@@ -271,6 +271,21 @@ impl App {
     pub fn open(&mut self, path: PathBuf) {
         let file = path.clone();
         self.start(path, move |on| load::open(&file, true, on));
+    }
+
+    /// Of an STL file, if that is wanted and has not happened yet.
+    pub fn find_edges(&mut self) {
+        let Some(document) = self.document.as_ref().filter(|d| self.display.stl_edges && d.complete && d.model.structure.mesh && d.model.summary.defects.is_none()) else { return };
+        if self.loading.is_some() {
+            return; // another file is on its way, or this has started already
+        }
+        let mut model = document.model.clone();
+        self.start(document.path.clone(), move |on| {
+            model.find_edges()?;
+            on(Event::Body(model.geometry[0].clone().expect("a mesh is one body")));
+            Ok(model)
+        });
+        self.loading.as_mut().expect("just started").arrived = true;
     }
 
     fn start(&mut self, path: PathBuf, read: impl FnOnce(&mut dyn FnMut(Event) -> bool) -> Result<Model, String> + Send + 'static) {
@@ -297,8 +312,36 @@ impl App {
         self.loading = Some(Loading { path, messages, arrived: false });
     }
 
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Before the program ends, or the file would be missing without a word.
+    pub fn finish_saving(&self) {
+        if let Some((_, done)) = &self.saving {
+            let _ = done.recv();
+        }
+    }
+
+    /// Makes a file and writes it, on another thread.
+    pub fn save(&mut self, path: PathBuf, make: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) {
+        let (sender, done) = channel();
+        let (wake, target) = (self.wake.clone(), path.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(make().and_then(|bytes| save(&target, &bytes)));
+            wake();
+        });
+        self.saving = Some((path, done));
+    }
+
     /// Takes in what has arrived since the last time.
     pub fn receive(&mut self) {
+        if let Some(result) = self.saving.as_ref().and_then(|(_, done)| done.try_recv().ok()) {
+            self.saving = None;
+            if let Err(problem) = result {
+                self.error = Some(problem);
+            }
+        }
         let answer = self.measurement.waiting.as_ref().and_then(|w| Some((w.answer.try_recv().ok()?, w.basis)));
         if let Some((answer, basis)) = answer {
             self.measurement.waiting = None;
@@ -338,7 +381,9 @@ impl App {
                     self.loading = None;
                     match &mut self.document {
                         Some(document) if arrived => {
-                            document.model = model;
+                            // Somebody may have chosen a unit in the meantime.
+                            let structure = std::mem::take(&mut document.model.structure);
+                            document.model = Model { structure, ..model };
                             document.complete = true;
                             document.count_failed();
                             let items = std::mem::take(&mut self.measurement.items);
@@ -346,6 +391,7 @@ impl App {
                         }
                         _ => self.show(path, model),
                     }
+                    self.find_edges();
                 }
                 Message::Done(Err(error)) => {
                     self.loading = None;
@@ -366,7 +412,7 @@ impl App {
         self.selection.clear();
         self.measurement = Measurement::default();
         self.reveal = None;
-        self.camera = home(self.up);
+        self.camera = home(self.display.up);
         self.touched = false;
         self.fitted = None;
         self.new_texts = true;
@@ -375,9 +421,13 @@ impl App {
 
     /// "Loading 34 of 91 bodies"
     pub fn progress(&self) -> Option<String> {
+        if let Some((path, _)) = &self.saving {
+            return Some(format!("Saving {}", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
         let loading = self.loading.as_ref()?;
         let name = loading.path.file_name().unwrap_or_default().to_string_lossy();
         Some(match &self.document {
+            Some(d) if loading.arrived && d.complete => "Looking for edges and holes".into(),
             Some(d) if loading.arrived => format!("Loading {} of {} bodies", d.finished(), d.model.geometry.len()),
             _ => format!("Opening {name}"),
         })
@@ -386,7 +436,10 @@ impl App {
     /// What people must know about this file. Always on screen.
     pub fn warnings(&self) -> Vec<String> {
         let Some(document) = &self.document else { return Vec::new() };
-        let mut out = document.model.structure.warnings();
+        let mut out = document.model.warnings();
+        if let Some(size) = document.tiny() {
+            out.push(format!("This is only {} large. If the file is in meters or inches, choose that in the sidebar", self.length(size)));
+        }
         if !document.complete && !self.loading.as_ref().is_some_and(|l| l.arrived) {
             out.push(format!("Not everything was loaded: {} of {} bodies are here", document.finished(), document.model.geometry.len()));
         }
@@ -515,6 +568,10 @@ impl App {
             return;
         }
         (self.traced, self.untraced) = (Some(document.revision), None);
+        if document.model.structure.mesh {
+            self.untraced = Some("an STL file has no exact shapes".into());
+            return;
+        }
         let mut cuts: Vec<(usize, Section)> = Vec::new();
         let mut bodies: Vec<Vec<u32>> = Vec::new();
         let mut known = HashMap::new(); // most of a thousand screws are cut in the same way
@@ -551,6 +608,20 @@ impl App {
             }
         });
         self.tracing = Some(Tracing { lines, _wanted: wanted });
+    }
+
+    /// Says what the numbers in an STL file mean. Everything has another size then.
+    pub fn set_units(&mut self, name: &str) {
+        let Some(document) = &mut self.document else { return };
+        if let Err(problem) = document.model.structure.set_units(Some(name)) {
+            self.error = Some(problem);
+            return;
+        }
+        document.scene.place(&document.model.structure);
+        document.revision += 1;
+        self.cut(None);
+        self.measure(Vec::new());
+        self.home();
     }
 
     /// Puts the section on this face, or through its axis.
@@ -605,7 +676,7 @@ impl App {
             let measured = || self.measurement.items.iter().filter_map(|item| if let Item::Whole(id) = item { Some(*id) } else { None });
             document.change(|show| {
                 show.highlighted = if self.tool == Tool::Measure { measured().collect() } else { self.selection.clone() };
-                show.colors = self.colors;
+                show.colors = self.display.colors;
             });
         }
     }
@@ -617,7 +688,7 @@ impl App {
     }
 
     pub fn home(&mut self) {
-        self.look(home(self.up));
+        self.look(home(self.display.up));
     }
 
     pub fn fit(&mut self) {
@@ -626,8 +697,8 @@ impl App {
     }
 
     pub fn set_up(&mut self, up: Up) {
-        if up != self.up {
-            self.up = up;
+        if up != self.display.up {
+            self.display.up = up;
             self.home();
         }
     }
@@ -660,12 +731,13 @@ impl App {
 
     pub fn view(&self) -> View {
         let [_, _, width, height] = self.place;
-        let floor = self.document.as_ref().filter(|_| self.floor).and_then(|d| floor(d.extent()?, self.up));
-        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor, section: self.section }
+        let floor = self.document.as_ref().filter(|_| self.display.floor).and_then(|d| floor(d.extent()?, self.display.up));
+        let edges = self.display.edges && (self.display.stl_edges || self.document.as_ref().is_none_or(|d| !d.model.structure.mesh));
+        View { camera: self.camera, width, height, style: self.display.style, edges, background: BACKGROUND, scale: self.scale, floor, section: self.section }
     }
 
     pub fn length(&self, mm: f64) -> String {
-        if self.inches { format!("{} in", number(mm / 25.4, 4)) } else { millimeters(mm) }
+        if self.display.inches { format!("{} in", number(mm / 25.4, 4)) } else { millimeters(mm) }
     }
 
     pub fn value(&self, value: &Value) -> String {
@@ -682,7 +754,7 @@ impl App {
     }
 
     pub fn area(&self, mm2: f64) -> String {
-        if self.inches { format!("{} in²", number(mm2 / 25.4 / 25.4, 4)) } else { format!("{} mm²", number(mm2, 3)) }
+        if self.display.inches { format!("{} in²", number(mm2 / 25.4 / 25.4, 4)) } else { format!("{} mm²", number(mm2, 3)) }
     }
 }
 
@@ -782,10 +854,108 @@ pub mod tests {
     }
 
     pub fn opened(name: &str) -> App {
+        opened_as(model(name), name)
+    }
+
+    /// The same model as an STL file, enlarged this many times.
+    pub fn opened_mesh(name: &str, scale: f64) -> App {
+        let mut model = model(name);
+        for node in &mut model.structure.nodes {
+            node.transform = Some(std::array::from_fn(|i| if i % 5 == 0 { scale } else { 0. }));
+        }
+        let mesh = stl::read(&stl::write(&model, None).unwrap()).unwrap();
+        let mut model = Model::new(mesh.structure(name));
+        model.geometry[0] = Some(mesh.body().unwrap());
+        opened_as(model, name)
+    }
+
+    fn opened_as(model: Model, name: &str) -> App {
         let mut app = app();
-        opening(&mut app, name).send(Err(Ok(model(name)))).unwrap();
+        opening(&mut app, name).send(Err(Ok(model))).unwrap();
         until(&mut app, |a| a.document.is_some());
         app
+    }
+
+    #[test]
+    fn an_stl_is_in_mm_until_somebody_says_otherwise() {
+        let mut app = opened_mesh("block", 1.);
+        let size = |app: &App| app.document.as_ref().unwrap().size().map(|(low, high, exact)| ((high - low).round().to_array(), exact)).unwrap();
+        assert_eq!((size(&app), app.warnings()), (([10., 20., 30.], false), vec![]));
+        app.cut(app.new_section());
+        app.set_units("in");
+        assert_eq!((size(&app), app.section), (([254., 508., 762.], false), None));
+        app.set_units("mm");
+        assert_eq!(size(&app).0, [10., 20., 30.]);
+
+        let mut tiny = opened_mesh("block", 0.01);
+        assert!(tiny.warnings()[0].starts_with("This is only 0.3 mm large"), "{:?}", tiny.warnings());
+        tiny.set_units("mm");
+        assert_eq!(tiny.warnings(), [""; 0], "that is an answer too");
+        assert_eq!(opened("tiny").warnings(), [""; 0], "a STEP file has a unit");
+    }
+
+    #[test]
+    fn edges_of_an_stl_are_only_looked_for_on_request() {
+        let mut app = opened_mesh("block", 1.);
+        let edges = |a: &App| a.document.as_ref().unwrap().scene.geometry(0).unwrap().edges().len();
+        assert!(app.loading.is_none() && edges(&app) == 0 && !app.view().edges);
+        app.display.stl_edges = true;
+        app.find_edges();
+        assert_eq!(app.progress().as_deref(), Some("Looking for edges and holes"));
+        app.set_units("cm"); // must not be lost
+        app.follow();
+        let camera = app.camera;
+        until(&mut app, |a| a.loading.is_none());
+        assert!(edges(&app) == 12 && app.view().edges && app.camera == camera);
+        let model = &app.document.as_ref().unwrap().model;
+        assert_eq!((model.structure.file.unit.as_str(), model.summary.defects.as_ref().map(|d| d.closed())), ("cm", Some(true)));
+        app.find_edges();
+        assert!(app.loading.is_none(), "once is enough");
+        app.display.stl_edges = false;
+        assert!(!app.view().edges);
+
+        // The next file, with the option on from the start.
+        let mut app = app_with_edges();
+        let mesh = opened_mesh("block", 1.).document.unwrap().model;
+        opening(&mut app, "next").send(Err(Ok(mesh))).unwrap();
+        until(&mut app, |a| a.document.is_some() && a.loading.is_none());
+        assert_eq!(edges(&app), 12);
+    }
+
+    fn app_with_edges() -> App {
+        let mut app = app();
+        app.display.stl_edges = true;
+        app
+    }
+
+    #[test]
+    fn a_file_is_written_beside_the_work() {
+        let folder = std::env::temp_dir().join(format!("skimview saving {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = opened("block");
+        let model = app.document.as_ref().unwrap().model.clone();
+        app.save(folder.join("a.stl"), move || stl::write(&model, None));
+        assert_eq!(app.progress().as_deref(), Some("Saving a.stl"));
+        until(&mut app, |a| a.progress().is_none());
+        assert!(app.error.is_none() && stl::read(&std::fs::read(folder.join("a.stl")).unwrap()).is_ok());
+        app.save(folder.join("slow.stl"), || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            Ok(vec![1])
+        });
+        app.finish_saving();
+        assert!(folder.join("slow.stl").is_file());
+        app.save(folder.join("no/such/folder.stl"), || Ok(vec![1]));
+        until(&mut app, |a| a.progress().is_none());
+        assert!(app.error.as_ref().unwrap().contains("cannot write"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_cut_through_an_stl_does_not_need_the_kernel() {
+        let mut app = opened_mesh("block", 1.);
+        app.cut(app.new_section());
+        app.trace();
+        assert!(app.tracing.is_none() && app.untraced.is_some());
     }
 
     #[test]
@@ -922,7 +1092,7 @@ pub mod tests {
     fn numbers_in_both_units() {
         let mut app = app();
         assert_eq!((app.length(25.4), app.area(645.16)), ("25.4 mm".into(), "645.16 mm²".into()));
-        app.inches = true;
+        app.display.inches = true;
         assert_eq!((app.length(25.4), app.length(1.5875), app.area(645.16)), ("1 in".into(), "0.0625 in".into(), "1 in²".into()));
     }
 

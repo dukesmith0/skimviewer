@@ -2,19 +2,22 @@
 //! both call these, so that they give the same answers.
 
 use crate::folders::Folders;
-use crate::request::{FOUR, Find, Inspect, Measure, NO_DIRECTION, Render};
+use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, Render};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
-use skimview_core::inspect::Matter;
+use skimview_core::check::{self, Limit};
+use skimview_core::diff::{self, Side};
+use skimview_core::features::{self, Bend, Feature};
+use skimview_core::inspect::{FEATURES, Matter};
 use skimview_core::load::Kernel;
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{Image, Renderer, Scene, Style};
-use skimview_core::reply::{ranges, shorten};
+use skimview_core::reply::{ranges, several, shorten};
 use skimview_core::section::Section;
 use skimview_core::shot::{self, Labels, Shot};
-use skimview_core::{inspect, load, stl};
+use skimview_core::{cut, inspect, load, stl};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -46,6 +49,7 @@ struct Open {
     scene: Scene,
     /// Once somebody has asked. They take longer than the rest.
     masses: Option<Vec<Mass>>,
+    features: Option<Vec<Vec<Feature>>>,
 }
 
 impl Open {
@@ -61,7 +65,7 @@ impl Open {
             return Err(format!("{} was changed while it was read. Ask again", path.display()));
         }
         let scene = Scene::of(&model);
-        Ok(Self { path, changed, hash, model, scene, masses: None })
+        Ok(Self { path, changed, hash, model, scene, masses: None, features: None })
     }
 
     /// Without them, the rest is still worth saying.
@@ -76,8 +80,12 @@ impl Open {
         Ok(())
     }
 
+    fn name_features(&mut self) {
+        self.features.get_or_insert_with(|| features::of(&self.model));
+    }
+
     fn matter(&self, density: Option<f64>) -> Matter<'_> {
-        Matter { masses: self.masses.as_deref().unwrap_or_default(), density }
+        Matter { masses: self.masses.as_deref().unwrap_or_default(), features: self.features.as_deref().unwrap_or_default(), density }
     }
 
     /// Adds what every answer has to say.
@@ -94,6 +102,10 @@ impl Open {
         }
         facts
     }
+}
+
+fn possible(density: Option<f64>) -> Result<(), String> {
+    if density.is_some_and(|d| !d.is_finite() || d <= 0.) { Err("The density is in kg/m³ and must be above 0".into()) } else { Ok(()) }
 }
 
 /// Differs after a file was written.
@@ -133,12 +145,13 @@ impl Desk {
     }
 
     pub fn inspect(&mut self, ask: &Inspect, wanted: Wanted) -> Result<Value, String> {
-        if ask.density.is_some_and(|d| !d.is_finite() || d <= 0.) {
-            return Err("The density is in kg/m³ and must be above 0".into());
-        }
+        possible(ask.density)?;
         let range = self.range(ask.from, ask.limit);
         let open = self.open(&ask.file, ask.units.as_deref(), true, wanted)?;
         open.weigh(wanted)?;
+        if ask.expand.as_deref().is_none_or(|group| group == "features") {
+            open.name_features();
+        }
         let matter = open.matter(ask.density);
         let facts = match &ask.expand {
             None => inspect::summary(&open.model, &open.scene, &matter),
@@ -153,9 +166,29 @@ impl Desk {
         if kind.is_some_and(|k| !FACE_KINDS.contains(&k)) {
             return Err(format!("The type is one of {}", FACE_KINDS.join(", ")));
         }
+        if ask.edge.is_some() && ask.next_to.is_none() || ask.feature.is_some() && (kind.is_some() || ask.radius.is_some() || ask.next_to.is_some()) {
+            return Err("edge needs next_to, and feature only goes together with body".into());
+        }
+        if ask.feature.as_deref().is_some_and(|f| !FEATURES.contains(&f)) {
+            return Err(format!("The feature is one of {}", FEATURES.join(", ")));
+        }
+        let bend = |name: &str| [Bend::Convex, Bend::Concave, Bend::Tangent, Bend::Unknown].into_iter().find(|b| b.name() == name).ok_or_else(|| format!("The edge is one of {}", Bend::NAMES.join(", ")));
+        let bend = ask.edge.as_deref().map(bend).transpose()?;
+        let face: Option<Id> = ask.next_to.as_deref().map(str::parse).transpose()?;
+        if face.is_some_and(|f| body.is_some_and(|b| b != f.body())) {
+            return Err("The faces next to that one belong to its own body".into());
+        }
         let range = self.range(ask.from, ask.limit);
         let open = self.open(&ask.file, None, false, wanted)?;
-        let facts = measure::list(&open.model, &open.scene, Filter { body, kind, radius: ask.radius }, range.clone())?;
+        if ask.feature.is_some() {
+            open.name_features();
+        }
+        let filter = Filter { body, kind, radius: ask.radius };
+        let facts = match (&ask.feature, face) {
+            (Some(name), _) => inspect::features(&open.model, &open.scene, &open.matter(None), body, Some(name), range.clone())?,
+            (None, Some(face)) => measure::neighbors(&open.model, &open.scene, face, bend, filter, range.clone())?,
+            (None, None) => measure::list(&open.model, &open.scene, filter, range.clone())?,
+        };
         Ok(open.reply(rest(facts, range)?))
     }
 
@@ -174,6 +207,53 @@ impl Desk {
             }
         }
         Ok(open.reply(facts))
+    }
+
+    pub fn section(&mut self, ask: &request::Section, wanted: Wanted) -> Result<Value, String> {
+        let [x, y, z, offset] = ask.plane;
+        let plane = Section::new([x, y, z], offset).ok_or(NO_DIRECTION)?;
+        let only = ask.body.as_deref().map(body).transpose()?;
+        let range = self.range(ask.from, ask.limit);
+        let open = self.open(&ask.file, ask.units.as_deref(), false, wanted)?;
+        let exact = || Ok((Kernel::find()?, load::exact(&open.path, open.model.exact.as_deref(), &mut |_| wanted())?));
+        let facts = cut::report(&exact, &open.model, &open.scene, &plane, only, range.clone(), wanted)?;
+        Ok(open.reply(rest(facts, range)?))
+    }
+
+    pub fn diff(&mut self, ask: &Diff, wanted: Wanted) -> Result<Value, String> {
+        let range = self.range(ask.from, ask.limit);
+        let mut read = |file: &Path| {
+            let open = self.open(file, ask.units.as_deref(), false, wanted)?;
+            open.weigh(wanted)?;
+            open.name_features();
+            Ok::<_, String>(self.open.take().expect("just opened"))
+        };
+        let (old, new) = (read(&ask.old)?, read(&ask.new)?);
+        let side = |open: &Open| diff::report(&Side { model: &old.model, scene: &old.scene, matter: old.matter(None) }, &Side { model: &open.model, scene: &open.scene, matter: open.matter(None) }, range.clone());
+        let mut facts = new.reply(rest(side(&new)?, range)?);
+        let before = old.reply(json!({}));
+        for name in ["hash", "failed_faces", "warnings"] {
+            if let Some(value) = before.get(name) {
+                facts[format!("old_{name}")] = value.clone();
+            }
+        }
+        self.open = Some(new); // the next question is about this one
+        Ok(facts)
+    }
+
+    pub fn check(&mut self, ask: &Check, wanted: Wanted) -> Result<Value, String> {
+        possible(ask.density)?;
+        if ask.to.is_some() && ask.item.is_none() {
+            return Err("to needs item".into());
+        }
+        let items = [&ask.item, &ask.to].into_iter().flatten().map(|i| i.parse()).collect::<Result<Vec<Item>, _>>()?;
+        let open = self.open(&ask.file, ask.units.as_deref(), measure::about_edges(&items), wanted)?;
+        // Of a face and an edge, the area and the length are known without it.
+        if check::about_matter(&ask.value) && matches!(items[..], [] | [Item::Whole(Id::Body(_))]) {
+            open.weigh(wanted)?;
+        }
+        let limit = Limit { value: &ask.value, min: ask.min, max: ask.max };
+        Ok(open.reply(check::check(&open.path, &open.model, &open.scene, &open.matter(ask.density), &items, &limit, wanted)?))
     }
 
     pub fn render(&mut self, ask: &Render, wanted: Wanted) -> Result<(Image, Value), String> {
@@ -237,7 +317,7 @@ fn rest(mut facts: Value, range: Range<usize>) -> Result<Value, String> {
 }
 
 fn ids(list: &[String]) -> Result<Vec<Id>, String> {
-    list.iter().map(|text| text.parse()).collect()
+    list.iter().flat_map(|text| text.split(',')).map(|text| several(text.trim())).collect::<Result<Vec<_>, _>>().map(|ids| ids.concat())
 }
 
 fn body(text: &str) -> Result<u32, String> {

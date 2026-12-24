@@ -46,7 +46,8 @@ fn faces_and_sizes() {
     let out = text(&run(&["find", cylinder, "--type", "cylinder"]).stdout);
     assert!(out.contains("count             1\n") && out.contains("  radius 5 mm"), "{out}");
     let id = out.split_whitespace().find(|word| word.starts_with("b1.f")).unwrap();
-    assert_eq!(text(&run(&["measure", cylinder, id]).stdout), format!("area              628.318531 mm²\nbasis             exact\ndiameter          10 mm\nitems             {id}\nradius            5 mm\n"));
+    let out = text(&run(&["measure", cylinder, id]).stdout);
+    assert!(out.starts_with(&format!("area              628.318531 mm²\nbasis             exact\ndiameter          10 mm\nitems             {id}\nradius            5 mm\nthickness\n  basis             sampled\n  max               9.9")), "{out}");
     let json: Value = serde_json::from_slice(&run(&["measure", cylinder, id, "--json"]).stdout).unwrap();
     assert_eq!((json["diameter"].as_f64(), json["units"].as_str(), json["basis"].as_str()), (Some(10.), Some("mm"), Some("exact")));
     // A minus sign in front must not be taken for an option.
@@ -76,6 +77,25 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
         assert!(out.stdout.is_empty());
     }
     assert!(!PathBuf::from("never-written.png").exists());
+}
+
+#[test]
+fn a_check_has_an_exit_code_for_each_result() {
+    let block = fixture("block");
+    let block = block.to_str().unwrap();
+    for (args, code, part) in [
+        (vec!["b1", "--value", "x_size", "--max", "10"], 0, "result            pass"),
+        (vec!["b1", "--value", "x_size", "--min", "10.5", "--max", "11"], 3, "min               10.5 mm"),
+        // Next to a saved model there is no STEP file whose volume could be worked out.
+        (vec!["--value", "volume", "--min", "1"], 4, "result            not verified"),
+    ] {
+        let out = run(&[&["check", block], &args[..]].concat());
+        assert!(out.status.code() == Some(code) && text(&out.stdout).contains(part), "{args:?}: {} {}", text(&out.stdout), text(&out.stderr));
+    }
+    for (args, message) in [(vec!["b1", "--value", "diameter", "--max", "1"], "b1 has no diameter. It has x_size"), (vec!["b1", "--value", "x_size"], "Give min, max or both")] {
+        let out = run(&[&["check", block], &args[..]].concat());
+        assert!(out.status.code() == Some(1) && text(&out.stderr).contains(message), "{args:?}: {}", text(&out.stderr));
+    }
 }
 
 /// A pyramid as text, with a base of 3 x 4 and 5 high. Its base is missing.

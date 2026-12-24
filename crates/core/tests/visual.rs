@@ -459,11 +459,11 @@ fn bodies_that_overlap_are_both_filled() {
 fn a_body_with_a_hole_in_its_skin_stays_open() {
     for face in 0..6 {
         let (_, facts) = picture_of(&without_face("block", face), &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
-        assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&serde_json::json!(["b1"]), &serde_json::json!(["b1"])));
+        assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&"b1".into(), &"b1".into()));
         assert_eq!(cut_areas(&without_face("block", face), Section::new([0., 0., 1.], 0.).unwrap()), [0.]);
     }
     let (_, facts) = picture("block", &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
-    assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&serde_json::json!(["b1"]), &serde_json::json!([])));
+    assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&"b1".into(), &"".into()));
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn a_plane_beside_the_model_changes_nothing() {
         let (whole, _) = picture("nested_assembly_colors", &plain);
         let (image, facts) = picture("nested_assembly_colors", &Shot { section: cut([0., 0., 1.], 500.), ..plain.clone() });
         assert!(whole.rgba == image.rgba, "{style:?}");
-        assert_eq!(facts["section"]["cut"], serde_json::json!([]));
+        assert_eq!(facts["section"]["cut"], "");
     }
     // Everything on the other side is cut away, and somebody who asks for that has made a mistake.
     let model = model("block"); // 30 mm high around the origin

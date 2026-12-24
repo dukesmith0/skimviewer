@@ -482,10 +482,14 @@ impl Model {
         Self { structure, summary: Summary::default(), geometry, exact: None }
     }
 
+    pub fn lost_triangles(&self) -> Option<String> {
+        counted(self.summary.unreadable, "triangle could not be read and is missing", "triangles could not be read and are missing")
+    }
+
     /// What people must know about the file as a whole.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = self.structure.warnings();
-        out.extend(counted(self.summary.unreadable, "triangle could not be read and is missing", "triangles could not be read and are missing"));
+        out.extend(self.lost_triangles());
         out.extend(self.summary.defects.iter().flat_map(Defects::notes));
         out
     }

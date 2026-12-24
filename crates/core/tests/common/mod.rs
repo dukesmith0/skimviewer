@@ -1,6 +1,6 @@
 use glam::DAffine3;
 use skimview_core::load::Kernel;
-use skimview_core::model::{Geometry, Model, Node, aligned};
+use skimview_core::model::{FACE_FAILED, Geometry, Model, Node, aligned};
 use skimview_core::stl;
 use std::path::Path;
 
@@ -44,6 +44,24 @@ pub fn without_face(name: &str, face: usize) -> Model {
     block[indices..][..4 * face.index_count as usize].fill(0); // triangles without a size
     let length = block.len();
     model.geometry[0] = Some(Geometry::parse(aligned(length, |to| { to.copy_from_slice(&block); Ok(()) }).unwrap(), 0..length).unwrap());
+    model
+}
+
+/// The first body of a saved model, with one face that could not be converted: it is marked, and has no triangles.
+#[allow(dead_code)] // not every test program uses it
+pub fn failed_face(name: &str, face: usize) -> Model {
+    use bytemuck::{bytes_of, cast_slice};
+    let mut model = model(name);
+    let g = model.geometry[0].as_ref().unwrap();
+    let (mut header, mut faces, mut indices) = (g.header, g.faces().to_vec(), g.indices().to_vec());
+    let lost = faces[face];
+    indices.drain(lost.first_index as usize..(lost.first_index + lost.index_count) as usize);
+    header.indices -= lost.index_count;
+    (faces[face].index_count, faces[face].flags) = (0, lost.flags | FACE_FAILED);
+    faces[face + 1..].iter_mut().for_each(|f| f.first_index -= lost.index_count);
+    let parts = [bytes_of(&header), cast_slice(&faces), cast_slice(g.edges()), cast_slice(g.positions()), cast_slice(g.normals()), cast_slice(g.edge_points()), cast_slice(&indices), cast_slice(g.face_edges())];
+    let block = parts.concat();
+    model.geometry[0] = Some(Geometry::parse(aligned(block.len(), |to| { to.copy_from_slice(&block); Ok(()) }).unwrap(), 0..block.len()).unwrap());
     model
 }
 

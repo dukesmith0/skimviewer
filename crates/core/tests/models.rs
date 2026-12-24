@@ -12,7 +12,7 @@ use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
 use skimview_core::render::Scene;
 use skimview_core::model::{Model, Part};
-use skimview_core::{inspect, shot};
+use skimview_core::{features, inspect, shot};
 
 fn expected() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/generated/expected.json");
@@ -26,11 +26,11 @@ fn some_masses(model: &Model) -> Vec<Mass> {
 }
 
 fn summary(model: &Model) -> Value {
-    inspect::summary(model, &Scene::of(model), &Matter { masses: &some_masses(model), density: Some(7850.123) })
+    inspect::summary(model, &Scene::of(model), &Matter { masses: &some_masses(model), features: &features::of(model), density: Some(7850.123) })
 }
 
 fn group(model: &Model, name: &str) -> Vec<Value> {
-    serde_json::from_value(inspect::group(model, &Scene::of(model), &Matter { masses: &some_masses(model), density: None }, name, 0..usize::MAX).unwrap()["list"].take()).unwrap()
+    serde_json::from_value(inspect::group(model, &Scene::of(model), &Matter { masses: &some_masses(model), features: &[], density: None }, name, 0..usize::MAX).unwrap()["list"].take()).unwrap()
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn a_summary_is_short_whatever_the_file_holds() {
 #[test]
 fn a_mass_says_which_density_was_used() {
     let mut parts = common::model("nested_assembly_colors");
-    let whole = |model: &Model, masses: &[Mass], density| inspect::summary(model, &Scene::of(model), &Matter { masses, density })["whole"].take();
+    let whole = |model: &Model, masses: &[Mass], density| inspect::summary(model, &Scene::of(model), &Matter { masses, features: &features::of(model), density })["whole"].take();
     let liter = Mass { area: Ok(60_000.), solid: Ok(Solid { volume: 1e6, center: dvec3(1., 2., 3.) }), basis: Basis::Exact };
     let masses = vec![liter.clone(); parts.structure.bodies.len()];
     let none = whole(&parts, &masses, None);
@@ -185,8 +185,8 @@ fn a_mass_says_which_density_was_used() {
 fn what_was_left_out_is_said() {
     let parts = common::model("nested_assembly_colors");
     let masses = some_masses(&parts);
-    let group = |name, range| inspect::group(&parts, &Scene::of(&parts), &Matter { masses: &masses, density: None }, name, range);
+    let group = |name, range| inspect::group(&parts, &Scene::of(&parts), &Matter { masses: &masses, features: &[], density: None }, name, range);
     let some = group("bodies", 1..3).unwrap();
     assert_eq!((some["count"].as_u64(), some["list"].as_array().unwrap().len(), some["list"][0]["id"].as_str()), (Some(6), 2, Some("b2")));
-    assert!(group("holes", 0..9).unwrap_err().contains("parts, bodies, radii, file"));
+    assert!(group("holes", 0..9).unwrap_err().contains("parts, bodies, features, radii, file"));
 }

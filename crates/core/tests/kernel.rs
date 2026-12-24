@@ -4,10 +4,11 @@ mod common;
 
 use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::cache::{Cache, LIMIT};
+use skimview_core::cut;
 use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Filter, Item, Spot};
-use skimview_core::model::{FACE_FAILED, Id, Model, RECOGNIZED};
+use skimview_core::model::{FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
 use std::io::Write;
@@ -33,6 +34,7 @@ fn main() {
     distances(&folder);
     volumes(&folder);
     outlines(&folder);
+    cuts(&folder);
     awkward_shapes(&folder);
     damaged_and_missing(&folder);
     changed_while_reading(&folder);
@@ -218,10 +220,10 @@ fn volumes(folder: &Path) {
         let want = want["volume_mm3"].as_f64().unwrap();
         assert!((volume / want - 1.).abs() < 1e-6, "{name}: {volume} instead of {want}");
         assert!(placed.iter().all(|m| m.basis == Basis::Exact), "{name}");
-        for (g, mass) in model.geometry.iter().flatten().zip(&masses) {
+        for (g, mass) in model.geometry.iter().flatten().zip(&masses).filter(|(g, _)| g.faces().iter().all(|f| f.flags & FACE_ROUGH_AREA == 0)) {
             let faces: f64 = g.faces().iter().map(|f| f.area).sum();
             let area = mass.area.clone().unwrap();
-            assert!((area / faces - 1.).abs() < 1e-5, "{name}: {area} instead of {faces}");
+            assert!((area / faces - 1.).abs() < 1e-6, "{name}: {area} instead of {faces}");
         }
     }
 
@@ -256,6 +258,36 @@ fn volumes(folder: &Path) {
     let aluminum = part("aluminum.step", "$,");
     assert!((mass::density(&aluminum).unwrap() - 2700.).abs() < 1e-9 && aluminum.material.is_empty(), "{:?}", aluminum.properties);
     assert_eq!(mass::density(&part("odd.step", ".EXA.,")), None);
+}
+
+/// The section tool: exact wherever the cut is made of lines and circles.
+fn cuts(folder: &Path) {
+    let pi = std::f64::consts::PI;
+    let cache = Cache::new(folder.join("cuts"), LIMIT);
+    let open = |name: &str| open_with(&common::kernel(), &cache, &generated(name), false, &mut |_| true).unwrap();
+    let cut = |model: &Model, normal: [f64; 3], offset: f64| cut::report(&|| Ok((common::kernel(), model.exact.clone().unwrap())), model, &Scene::of(model), &Section::new(normal, offset).unwrap(), None, 0..9, &|| true).unwrap();
+    let near = |got: &serde_json::Value, want: f64| assert!((got.as_f64().unwrap() / want - 1.).abs() < 1e-6, "{got} instead of {want}");
+
+    let cylinder = open("cylinder.step");
+    let round = cut(&cylinder, [0., 0., 1.], 10.);
+    (near(&round["area"], 25. * pi), near(&round["length"], 10. * pi));
+    assert_eq!((&round["basis"], &round["list"][0]["size"], &round["list"][0]["outlines"]), (&"exact".into(), &serde_json::json!([10., 10., 0.]), &1.into()));
+    near(&cut(&cylinder, [1., 0., 0.], 0.)["area"], 200.);
+    // An ellipse is followed from point to point.
+    let slanted = cut(&cylinder, [1., 0., 1.], 10. / 2f64.sqrt());
+    assert!(slanted["basis"] == "sampled" && (slanted["area"].as_f64().unwrap() / (25. * pi * 2f64.sqrt()) - 1.).abs() < 0.01, "{slanted}");
+
+    // 1 mm below the top of the plate: every hole and pocket is open there.
+    let plate = open("features.step");
+    let want = 6000. - 25. * (1. - pi / 4.) - 4.5 - (16. + 9. + 36. + 16.) * pi - 240. - (192. - 9. * (4. - pi)) - 27. * pi;
+    let top = cut(&plate, [0., 0., 1.], 19.);
+    near(&top["area"], want);
+    assert_eq!((&top["basis"], &top["list"][0]["outlines"]), (&"exact".into(), &8.into()), "the outside, four holes, two pockets and the dimple");
+    // From below it is the same, and in a mirrored copy.
+    near(&cut(&plate, [0., 0., -2.], -19.)["area"], want);
+    let mut copies = open("features.step");
+    copies.structure.nodes = common::nodes(&[DAffine3::IDENTITY, DAffine3 { translation: dvec3(0., 200., 0.), ..DAffine3::from_scale(dvec3(1., -1., 1.)) }]);
+    near(&cut(&copies, [0., 0., 1.], 19.)["area"], 2. * want);
 }
 
 fn outlines(folder: &Path) {
@@ -395,6 +427,13 @@ fn awkward_shapes(folder: &Path) {
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
 
     // A cylinder with a slanted end: the edge there is a whole ellipse.
+    let weighed = |model: &Model, volume: f64, area: f64| {
+        let mass = mass::of(&|| Ok(common::kernel()), Path::new("changed.step"), model, &|| true).unwrap().remove(0);
+        let (got, got_area) = (mass.solid.clone().unwrap().volume, mass.area.clone().unwrap());
+        eprintln!("volume {got} instead of {volume}, area {got_area} instead of {area}, {:?} {}", mass.basis, std::fs::read_to_string(model.exact.as_ref().unwrap().with_extension("mass")).unwrap());
+        // As for areas below: what is called exact is right to 1e-5, because of how OCCT stores slanted outlines.
+        assert!(mass.basis != Basis::Exact || (got / volume - 1.).abs().max((got_area / area - 1.).abs()) < 1e-5, "volume {got} instead of {volume}, area {got_area} instead of {area}");
+    };
     let half = "0.7071067811865476";
     let slanted = changed("cylinder.step", &[
         ("#53 = CIRCLE('',#54,5.);", "#53 = ELLIPSE('',#54,7.0710678118654755,5.);"),
@@ -413,6 +452,8 @@ fn awkward_shapes(folder: &Path) {
     // OCCT brings the slanted outline onto the round side with a small error. What is called exact is right to 1e-5.
     let pi = std::f64::consts::PI;
     areas.iter().zip([25. * pi, 25. * pi * 2f64.sqrt(), 200. * pi]).for_each(|(got, want)| assert!((got / want - 1.).abs() < 1e-5, "{got} instead of {want}"));
+
+    weighed(&slanted, 500. * pi, pi * (25. + 25. * 2f64.sqrt() + 200.));
 
     // A block with a zigzag side, as a spline with corners. OCCT's areas can be wrong there, and it does not say so.
     // What we call exact must be right.
@@ -438,6 +479,8 @@ fn awkward_shapes(folder: &Path) {
     for (got, want) in all.iter().zip([170., 170., 300., 300., 600., folded_side]) {
         assert!(got.basis != Basis::Exact || (got.amount / want - 1.).abs() < 1e-5, "{got:?} instead of {want}");
     }
+
+    weighed(&folded, 5100., 2. * 170. + 2. * 300. + 600. + folded_side);
 
     // Its mirror image at x = 30: the tip is at x = 25, and still on top.
     let mut pair = slanted.clone();

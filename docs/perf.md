@@ -9,19 +9,97 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
-## Step 6a: volume and center of mass (2026-12-24, not finished)
+## Step 6a: 20 questions for each tool (2026-12-24)
 
-The kernel command `mass`, once for each unique body, all faces on 16 threads. The answer is then kept beside the cached model. **One run each, and the areas were not worked out**, because of a mistake that is fixed but not measured again. Areas will make it slower.
+An AI (Claude Haiku 5.5) answers 20 questions with known answers about the generated models, in one session. Three of them cannot be answered from the file. It has either our MCP server, or Ottogeo 0.10.1, or one picture of 512 px for each model. Three sessions for each. Tokens and seconds are the median. "New" tokens are those that are not in the cache of the AI's provider, "read" is everything it got to see over all turns. Up to four sessions ran side by side, so the seconds are only good for a rough comparison.
 
-| Model | Unique bodies | Volumes, ms | Largest difference between precision 1e-6 and 1e-9 |
-|---|---|---|---|
-| KR600_R2830-4.stp | 60 | 1986 | 3.1e-6 |
-| RC_Buggy_2_front_suspension.stp | 91 | 1763, and 2443 in a second run | 3.2e-6 |
-| bodies_1000_unique.step | 1000 | 450 | |
-| 11752.stp | 1 | 378 | 1.9e-7 |
-| Ventilator.stp | 1 | 315 | 3.7e-5 |
-| as1-oc-214.stp | 5 | 74 | 4.7e-9 |
-| The NIST files | | 35 to 370 | 5.6e-5 in `nist_ctc_02_asme1_ap203` |
+| Tool | | Right, of 20 | Tokens new | read | written | Seconds |
+|---|---|---|---|---|---|---|
+| `inspect` | **SkimViewer** | **20, 20, 20** | 15,263 | 32,623 | 3,750 | 16 |
+| | Ottogeo | 17, 17, 18 | 12,888 | 57,737 | 4,557 | 21 |
+| | picture | 5, 5, 5 | 6,159 | 9,529 | 2,767 | 13 |
+| `find` | **SkimViewer** | **20, 20, 20** | 13,795 | 63,930 | 6,195 | 31 |
+| | Ottogeo | 20, 20, 20 | 26,382 | 69,238 | 11,239 | 53 |
+| | picture | 7, 7, 7 | 3,797 | 7,219 | 2,315 | 13 |
+| `measure` | **SkimViewer** | **20, 20, 20** | 17,299 | 58,107 | 6,640 | 27 |
+| | Ottogeo | 20, 20, 20 | 41,624 | 113,256 | 12,373 | 54 |
+| | picture | 3, 3, 3 | 6,678 | 10,185 | 1,670 | 8 |
+| `section` | **SkimViewer** | **20, 20, 20** | 12,154 | 47,755 | 4,163 | 18 |
+| | Ottogeo | 20, 20, 20 | 35,368 | 123,655 | 21,741 | 94 |
+| | picture | 3, 3, 3 | 5,244 | 8,761 | 1,425 | 9 |
+| `check` | **SkimViewer** | **20, 20, 20** | 11,265 | 46,876 | 4,238 | 19 |
+| | Ottogeo | 20, 20, 19 | 25,591 | 125,095 | 9,085 | 41 |
+| | picture | 3, 3, 3 | 5,880 | 9,527 | 1,706 | 9 |
+| `render` | **SkimViewer** | **20, 20, 20** | 17,625 | 93,481 | 7,915 | 38 |
+| | Ottogeo | 15, 14, 14 | 19,347 | 59,675 | 9,362 | 43 |
+| | picture | 11, 12, 12 | 4,807 | 8,360 | 5,324 | 28 |
+| `diff` | **SkimViewer** | **20, 20, 20** | 11,412 | 46,000 | 4,050 | 20 |
+| | Ottogeo | 19, 19, 19 | 26,684 | 104,711 | 6,988 | 35 |
+| | picture | 8, 5, 8 | 3,419 | 7,063 | 2,291 | 13 |
+
+- **Every tool stays**: each one is far more accurate than the picture
+- **"Not available" was right in all 63 sessions.** No way made an AI invent a material, a tolerance or a name
+- **Limits of this test:** we wrote the questions, about small models that we made ourselves, for the seven tools that we have. The `render` questions ask about colors and places, which Ottogeo has no tool for. Its strength, tolerances stored in the file, is not asked about, because these models have none
+- **An earlier version got 15 and then 20 of 20 for `render`, and 19 and 20 for `diff`.** The colors were hard to find, and "Author" passed for a person's name. Both are changed
+- To repeat: `python benchmarks/questions.py target/release/skimview.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
+
+## Step 6a: names for holes, fillets, chamfers and pockets (2026-12-24)
+
+Counts after every kind was looked at in pictures, one color for each. "Unknown" are curved faces that no rule fits, and nearly all of them are the outsides of pins, shafts and bosses.
+
+| Model | Through holes | Blind holes | Pockets | Fillets | Chamfers | Unknown |
+|---|---|---|---|---|---|---|
+| KR600_R2830-4.stp | 83 | 70 | 8 | 543 | 6 | 845 |
+| RC_Buggy_2_front_suspension.stp | 218 | 114 | 53 | 2,564 | 350 | 2,696 |
+| 11752.stp | 91 | 2 | | 104 | 12 | 326 |
+| as1-oc-214.stp | 22 | | | | | 13 |
+| Ventilator.stp | 1 | | 1 | 40 | | 42 |
+| face_recognition_sample_part.stp | | | 1 | 5 | | 1 |
+| nist_ctc_02_asme1_rc.stp | 10 | 74 | 3 | 128 | | 35 |
+| nist_ctc_04_asme1_rd.stp | 34 | 22 | 6 | 158 | | 23 |
+| nist_ftc_08_asme1_rc.stp | 20 | | 3 | 132 | | 14 |
+| nist_ftc_10_asme1_rb.stp | 22 | 8 | 1 | 104 | | 7 |
+
+- **The same part exported as AP203 and by its own program gives the same counts**, for all five NIST parts that we have in both. The first draft had 104 unnamed drill tips in one of them, because that export cuts every hole in two halves
+- **Known limit:** smooth waves meet the rule for fillets, such as the ribs of the hoses of `KR600` and the wavy back of `nist_ftc_10`
+
+## Step 6a: the analysis commands (2026-12-24)
+
+Whole program of the CLI from start to exit, model and volumes already in the cache. Median of 5 runs, the commands take turns, nothing else running. Over MCP the start of the program and the loading fall away, which is 15 to 60 ms of each.
+
+| ms | KR600 | RC_Buggy | 11752 | Ventilator | as1 | 10,000 screws | 1,000 different bodies |
+|---|---|---|---|---|---|---|---|
+| `inspect` | 39 | 54 | 34 | 23 | 17 | 29 | 66 |
+| `find`, all holes by name | 38 | 52 | 34 | 23 | 16 | 27 | 67 |
+| `find`, neighbors of a face | 29 | 34 | 28 | 21 | 16 | 26 | 55 |
+| `measure`, one face with thickness | 34 | 40 | 61 | 52 | 16 | 26 | 53 |
+| `check`, volume of a body | 28 | 34 | 19 | 18 | 16 | 27 | 55 |
+| `diff` with itself | 62 | 98 | 54 | 31 | 19 | 54 | 119 |
+| `section` across z | 507 | **1699** | 238 | 397 | 16 | 257 | **2932** |
+| `section` across x | 955 | 323 | 201 | 188 | 89 | | 58 |
+
+- **`section` is the slow one**, because the kernel starts, reads the exact shapes and works out the outline of every round body. `as1` across z cuts only flat walls and needs no kernel. If only flat walls are cut, the triangles give the exact answer
+- **The first `inspect` of a new file** also loads it and works out all volumes: 7.4 s for `KR600`, 6.4 s for `RC_Buggy`, 4.6 s for the 1,000 bodies, 1.5 s for `Ventilator`
+- **Length of the answers:** `inspect` has 0.6 to 1.8 KB for every file, also for 10,000 bodies. The target is 2 KB. In tokens see `docs/benchmarks.md`
+- **Naming holes, fillets and so on** takes 20 to 23 ms for the 1,018 faces of `11752`, 11 to 18 ms for the 4,123 and 5,744 faces of `KR600` and `RC_Buggy`, 1 to 12 ms for the NIST parts. It is part of the times above
+- This run found that `diff` of `KR600` with itself named 3 changed bodies: those with faces that cannot be shown. Fixed, and tested
+
+## Step 6a: volume, area and center of mass (2026-12-24)
+
+The kernel command `mass`, once for each unique body, all faces on 16 threads. The answer is then kept beside the cached model, so this is paid once for each file. One run each.
+
+| Model | Unique bodies | Volumes and areas, ms | Volumes alone, ms | Largest difference between precision 1e-6 and 1e-9 |
+|---|---|---|---|---|
+| KR600_R2830-4.stp | 60 | 3955 | 1986 | 3.1e-6 |
+| RC_Buggy_2_front_suspension.stp | 91 | 2992 | 1763, and 2443 in a second run | 3.2e-6 |
+| bodies_1000_unique.step | 1000 | 667 | 450 | |
+| 11752.stp | 1 | 582 | 378 | 1.9e-7 |
+| Ventilator.stp | 1 | 515 | 315 | 3.7e-5 |
+| as1-oc-214.stp | 5 | 64 | 74 | 4.7e-9 |
+| The NIST files | | 37 to 647 | 35 to 370 | 5.6e-5 in `nist_ctc_02_asme1_ap203` |
+
+- **Areas against the sum of the faces' own areas**, all STEP files: within 1e-7, and 1.5e-6 for one body of `RC_Buggy`, as long as none of its faces is marked as rough. If one is, up to 2.2e-3 apart (`as1`), and the new value is the right one: the rod, the nut and the bolt of `as1` worked out by hand are 6440.265, 747.168 and 1562.942 mm², the same as here to every digit, and `spline_cylinder` is right to 1.7e-7. **A single rough face can be 1.3 % off** (174.358 instead of 176.715 mm² for the head of the bolt). It is marked "sampled", and `check` allows for 3 %
+- **Awkward shapes with known sizes**, made in the kernel test: a cylinder with a slanted end is off by 2.0e-6 in volume and 2.3e-6 in area, and is called exact. That is why "exact" promises 1e-5 and not 1e-6. On a block with a zigzag side the two precisions disagree by 4 %, and it is marked as sampled
 
 - **Against known sizes:** the generated models are right to 6e-13, and `spline_cylinder` to 1.4e-7. The target is 1e-6
 - **Against a precision of 1e-11**, on 8 files: where the two results agree to 1e-5, the careful one is right to 2e-7. `nist_ctc_02_asme1_ap203` does not agree, and is off by 7.1e-5

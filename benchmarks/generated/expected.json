@@ -178,6 +178,207 @@
     ],
     "hole_diameter_mm": 0.04
   },
+  "features.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 42,
+    "envelope_mm": [
+      100,
+      60,
+      28
+    ],
+    "volume_mm3": 114540.06937616567,
+    "features": [
+      {
+        "feature": "through hole",
+        "count": 1,
+        "diameter": 8,
+        "depth": 20,
+        "at": [
+          -35,
+          -15,
+          20
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 6,
+        "depth": 10,
+        "tip_angle_degrees": 118,
+        "at": [
+          -15,
+          -15,
+          20
+        ]
+      },
+      {
+        "feature": "through hole",
+        "count": 1,
+        "diameter": 6,
+        "depth": 20,
+        "counterbore_diameter": 12,
+        "counterbore_depth": 5,
+        "at": [
+          10,
+          -15,
+          20
+        ]
+      },
+      {
+        "feature": "through hole",
+        "count": 1,
+        "diameter": 5,
+        "depth": 20,
+        "countersink_diameter": 10,
+        "countersink_angle_degrees": 90,
+        "at": [
+          -38,
+          10,
+          20
+        ]
+      },
+      {
+        "feature": "pocket",
+        "count": 1,
+        "length": 20,
+        "width": 12,
+        "depth": 6,
+        "at": [
+          25,
+          12,
+          14
+        ]
+      },
+      {
+        "feature": "pocket",
+        "count": 1,
+        "length": 16,
+        "width": 12,
+        "depth": 8,
+        "at": [
+          2,
+          14,
+          12
+        ]
+      },
+      {
+        "feature": "chamfer",
+        "count": 1,
+        "leg": 3,
+        "angle_degrees": 45
+      },
+      {
+        "feature": "fillet",
+        "count": 1,
+        "radius": 5
+      },
+      {
+        "feature": "fillet",
+        "count": 4,
+        "radius": 3
+      },
+      {
+        "feature": "fillet",
+        "count": 8,
+        "radius": 1
+      }
+    ]
+  },
+  "features_v2.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 41,
+    "envelope_mm": [
+      100,
+      60,
+      28
+    ],
+    "volume_mm3": 114267.60625207858,
+    "changes_from": "features.step",
+    "changed_features": [
+      [
+        "through hole",
+        {
+          "diameter": 8,
+          "depth": 20
+        },
+        {
+          "diameter": 9,
+          "depth": 20
+        }
+      ],
+      [
+        "pocket",
+        {
+          "length": 20,
+          "width": 12,
+          "depth": 6
+        },
+        {
+          "length": 20,
+          "width": 12,
+          "depth": 7
+        }
+      ]
+    ]
+  },
+  "halves.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 27,
+    "envelope_mm": [
+      40,
+      40,
+      20
+    ],
+    "volume_mm3": 30567.017007383267,
+    "features": [
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 6,
+        "depth": 10,
+        "tip_angle_degrees": 118,
+        "at": [
+          -12,
+          0,
+          20
+        ]
+      },
+      {
+        "feature": "pocket",
+        "count": 1,
+        "length": 20,
+        "width": 10,
+        "depth": 6,
+        "at": [
+          6,
+          0,
+          14
+        ]
+      },
+      {
+        "feature": "fillet",
+        "count": 12,
+        "radius": 2
+      }
+    ]
+  },
+  "nested_assembly_colors_v2.step": {
+    "bodies": 7,
+    "unique_bodies": 2,
+    "volume_mm3": 3942.477796076938,
+    "envelope_mm": [
+      80,
+      47,
+      20
+    ],
+    "changes_from": "nested_assembly_colors.step",
+    "added": [
+      "pin on its own"
+    ]
+  },
   "nested_assembly_colors.step": {
     "bodies": 6,
     "unique_bodies": 2,

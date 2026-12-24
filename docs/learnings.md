@@ -20,6 +20,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
 - **A `BRepGProp_Domain` can be walked along once.** The volume used it up, and the area with the same one was 0, without an error. Give each calculation its own (`masses` in `exact.cpp`)
+- **A volume can be exact in every digit that is compared, and still be 2e-6 off.** On a cylinder with a slanted end, 1e-6 and 1e-9 gave the same 16 digits, because OCCT stores the slanted outline on the cylinder as an approximation
 - **OCCT's estimate of a volume's error is far too small**: below 1e-7 for `Ventilator`, where three precisions differ by 3.8e-5. Work it out with 1e-6 and 1e-9 and compare
 - **The smallest distance misses shapes that cross with no edge nearby**, such as two balls. Check for crossing separately (`exact.cpp`)
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
@@ -62,10 +63,22 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Copies are what makes a large mesh expensive.** Not joining a single body before the upload, and sharing the triangles between its two versions, took the peak for 9.5 million triangles from 3.8 to 2.7 GB. Without the check it is 2.0 GB
 - **A file without a color cannot look like its STEP original.** A test compared the two pictures and blamed the mesh. The STEP file simply stated a color. Also compare outlines without edge lines, which are a pixel wide themselves
 
+## Names for holes, fillets and pockets
+
+- **The tip of a cone faces in no direction.** Many programs write a drilled tip as two halves. The seam between them ends in the tip, looked bent, and `nist_ctc_02` had 104 cones without a name in one export and 6 in another. Leave the tip out when comparing directions (`joints` in `features.rs`)
+- **Three rounded edges of the same radius meet in a piece of a ball, which touches the floor in a point and not in an edge.** Whoever walks from face to face along edges does not see it as part of the pocket. With two different radii it is a piece of a ring, which has an edge, so our own test model never showed it
+- **Compare two exports of the same part.** Different counts are a mistake that nobody has to know the right answer for
+
 ## AI and MCP
 
+- **An assistant without its tools looks like a bad tool.** A wrong path kept Ottogeo's server from starting, and the session answered "not available" 20 times and scored 3 of 20. Check in the first line of the session that the server is connected (`benchmarks/questions.py`)
+- **One session proves little.** The same program got 15 and then 20 of 20 for `render`. Ask three times, and read what the assistant did in the worse one: the colors were in the answers, but only in a list that nothing pointed to
+- **"Author" is not a name.** Open CASCADE writes it if nobody gives one, and an AI passed it on as the person who made the change
 - **Numbers with 15 digits are expensive.** Rounding to four places alone makes our `inspect` and `find_faces` answers 16 to 35 % shorter in tokens
 - **A list of bodies does not scale.** 50 bodies cost 6,700 to 12,000 tokens. An AI needs counts and key sizes first, and the list only on request
+- **Cutting a long text can cut off the part that says what is missing.** A list of faces ended in "and 69 more", and a limit of 200 letters for every text removed just that. Whoever makes the list has to keep it short
+- **Trimming zeros needs a look at the decimal point.** 6,000,000 mm³ without decimals became 6. The unit test of the function never asked for 0 decimals
+- **"Equal to the limit" is only good news for an exact value.** `check` let a diameter from a spline pass, because it was equal to its limit to the last digit. Nobody knows that of an approximation
 - **JSON errors from serde quote the text that did not fit.** Text from a stranger's file would then reach the AI as part of our message. Give the line and column only
 - **What a file states can be a default that nobody chose.** The NIST files give a density of 1000 kg/m³ next to a volume and a mass of 0, and `RC_Buggy` has a density of 1.0 without a unit. Say where a value comes from, and ignore one without a proper unit
 - **clap 4: a list of positional arguments that may start with "-" swallows the options after it.** `measure FILE ID --json` lost its `--json`. Use one field for each argument
@@ -75,6 +88,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 ## Testing and measuring
 
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
+- **An expected value that was estimated is no expected value.** The test plate was said to have 44 faces and has 42. Count by hand from the construction, by type of face, before changing the number
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
 - **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px

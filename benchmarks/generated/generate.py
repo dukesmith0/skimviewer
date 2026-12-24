@@ -164,31 +164,62 @@ single("tiny.step", cq.Workplane().box(0.1, 0.1, 0.1).faces(">Z").workplane().ho
 # --- Features: one of each kind, all of them reaching the top at z = 20 -----------------------------
 tip = 3 / math.tan(math.radians(59))  # of a 118 degree drill
 at = lambda x, y, z=20: cq.Workplane("XY", origin=(x, y, z))
-plate = (cq.Workplane().box(100, 60, 20, centered=(True, True, False))
-         .edges("|Z and >X and >Y").fillet(5).edges("|Z and <X and >Y").chamfer(3)
-         .cut(at(-35, -15).circle(4).extrude(-20))
-         .cut(at(-15, -15).circle(3).extrude(-10))
-         .cut(cq.Workplane(obj=cq.Solid.makeCone(3, 0, tip, cq.Vector(-15, -15, 10), cq.Vector(0, 0, -1))))
-         .cut(at(10, -15).circle(3).extrude(-20)).cut(at(10, -15).circle(6).extrude(-5))
-         .cut(at(-38, 10).circle(2.5).extrude(-20))
-         .cut(cq.Workplane(obj=cq.Solid.makeCone(5, 2.5, 2.5, cq.Vector(-38, 10, 20), cq.Vector(0, 0, -1))))
-         .cut(at(25, 12).rect(20, 12).extrude(-6))
-         .union(at(-20, 15).circle(5).extrude(8))
-         .cut(at(35, -15, 22).sphere(6)))
-single("features.step", plate, "plate with features",
-       faces=26, envelope_mm=[100, 60, 28],
+soft = (at(2, 14).rect(16, 12).extrude(-8).edges("|Z").fillet(3).faces("<Z").edges().fillet(1))  # a pocket without sharp corners
+def make_plate(hole=4, deep=6, dimple=True):
+    plate = (cq.Workplane().box(100, 60, 20, centered=(True, True, False))
+             .edges("|Z and >X and >Y").fillet(5).edges("|Z and <X and >Y").chamfer(3)
+             .cut(at(-15, -15).circle(3).extrude(-10))
+             .cut(cq.Workplane(obj=cq.Solid.makeCone(3, 0, tip, cq.Vector(-15, -15, 10), cq.Vector(0, 0, -1))))
+             .cut(at(10, -15).circle(3).extrude(-20)).cut(at(10, -15).circle(6).extrude(-5))
+             .cut(at(-38, 10).circle(2.5).extrude(-20))
+             .cut(cq.Workplane(obj=cq.Solid.makeCone(5, 2.5, 2.5, cq.Vector(-38, 10, 20), cq.Vector(0, 0, -1))))
+             .cut(at(25, 12).rect(20, 12).extrude(-deep)).cut(soft)
+             .union(at(-20, 15).circle(5).extrude(8)))
+    if dimple:
+        plate = plate.cut(at(35, -15, 22).sphere(6))
+    for side in (-1, 1):  # many programs store a hole as two halves
+        half = at(-35, -15).circle(hole).extrude(-20).intersect(cq.Workplane().box(20, 20, 60).translate((-35 + 10 * side, -15, 10)))
+        plate = plate.cut(half, clean=False)
+    return plate
+
+soft_area, soft_around = 16 * 12 - (4 - PI) * 9, 32 + 6 * PI
+soft_volume = 8 * soft_area - soft_around * (1 - PI / 4) + PI * (5 / 3 - PI / 2)  # less the fillet at its floor
+single("features.step", make_plate(), "plate with features",
+       faces=42, envelope_mm=[100, 60, 28],  # 19 planes, 16 cylinders, 2 cones, 4 tori, 1 sphere
        volume_mm3=100 * 60 * 20 - 25 * (1 - PI / 4) * 20 - 4.5 * 20 - PI * 16 * 20 - PI * 9 * (10 + tip / 3)
        - PI * (9 * 20 + 27 * 5) - PI * (6.25 * 20 + 2.5 * (25 + 12.5 + 6.25) / 3 - 6.25 * 2.5) - 20 * 12 * 6
-       + PI * 25 * 8 - PI * 16 * 14 / 3,
-       features={"through hole": {"diameter_mm": 8, "depth_mm": 20, "at_mm": [-35, -15]},
-                 "blind hole": {"diameter_mm": 6, "depth_mm": 10, "at_mm": [-15, -15]},
-                 "counterbored hole": {"diameter_mm": 6, "counterbore_mm": [12, 5], "depth_mm": 20, "at_mm": [10, -15]},
-                 "countersunk hole": {"diameter_mm": 5, "countersink_mm": [10, 90], "depth_mm": 20, "at_mm": [-38, 10]},
-                 "pocket": {"size_mm": [20, 12], "depth_mm": 6, "at_mm": [25, 12]},
-                 "boss": {"diameter_mm": 10, "height_mm": 8, "at_mm": [-20, 15]},
-                 "fillet": {"radius_mm": 5, "at_mm": [45, 25]},
-                 "chamfer": {"width_mm": 3 * math.sqrt(2), "at_mm": [-48.5, 28.5]},
-                 "unknown": {"type": "sphere", "radius_mm": 6, "at_mm": [35, -15]}})
+       - soft_volume + PI * 25 * 8 - PI * 16 * 14 / 3,
+       features=[  # the fields as the CLI gives them, in mm and degrees
+           {"feature": "through hole", "count": 1, "diameter": 8, "depth": 20, "at": [-35, -15, 20]},
+           {"feature": "blind hole", "count": 1, "diameter": 6, "depth": 10, "tip_angle_degrees": 118, "at": [-15, -15, 20]},
+           {"feature": "through hole", "count": 1, "diameter": 6, "depth": 20, "counterbore_diameter": 12, "counterbore_depth": 5, "at": [10, -15, 20]},
+           {"feature": "through hole", "count": 1, "diameter": 5, "depth": 20, "countersink_diameter": 10, "countersink_angle_degrees": 90, "at": [-38, 10, 20]},
+           {"feature": "pocket", "count": 1, "length": 20, "width": 12, "depth": 6, "at": [25, 12, 14]},
+           {"feature": "pocket", "count": 1, "length": 16, "width": 12, "depth": 8, "at": [2, 14, 12]},
+           {"feature": "chamfer", "count": 1, "leg": 3, "angle_degrees": 45},
+           {"feature": "fillet", "count": 1, "radius": 5},
+           {"feature": "fillet", "count": 4, "radius": 3},
+           {"feature": "fillet", "count": 8, "radius": 1}])
+
+# The same plate after somebody has worked on it, for the comparison of two versions
+single("features_v2.step", make_plate(hole=4.5, deep=7, dimple=False), "plate with features",
+       faces=41, envelope_mm=[100, 60, 28],
+       volume_mm3=expected["features.step"]["volume_mm3"] - PI * (4.5**2 - 16) * 20 - 20 * 12 + PI * 16 * 14 / 3,
+       changes_from="features.step", changed_features=[["through hole", {"diameter": 8, "depth": 20}, {"diameter": 9, "depth": 20}],
+                                                      ["pocket", {"length": 20, "width": 12, "depth": 6}, {"length": 20, "width": 12, "depth": 7}]])
+
+# As many programs write it: a drilled hole in two halves, also its tip, and a pocket whose corners are pieces of a ball
+halves = (cq.Workplane().box(40, 40, 20, centered=(True, True, False))
+          .cut(at(6, 0).rect(20, 10).extrude(-6).edges("|Z or <Z").fillet(2)))
+drill = at(-12, 0).circle(3).extrude(-10).union(cq.Workplane(obj=cq.Solid.makeCone(3, 0, tip, cq.Vector(-12, 0, 10), cq.Vector(0, 0, -1))))
+for side in (-1, 1):
+    halves = halves.cut(drill.intersect(cq.Workplane().box(20, 20, 60).translate((-12 + 10 * side, 0, 10))), clean=False)
+single("halves.step", halves, "block in halves",
+       faces=6 + 4 + 17, envelope_mm=[40, 40, 20],  # the pocket: floor, 4 walls, 4 + 4 fillets, 4 corners
+       volume_mm3=40 * 40 * 20 - PI * 9 * (10 + tip / 3) - 4 * (200 - (4 - PI) * 4) - (2 * 96 + 44 * PI + 16 * PI / 3),
+       features=[{"feature": "blind hole", "count": 1, "diameter": 6, "depth": 10, "tip_angle_degrees": 118, "at": [-12, 0, 20]},
+                 {"feature": "pocket", "count": 1, "length": 20, "width": 10, "depth": 6, "at": [6, 0, 14]},
+                 {"feature": "fillet", "count": 12, "radius": 2}])
 
 # --- Tree, names, colors, nested and rotated instances ----------------------------------------
 d = Doc()
@@ -201,6 +232,12 @@ d.place(sub, pin, x=10, z=2.5, name="pin right")
 d.place(top, sub, name="straight")
 d.place(top, sub, x=60, rot_z=90, name="rotated 90")
 d.save("nested_assembly_colors.step")
+# With one more pin
+d.place(top, pin, y=-30, name="pin on its own")
+d.save("nested_assembly_colors_v2.step")
+expected["nested_assembly_colors_v2.step"] = {
+    "bodies": 7, "unique_bodies": 2, "volume_mm3": 2 * 1500 + 5 * PI * 4 * 15, "envelope_mm": [80, 47, 20],
+    "changes_from": "nested_assembly_colors.step", "added": ["pin on its own"]}
 expected["nested_assembly_colors.step"] = {
     "bodies": 6, "unique_bodies": 2, "volume_mm3": 2 * (1500 + 2 * PI * 4 * 15),
     "tree": {"top assembly": {"straight": ["bracket 1", "pin left", "pin right"],

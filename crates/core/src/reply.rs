@@ -30,6 +30,11 @@ pub fn rounded(value: f64, decimals: usize) -> f64 {
     number(value, decimals).parse().unwrap_or(value)
 }
 
+/// Seven digits that count. Even an exact value is not always good for more.
+pub fn short(value: f64) -> f64 {
+    rounded(value, (6 - value.abs().log10().floor().clamp(-9., 6.) as i32) as usize)
+}
+
 pub fn cut(text: &str, letters: usize) -> String {
     match text.char_indices().nth(letters) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -40,6 +45,7 @@ pub fn cut(text: &str, letters: usize) -> String {
 /// "b1-b4, b9" or "b2.f1-f6, b2.f9", from IDs in order. Bodies and faces are not mixed.
 pub fn ranges(ids: &[Id]) -> String {
     const MOST: usize = 20;
+    const LONGEST: usize = LONGEST_TEXT - 40; // so that the end, which says what is missing, is never cut off
     let next = |a: &Id, b: &Id| match (*a, *b) {
         (Id::Body(a), Id::Body(b)) => a + 1 == b,
         (Id::Face(a, f), Id::Face(b, g)) => a == b && f + 1 == g,
@@ -48,7 +54,7 @@ pub fn ranges(ids: &[Id]) -> String {
     let mut out = String::new();
     let mut named = 0;
     for (i, run) in ids.chunk_by(next).enumerate() {
-        if i == MOST {
+        if i == MOST || out.len() > LONGEST {
             write!(out, " and {} more", ids.len() - named).expect("a string takes everything");
             break;
         }
@@ -61,6 +67,23 @@ pub fn ranges(ids: &[Id]) -> String {
         }
     }
     out
+}
+
+/// The other way round: "b3", or some in a row as `ranges` writes them, such as "b1-b4" or "b2.f1-f6".
+pub fn several(text: &str) -> Result<Vec<Id>, String> {
+    const MOST: u32 = 100_000; // two short numbers must not ask for all of the memory
+    let Some((first, last)) = text.split_once('-') else { return Ok(vec![text.parse()?]) };
+    let first: Id = first.parse()?;
+    let last: Id = if last.starts_with('f') { format!("b{}.{last}", first.body() + 1).parse()? } else { last.parse()? };
+    let (from, to) = match (first, last) {
+        (Id::Body(a), Id::Body(b)) => (a, b),
+        (Id::Face(a, f), Id::Face(b, g)) if a == b => (f, g),
+        _ => return Err(format!("\"{text}\" is not a range. Ranges look like b1-b4 or b2.f1-f6")),
+    };
+    if to < from || to - from >= MOST {
+        return Err(format!("\"{text}\" goes from a higher to a lower number, or is too long"));
+    }
+    Ok((from..=to).map(|n| if let Id::Face(b, _) = first { Id::Face(b, n) } else { Id::Body(n) }).collect())
 }
 
 #[cfg(test)]
@@ -76,6 +99,7 @@ mod tests {
         let mut value = json!([628.31853071, 0.1 + 0.2, 33.3333333333]);
         shorten(&mut value, 6);
         assert_eq!(value.to_string(), "[628.318531,0.3,33.333333]");
+        assert_eq!([6e6, 12_345_678.9, 1234.56789, -0.000123456789, 0.].map(short), [6e6, 12_345_679., 1234.568, -0.0001234568, 0.]);
     }
 
     #[test]
@@ -92,6 +116,14 @@ mod tests {
         assert_eq!(ranges(&bodies(&[0, 1, 2, 3, 8, 10, 11])), "b1-b4, b9, b11-b12");
         assert_eq!(ranges(&[Id::Face(1, 0), Id::Face(1, 1), Id::Face(1, 2), Id::Face(2, 3)]), "b2.f1-f3, b3.f4");
         assert_eq!(ranges(&[]), "");
+        for text in ["b1-b4", "b2.f1-f3", "b9", "b2.f7", "b1.e3"] {
+            assert_eq!(ranges(&several(text).unwrap()), text);
+        }
+        for bad in ["b4-b1", "b1-b2.f3", "b1.f1-b2.f3", "b1-b4000000000", "b1.e1-e3", "b1-", "-b1", "b1-b2-b3", "f1-f2"] {
+            assert!(several(bad).is_err(), "{bad}");
+        }
         assert!(ranges(&(0..100).map(|n| Id::Body(n * 2)).collect::<Vec<_>>()).ends_with("b39 and 80 more"));
+        let long = ranges(&(0..100).map(|n| Id::Face(12_344, 1_000_000 + n * 2)).collect::<Vec<_>>());
+        assert!(long.ends_with(" more") && long.len() < LONGEST_TEXT, "{long}");
     }
 }

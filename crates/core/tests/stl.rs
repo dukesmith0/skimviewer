@@ -39,7 +39,7 @@ fn masses(model: &Model) -> Vec<Mass> {
 }
 
 fn summary(model: &Model) -> serde_json::Value {
-    inspect::summary(model, &Scene::of(model), &Matter { masses: &masses(model), density: None })
+    inspect::summary(model, &Scene::of(model), &Matter { masses: &masses(model), features: &[], density: None })
 }
 
 fn block() -> Vec<u8> {

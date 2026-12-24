@@ -2,9 +2,10 @@
 //! where none fits. All of this is in the body's own coordinates, so a mirrored copy gives the same.
 
 use crate::measure::Basis;
-use crate::model::{Edge, FACE_KINDS, FACE_REVERSED, Face, Geometry, RECOGNIZED};
+use crate::model::{Edge, FACE_KINDS, FACE_REVERSED, Face, Geometry, Model, RECOGNIZED};
 use glam::DVec3;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Of the material at an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,11 +69,14 @@ pub fn joints(g: &Geometry) -> Vec<Option<Joint>> {
     }
     let starts: HashMap<usize, [u32; 3]> = places.iter().map(|(key, i)| (*i, key[0].min(key[1]))).collect();
     for (f, face) in (0..).zip(g.faces()) {
+        // The tip of a cone faces in no direction.
+        let tip = |p: DVec3| FACE_KINDS[face.kind as usize] == "cone" && (p + g.origin() - DVec3::from(face.origin)).cross(DVec3::from(face.axis)).length() < 1e-4 + 1e-6 * p.length();
         for triangle in triangles(g, face) {
             for (a, b) in [(0, 1), (1, 2), (2, 0)] {
                 let [from, to] = [triangle[a], triangle[b]].map(|i| bits(g.positions()[i as usize]));
                 if let Some(&place) = places.get(&[from, to]) {
-                    let normal = [triangle[a], triangle[b]].map(|i| wide(g.normals()[i as usize])).iter().sum::<DVec3>();
+                    let ends = [triangle[a], triangle[b]].into_iter().filter(|i| !tip(wide(g.positions()[*i as usize])));
+                    let normal = ends.map(|i| wide(g.normals()[i as usize])).sum::<DVec3>();
                     found[place].push((f, starts[&place] == from, normal.normalize_or_zero()));
                 }
             }
@@ -104,11 +108,11 @@ fn edges_of<'a>(g: &'a Geometry, face: &Face) -> &'a [u32] {
     &g.face_edges()[face.first_edge as usize..][..face.edge_count as usize]
 }
 
-fn triangles<'a>(g: &'a Geometry, face: &Face) -> &'a [[u32; 3]] {
+pub fn triangles<'a>(g: &'a Geometry, face: &Face) -> &'a [[u32; 3]] {
     g.indices()[face.first_index as usize..][..face.index_count as usize].as_chunks::<3>().0
 }
 
-fn wide(v: [f32; 3]) -> DVec3 {
+pub fn wide(v: [f32; 3]) -> DVec3 {
     DVec3::from(v.map(f64::from))
 }
 
@@ -285,7 +289,7 @@ impl Body<'_> {
 }
 
 /// Puts everything that is connected into one group. Returns the group of each.
-fn connected(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) -> Vec<usize> {
+pub fn connected(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) -> Vec<usize> {
     fn root(of: &mut [usize], mut i: usize) -> usize {
         while of[i] != i {
             of[i] = of[of[i]];
@@ -299,6 +303,23 @@ fn connected(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) -> V
         of[a.max(b)] = a.min(b);
     }
     (0..count).map(|i| root(&mut of, i)).collect()
+}
+
+/// Of every unique body.
+pub fn of(model: &Model) -> Vec<Vec<Feature>> {
+    let bodies = &model.geometry;
+    if model.structure.mesh {
+        return vec![vec![]; bodies.len()];
+    }
+    let next = AtomicUsize::new(0);
+    let work = || std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < bodies.len())).map(|i| (i, bodies[i].as_ref().map_or(vec![], find))).collect::<Vec<_>>();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(bodies.len());
+    let mut all: Vec<_> = std::thread::scope(|scope| {
+        let others: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        others.into_iter().flat_map(|t| t.join().expect("no panic")).collect()
+    });
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, found)| found).collect()
 }
 
 /// All holes, fillets, chamfers and pockets of a body, and the curved faces that are none of them.
@@ -336,9 +357,7 @@ pub fn find(g: &Geometry) -> Vec<Feature> {
             rounds.push(round);
         }
     }
-    for i in 0..rounds.len() {
-        rounds[i].turn = body.turn(&rounds[i]);
-    }
+    rounds.iter_mut().for_each(|r| r.turn = body.turn(r));
 
     let mut out = Vec::new();
     let mut named = vec![false; count];
@@ -604,6 +623,9 @@ fn pocket(body: &Body, rounds: &[Round], round_of: &[Option<usize>], bored: &[bo
     if walls.len() + corners.len() < 2 {
         return None;
     }
+    // Between two rounded edges there can be a piece of a ball, which touches the floor in one point only.
+    let balls: Vec<u32> = corners.iter().flat_map(|c| body.beside(*c)).filter(|b| b.2.bend == Bend::Tangent && round(b.0).is_some_and(|r| r.inside && r.kind == "sphere")).map(|b| b.0).collect();
+    corners.extend(balls);
     let beyond: Vec<u32> = corners.iter().flat_map(|c| body.beside(*c)).map(|b| b.0).filter(|f| *f != floor && !corners.contains(f)).collect();
     walls.extend(beyond);
     let height = |f: u32| body.points(f).map(|(p, _)| p.dot(normal)).fold(f64::NEG_INFINITY, f64::max);

@@ -1,10 +1,11 @@
 //! What is in a file: a summary that stays short whatever the file holds, and each of its groups in full.
 
+use crate::features::Feature;
 use crate::mass::{self, Mass, Solid};
 use crate::measure::{Basis, scale};
 use crate::model::{FACE_KINDS, Id, Model};
 use crate::render::Scene;
-use crate::reply::{cut, ranges, rounded, shorten};
+use crate::reply::{cut, ranges, rounded, short, shorten};
 use crate::shot::color;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -12,17 +13,20 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// What `group` can list.
-pub const GROUPS: [&str; 4] = ["parts", "bodies", "radii", "file"];
+pub const GROUPS: [&str; 5] = ["parts", "bodies", "features", "radii", "file"];
+/// What `features` can look for.
+pub const FEATURES: [&str; 5] = ["hole", "fillet", "chamfer", "pocket", "unknown"];
 /// Bytes of a summary as JSON. DESIGN.md allows 2048 for the whole answer, which says a little more.
 const LARGEST: usize = 1700;
 const NAME: usize = 60;
 /// Digits after the point. For orientation, a thousandth of a millimeter is enough.
 const ROUGH: usize = 3;
 
-/// What bodies are made of.
+/// What was worked out about the bodies.
 pub struct Matter<'a> {
-    /// One for each unique body.
+    /// One for each unique body, as are the features.
     pub masses: &'a [Mass],
+    pub features: &'a [Vec<Feature>],
     /// In kg/m³, from whoever asks. Without one, only what the file states counts.
     pub density: Option<f64>,
 }
@@ -65,6 +69,7 @@ fn brief(model: &Model, scene: &Scene, matter: &Matter, entries: usize, letters:
         facts["mesh"]["unreadable"] = json!((model.summary.unreadable > 0).then_some(model.summary.unreadable));
     } else {
         (facts["faces"], facts["radii"]) = (faces(scene), json!(few(&radii)));
+        facts["features_inferred"] = named(scene, matter);
     }
     shorten(&mut facts, ROUGH);
     (facts["envelope"], facts["whole"]) = (around(model, scene), whole(model, scene, matter)); // exact, and they stay that
@@ -79,9 +84,17 @@ pub fn group(model: &Model, scene: &Scene, matter: &Matter, name: &str, range: R
     let mut facts = match name {
         "parts" => some(&parts(model, scene), range, |p| p.full(model, scene)),
         "bodies" => some(&(0..scene.instances.len()).collect::<Vec<_>>(), range, |&b| body(model, scene, matter, b)),
+        "features" => return features(model, scene, matter, None, None, range),
         "radii" if !model.structure.mesh => some(&radii(scene), range, Value::clone),
         "radii" => return Err(crate::stl::NO_FACES.into()),
-        "file" => json!({ "file": model.structure.file }),
+        "file" => {
+            let mut file = model.structure.file.clone();
+            // What Open CASCADE writes if nobody gives a name.
+            if file.author == "Author" {
+                file.author.clear();
+            }
+            json!({ "file": file })
+        }
         _ => return Err(format!("There is no group {name}. Use {}", GROUPS.join(", "))),
     };
     shorten(&mut facts, ROUGH);
@@ -105,10 +118,13 @@ pub fn unit(model: &Model) -> String {
 }
 
 /// The box around everything, also around what the file hides.
-fn around(model: &Model, scene: &Scene) -> Value {
+pub fn corners(model: &Model, scene: &Scene) -> Option<[[f64; 3]; 2]> {
     let measured = || scene.envelope(0).filter(|_| model.structure.mesh).map(|(low, high, _)| [low.to_array(), high.to_array()]);
-    let corners = model.summary.envelope.or_else(measured);
-    corners.map_or(Value::Null, |[low, high]| json!({ "size": std::array::from_fn::<_, 3, _>(|i| rounded(high[i] - low[i], 6)), "low": low.map(|v| rounded(v, 6)), "basis": if model.structure.mesh { Basis::Sampled } else { Basis::Exact }.name() }))
+    model.summary.envelope.or_else(measured)
+}
+
+fn around(model: &Model, scene: &Scene) -> Value {
+    corners(model, scene).map_or(Value::Null, |[low, high]| json!({ "size": std::array::from_fn::<_, 3, _>(|i| rounded(high[i] - low[i], 6)), "low": low.map(|v| rounded(v, 6)), "basis": if model.structure.mesh { Basis::Sampled } else { Basis::Exact }.name() }))
 }
 
 /// The same shape, however often it is placed.
@@ -139,7 +155,10 @@ impl Part {
         // The part's own name is often empty or a number, and the placed one says what it is for. Or the other way round.
         let placed = self.placed.first().map_or("", |id| model.structure.nodes[scene.instances[id.body() as usize].node].name.as_str());
         let name = if part.name.is_empty() { placed } else { &part.name };
-        json!({ "ids": ranges(&self.placed), "name": cut(name, letters), "size": self.size })
+        let mut colors: Vec<u32> = self.placed.iter().map(|id| scene.instances[id.body() as usize].color).collect();
+        colors.dedup();
+        let one = if let [one] = colors[..] { Some(one).filter(|c| *c != 0).map(color) } else { Some("not the same for all".into()) };
+        json!({ "ids": ranges(&self.placed), "name": cut(name, letters), "size": self.size, "color": one })
     }
 
     fn full(&self, model: &Model, scene: &Scene) -> Value {
@@ -162,8 +181,19 @@ impl Part {
     }
 }
 
-/// Of everything together, also what the file hides.
-fn whole(model: &Model, scene: &Scene, matter: &Matter) -> Value {
+/// Volume, area and center, the mass in kg if the density is known, and where the density is from. Without a body, of
+/// everything together, also of what the file hides.
+pub fn weigh(model: &Model, scene: &Scene, matter: &Matter, body: Option<usize>) -> (Mass, Option<f64>, String) {
+    // Without a unit, nothing can be in kg.
+    let mm = model.structure.units() == "mm";
+    if let Some(b) = body {
+        let instance = &scene.instances[b];
+        let mass = matter.masses[instance.body].placed(instance);
+        let stated = mass::density(&model.structure.bodies[instance.body]);
+        let (density, whose) = matter.density.map_or((stated, "stated in the file"), |d| (Some(d), "as you said"));
+        let kg = density.filter(|_| mm).and_then(|d| Some(mass.solid.as_ref().ok()?.volume * d * 1e-9));
+        return (mass, kg, format!("{} kg/m³, {whose}", density.unwrap_or_default()));
+    }
     let all: Vec<Mass> = scene.instances.iter().map(|i| matter.masses[i.body].placed(i)).collect();
     // The first reason, and all that it is true for.
     let missing = |why: &dyn Fn(&Mass) -> Option<String>| {
@@ -179,8 +209,12 @@ fn whole(model: &Model, scene: &Scene, matter: &Matter) -> Value {
     let solid = missing(&|m| m.solid.clone().err()).map_or(Ok(Solid { volume, center }), Err);
     let basis = all.iter().map(|m| m.basis).max().unwrap_or(Basis::Exact);
     let densities: Option<Vec<f64>> = scene.instances.iter().map(|i| matter.density.or_else(|| mass::density(&model.structure.bodies[i.body]))).collect();
-    let kg = densities.map(|d| solids().zip(d).map(|(s, d)| s.volume * d * 1e-9).sum());
-    let mut out = told(model, &Mass { area, solid, basis }, kg, matter.density.map(|d| format!("{d} kg/m³, as you said")).unwrap_or("stated in the file, for each part".into()));
+    let kg = densities.filter(|_| mm && solid.is_ok()).map(|d| solids().zip(d).map(|(s, d)| s.volume * d * 1e-9).sum());
+    (Mass { area, solid, basis }, kg, matter.density.map(|d| format!("{d} kg/m³, as you said")).unwrap_or("stated in the file, for each part".into()))
+}
+
+fn whole(model: &Model, scene: &Scene, matter: &Matter) -> Value {
+    let mut out = told(weigh(model, scene, matter, None));
     if out["mass_kg"].is_null() && out["volume"].is_number() {
         out["mass_kg"] = if model.structure.units() == "mm" { "not available: the file states no density" } else { "not available: the file states no unit" }.into();
     }
@@ -189,24 +223,19 @@ fn whole(model: &Model, scene: &Scene, matter: &Matter) -> Value {
 
 /// One placed body: volume, area, center of mass, and its mass if the density is known.
 pub fn solid(model: &Model, scene: &Scene, matter: &Matter, b: usize) -> Value {
-    let instance = &scene.instances[b];
-    let mass = matter.masses[instance.body].placed(instance);
-    let stated = mass::density(&model.structure.bodies[instance.body]);
-    let (density, whose) = matter.density.map_or((stated, "stated in the file"), |d| (Some(d), "as you said"));
-    let kg = density.and_then(|d| Some(mass.solid.as_ref().ok()?.volume * d * 1e-9));
-    told(model, &mass, kg, format!("{} kg/m³, {whose}", density.unwrap_or_default()))
+    told(weigh(model, scene, matter, Some(b)))
 }
 
-fn told(model: &Model, mass: &Mass, kg: Option<f64>, density: String) -> Value {
-    let or_why = |known: Result<f64, String>| known.map_or_else(|why| json!(format!("not available: {why}")), |v| json!(v));
+fn told((mass, kg, density): (Mass, Option<f64>, String)) -> Value {
+    let or_why = |known: Result<f64, String>| known.map_or_else(|why| json!(format!("not available: {why}")), |v| json!(short(v)));
     let mut out = json!({ "area": or_why(mass.area.clone()), "volume": or_why(mass.solid.clone().map(|s| s.volume)) });
     if mass.area.is_ok() {
         out["basis"] = mass.basis.name().into();
     }
     if let Ok(solid) = &mass.solid {
         out["center_of_mass"] = json!(solid.center.to_array());
-        if let Some(kg) = kg.filter(|_| model.structure.units() == "mm") {
-            (out["mass_kg"], out["density"]) = (json!(kg), density.into());
+        if let Some(kg) = kg {
+            (out["mass_kg"], out["density"]) = (json!(short(kg)), density.into());
         }
     }
     out
@@ -250,6 +279,74 @@ fn faces(scene: &Scene) -> Value {
         out[FACE_KINDS[kind as usize]] = json!({ "count": count, "such_as": crate::shot::names(&ids) });
     }
     out
+}
+
+/// How many there are of each.
+fn named(scene: &Scene, matter: &Matter) -> Value {
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    scene.instances.iter().flat_map(|i| &matter.features[i.body]).for_each(|f| *count.entry(f.name).or_default() += 1);
+    json!(count)
+}
+
+/// Holes, fillets, chamfers and pockets, and the round faces that are none of them. Equal ones are one entry: the most
+/// frequent first, and at the end what no rule fits.
+pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>, name: Option<&str>, range: Range<usize>) -> Result<Value, String> {
+    struct Same<'a> {
+        like: &'a Feature,
+        sizes: Vec<(&'static str, f64)>,
+        count: usize,
+        faces: Vec<Id>,
+        at: Vec<[f64; 3]>,
+        axis: Option<glam::DVec3>,
+    }
+    const PLACES: usize = 3;
+    if model.structure.mesh {
+        return Err(crate::stl::NO_FACES.into());
+    }
+    if let Some(body) = body {
+        crate::shot::check(model, scene, Id::Body(body))?;
+    }
+    let mut found: BTreeMap<_, Same> = BTreeMap::new();
+    for (b, instance) in (0..).zip(&scene.instances).filter(|(b, _)| body.is_none_or(|only| only == *b)) {
+        let factor = scale(&instance.world);
+        for f in matter.features[instance.body].iter().filter(|f| name.is_none_or(|n| f.name.ends_with(n))) {
+            let sizes: Vec<_> = f.sizes.iter().map(|&(n, v)| (n, if n.ends_with("degrees") { v } else { v * factor })).collect();
+            let key: Vec<_> = sizes.iter().map(|(n, v)| (*n, (v * 1000.).round() as i64)).collect();
+            let axis = f.axis.map(|a| instance.world.transform_vector3(a).normalize_or_zero());
+            let same = found.entry((f.name, f.why, f.basis, key)).or_insert(Same { like: f, sizes, count: 0, faces: vec![], at: vec![], axis });
+            same.count += 1;
+            same.faces.extend(f.faces.iter().map(|i| Id::Face(b, *i)));
+            same.axis = same.axis.zip(axis).filter(|(a, b)| a.distance(*b) < 1e-6).map(|(a, _)| a);
+            if same.at.len() < PLACES {
+                same.at.push(instance.world.transform_point3(f.at).to_array());
+            }
+        }
+    }
+    let mut found: Vec<Same> = found.into_values().collect();
+    found.sort_by_key(|s| (s.like.name == "unknown", Reverse(s.count)));
+    let tell = |s: &mut Same| {
+        s.faces.sort_unstable();
+        s.faces.dedup();
+        let mut out = json!({ "feature": s.like.name, "count": s.count });
+        for (name, value) in &s.sizes {
+            match &mut out[*name] {
+                empty @ Value::Null => *empty = json!(value),
+                Value::Array(list) => list.push(json!(value)),
+                one => *one = json!([one.take(), value]),
+            }
+        }
+        (out["at"], out["axis"]) = (json!(s.at), json!(s.axis.map(|a| a.to_array())));
+        (out["faces"], out["why"]) = (ranges(&s.faces).into(), s.like.why.into());
+        if s.like.basis != Basis::Exact && !s.sizes.is_empty() {
+            out["basis"] = s.like.basis.name().into();
+        }
+        out
+    };
+    let count = found.len();
+    let list: Vec<Value> = found.iter_mut().take(range.end).skip(range.start).map(tell).collect();
+    let mut facts = json!({ "names": "inferred from the geometry", "basis": Basis::Exact.name(), "count": count, "list": list });
+    shorten(&mut facts, ROUGH);
+    Ok(facts)
 }
 
 /// Of cylinder faces, the most frequent first.

@@ -4,9 +4,10 @@ mod common;
 
 use common::{model, placed};
 use glam::{DAffine3, DQuat, DVec3, dvec3};
-use skimview_core::measure::{Basis, Filter, Item, Spot, Value, along, describe, faces, one, two};
-use skimview_core::model::{Id, Model};
+use skimview_core::measure::{self, Basis, Filter, Item, Spot, Value, along, describe, faces, one, two};
+use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::Scene;
+use std::path::Path;
 
 fn value(values: &[Value], name: &str) -> f64 {
     values.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("no {name} in {values:?}")).amount
@@ -283,4 +284,30 @@ fn faces_by_kind_and_radius() {
     assert!(!same.is_empty() && same.iter().all(|f| (f.1.radius - radius).abs() < 1e-9 && f.1.kind == 2));
     assert!(faces(&scene, Filter { radius: Some(radius + 0.01), ..Default::default() }).iter().all(|f| f.1.radius != radius));
     assert!(faces(&scene, Filter { body: Some(99), ..Default::default() }).is_empty());
+}
+
+#[test]
+fn the_material_behind_a_face_has_a_thickness() {
+    let thickness = |model: &Model, body: u32, face: u32| {
+        let facts = measure::report(Path::new("none.step"), model, &Scene::of(model), &[Item::Whole(Id::Face(body, face))], &|| true).unwrap();
+        assert_eq!(facts["thickness"]["basis"], "sampled");
+        ["min", "max"].map(|name| facts["thickness"][name].as_f64().unwrap())
+    };
+    // 10 x 20 x 30, and a face of 600 has 10 behind it.
+    let block = model("block");
+    for (i, face) in block.geometry[0].as_ref().unwrap().faces().iter().enumerate() {
+        let [least, most] = thickness(&block, 0, i as u32);
+        assert!((least * face.area - 6000.).abs() < 0.01 && most == least, "f{}: {least} to {most}", i + 1);
+    }
+    // The wall of a box is as thick from the inside as from the outside.
+    let boxes = model("nested_boxes");
+    assert!((0..12).all(|f| thickness(&boxes, 0, f) == [5., 5.]));
+    assert_eq!(thickness(&common::placed("nested_boxes", &[DAffine3::from_scale(DVec3::new(-2., 2., 2.))]), 0, 0), [10., 10.]);
+    // Straight through the middle, also where the other side is the same face.
+    for (name, kind, across) in [("cylinder", "cylinder", 10.), ("sphere", "sphere", 24.)] {
+        let round = model(name);
+        let face = round.geometry[0].as_ref().unwrap().faces().iter().position(|f| FACE_KINDS[f.kind as usize] == kind).unwrap();
+        let [least, most] = thickness(&round, 0, face as u32);
+        assert!(least > 0.98 * across && most <= across, "{name}: {least} to {most}");
+    }
 }

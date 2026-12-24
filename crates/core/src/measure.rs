@@ -1,15 +1,17 @@
 //! What one or two items measure. Everything comes from the kernel's exact tables, except the smallest distance between
 //! curved or trimmed shapes: that is worked out by the kernel, from the exact geometry beside the cache.
 
+use crate::features::{self, Bend, Joint, triangles, wide};
 use crate::load::{self, Event, Kernel};
 use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_REVERSED, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
 use crate::render::Scene;
-use crate::reply::rounded;
+use crate::reply::{ranges, rounded, short};
 use crate::section::Section;
 use crate::shot;
 use crate::stl;
 use glam::{DAffine3, DVec3};
 use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
@@ -90,7 +92,7 @@ impl Basis {
         ["exact", "fitted", "sampled"][self as usize]
     }
 
-    fn of(flags: u32) -> Self {
+    pub fn of(flags: u32) -> Self {
         if flags & FACE_APPROXIMATE != 0 {
             Self::Sampled
         } else if flags & RECOGNIZED != 0 {
@@ -462,9 +464,9 @@ pub fn about_edges(items: &[Item]) -> bool {
     items.iter().any(|item| matches!(item.id(), Some(Id::Edge(..))))
 }
 
-/// Everything about one or two items, for scripts and assistants.
-pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Json, String> {
-    let (closest, values) = match *items {
+/// Everything that can be measured of one or two items, and where two are closest to each other.
+pub fn values(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<(Option<[DVec3; 2]>, Vec<Value>), String> {
+    Ok(match *items {
         [item] => (None, one(model, scene, item)?),
         [a, b] => {
             let Two { closest, basis, mut values } = two(model, scene, a, b)?;
@@ -479,11 +481,47 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
             (Some(closest), values)
         }
         _ => return Err("Measure one or two items".into()),
+    })
+}
+
+/// Through the material behind a face and square to it, at some places: the least and the most. The triangles say it, so it is
+/// never exact, and a thinner place in between can be missed.
+fn thickness(part: &Placed, face: u32) -> Option<Json> {
+    const PLACES: usize = 50;
+    let g = part.geometry;
+    let corner = |i: u32| wide(g.positions()[i as usize]);
+    let near = 1e-6 * DVec3::from(g.header.high).distance(DVec3::from(g.header.low));
+    let own = triangles(g, &g.faces()[face as usize]);
+    let through = |triangle: &[u32; 3]| {
+        let from = triangle.map(corner).iter().sum::<DVec3>() / 3.;
+        let inward = -triangle.map(|i| wide(g.normals()[i as usize])).iter().sum::<DVec3>().try_normalize()?;
+        let hit = |other: &[u32; 3]| {
+            let [a, b, c] = other.map(corner);
+            let (u, v) = (b - a, c - a);
+            let across = inward.cross(v);
+            let volume = u.dot(across);
+            let first = (from - a).dot(across) / volume;
+            let second = inward.dot((from - a).cross(u)) / volume;
+            // A little beyond the edge still counts, for lines between two triangles. Without a volume, none of this is true.
+            (first > -1e-6 && second > -1e-6 && first + second < 1. + 1e-6).then(|| v.dot((from - a).cross(u)) / volume)
+        };
+        g.indices().as_chunks::<3>().0.iter().filter_map(hit).filter(|d| *d > near).min_by(f64::total_cmp)
     };
+    let found: Vec<f64> = own.iter().step_by(own.len().div_ceil(PLACES).max(1)).filter_map(through).map(|d| short(d * part.scale)).collect();
+    let (least, most) = (found.iter().copied().min_by(f64::total_cmp)?, found.iter().copied().max_by(f64::total_cmp)?);
+    Some(json!({ "min": least, "max": most, "places": found.len(), "basis": Basis::Sampled.name() }))
+}
+
+/// The same for scripts and assistants.
+pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Json, String> {
+    let (closest, values) = values(file, model, scene, items, wanted)?;
     let mut out = json!({ "items": items.iter().map(Item::to_string).collect::<Vec<_>>() });
     if let Some(basis) = values.iter().map(|v| v.basis).max() {
         out["basis"] = basis.name().into();
         tell(&mut out, &values, basis);
+    }
+    if let [Item::Whole(id @ Id::Face(_, i))] = *items {
+        out["thickness"] = json!(thickness(&placed(model, scene, id)?, i));
     }
     if let Some(points) = closest {
         out["closest_points"] = json!(points.map(|p| p.to_array()));
@@ -491,15 +529,19 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
     Ok(out)
 }
 
+/// The name of the field, such as "angle_degrees" or "x_size".
+pub fn field(value: &Value) -> String {
+    value.name.to_lowercase().replace(' ', "_") + if value.kind == Kind::Angle { "_degrees" } else { "" }
+}
+
 /// One field for each value, such as "area" or "angle_degrees", and one more if it has another basis than the rest.
 fn tell(out: &mut Json, values: &[Value], basis: Basis) {
     for value in values {
         let name = match value.name {
-            "X" | "Y" | "Z" => "point",
-            "X size" | "Y size" | "Z size" => "size",
-            name => name,
+            "X" | "Y" | "Z" => "point".into(),
+            "X size" | "Y size" | "Z size" => "size".into(),
+            _ => field(value),
         };
-        let name = name.replace(' ', "_") + if value.kind == Kind::Angle { "_degrees" } else { "" };
         if value.basis != basis {
             out[format!("{name}_basis")] = value.basis.name().into();
         }
@@ -547,6 +589,26 @@ pub fn list(model: &Model, scene: &Scene, filter: Filter, range: std::ops::Range
     let some = all.iter().take(range.end).skip(range.start);
     let some = some.map(|(id, _)| describe(model, scene, *id)).collect::<Result<Vec<_>, _>>()?;
     Ok(json!({ "count": all.len(), "basis": Basis::Exact.name(), "faces": some }))
+}
+
+/// The faces next to one, with the edges in between and how they meet there. `bend`: only at edges of this kind.
+pub fn neighbors(model: &Model, scene: &Scene, face: Id, bend: Option<Bend>, filter: Filter, range: std::ops::Range<usize>) -> Result<Json, String> {
+    shot::check(model, scene, face)?;
+    let (Id::Face(b, f), Some(g)) = (face, scene.geometry(face.body())) else { return Err(format!("{face} is not a face. Faces look like b3.f17")) };
+    let mut beside: BTreeMap<Id, BTreeMap<&str, Vec<Id>>> = BTreeMap::new();
+    for (e, joint) in (0..).zip(features::joints(g)) {
+        if let Some(Joint { faces, bend: found, .. }) = joint && let Some(side) = faces.iter().position(|x| *x == f) && bend.is_none_or(|b| b == found) {
+            beside.entry(Id::Face(b, faces[1 - side])).or_default().entry(found.name()).or_default().push(Id::Edge(b, e));
+        }
+    }
+    let all: Vec<_> = faces(scene, Filter { body: Some(b), ..filter }).into_iter().filter_map(|(id, _)| beside.remove_entry(&id)).collect();
+    let tell = |(id, edges): &(Id, BTreeMap<&str, Vec<Id>>)| {
+        let mut out = describe(model, scene, *id)?;
+        out["edges"] = edges.iter().map(|(bend, ids)| (bend.to_string(), ranges(ids).into())).collect::<serde_json::Map<_, _>>().into();
+        Ok::<_, String>(out)
+    };
+    let some = all.iter().take(range.end).skip(range.start).map(tell).collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "next_to": face.to_string(), "count": all.len(), "basis": Basis::Exact.name(), "faces": some }))
 }
 
 pub fn describe(model: &Model, scene: &Scene, id: Id) -> Result<Json, String> {

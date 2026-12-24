@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use desk::Desk;
 use serde_json::json;
 use skimview_core::model::UNITS;
-use skimview_core::{render, save, stl, writable};
+use skimview_core::{check, render, save, stl, writable};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 /// Look at STEP and STL files from the command line. Everything runs on this computer: no network, ever.
 ///
 /// Data goes to standard output and messages to standard error.
-/// Exit codes: 0 done, 1 it could not be done, 2 wrong usage.
+/// Exit codes: 0 done, 1 it could not be done, 2 wrong usage. For check: 0 pass, 3 fail, 4 not verified.
 #[derive(Parser)]
 #[command(name = skimview_core::CLI, version, max_term_width = 100)]
 struct Cli {
@@ -33,10 +33,16 @@ struct Cli {
 enum Command {
     /// Say what is in a file: size, bodies, parts, faces by type, radii, materials
     Inspect(request::Inspect),
-    /// Find faces of a STEP file by body, type or radius
+    /// Find faces of a STEP file by body, type, radius or neighbor, or its holes, fillets, chamfers and pockets
     Find(request::Find),
     /// Measure one item, or how two lie to each other
     Measure(request::Measure),
+    /// Cut a model with a plane: outline, area and size of the cut through each body
+    Section(request::Section),
+    /// Say what changed between two files
+    Diff(request::Diff),
+    /// Check a value against a limit: pass, fail or not verified
+    Check(request::Check),
     /// Draw a picture of a model
     Render {
         #[command(flatten)]
@@ -72,7 +78,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli.command, cli.json) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code.into(),
         Err(message) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
@@ -80,13 +86,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: &Command, json: bool) -> Result<(), String> {
+/// The exit code, or why it could not be done.
+fn run(command: &Command, json: bool) -> Result<u8, String> {
     let mut desk = Desk::default();
     let (mut quiet, mut all) = (false, true);
     let facts = match command {
         Command::Inspect(ask) => desk.inspect(ask, &|| true)?,
         Command::Find(ask) => desk.find(ask, &|| true)?,
         Command::Measure(ask) => desk.measure(ask, &|| true)?,
+        Command::Section(ask) => desk.section(ask, &|| true)?,
+        Command::Diff(ask) => desk.diff(ask, &|| true)?,
+        Command::Check(ask) => desk.check(ask, &|| true)?,
         Command::Render { ask, output } => {
             // Before the long part, not after it. The ending also keeps a slip of the hand from replacing a model by its picture.
             writable(output, "png", &ask.file)?;
@@ -103,13 +113,21 @@ fn run(command: &Command, json: bool) -> Result<(), String> {
             facts["file"] = json!(output.to_string_lossy());
             facts
         }
-        Command::Mcp { allow } => return mcp::serve(allow),
+        Command::Mcp { allow } => return mcp::serve(allow).map(|()| 0),
+    };
+    let code = match facts["result"].as_str() {
+        None | Some(check::PASS) => 0,
+        Some(check::FAIL) => 3,
+        Some(_) => 4,
     };
     if json {
-        return print(&facts.to_string());
+        return print(&facts.to_string()).map(|()| code);
     }
     people::complaints(&facts, all).iter().for_each(|line| eprintln!("{line}"));
-    if quiet { Ok(()) } else { print(&people::text(&facts)) }
+    if !quiet {
+        print(&people::text(&facts))?;
+    }
+    Ok(code)
 }
 
 fn print(text: &str) -> Result<(), String> {

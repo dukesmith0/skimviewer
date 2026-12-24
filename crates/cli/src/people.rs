@@ -9,6 +9,15 @@ const SKIPPED: [&str; 5] = ["schema", "hash", "units", "warnings", "failed_faces
 pub fn text(facts: &Value) -> String {
     let mut out = String::new();
     let units = facts["units"].as_str().unwrap_or("");
+    // The limits of a check are in the unit of what is checked.
+    let mut facts = facts.clone();
+    if let Some(value) = facts["value"].as_str().map(String::from) {
+        for name in ["measured", "min", "max"] {
+            if let Some(number) = facts.get_mut(name) {
+                *number = plain(&value, number, units).into();
+            }
+        }
+    }
     let fields = facts.as_object().into_iter().flatten().filter(|(name, _)| !SKIPPED.contains(&name.as_str()));
     block(fields, units, 0, &mut out);
     out.trim_end().into()
@@ -64,7 +73,7 @@ fn unit(name: &str, units: &str) -> String {
         "area" => format!(" {units}²"),
         "volume" => format!(" {units}³"),
         "kg" => " kg".into(),
-        "size" | "low" | "middle" | "point" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
+        "size" | "low" | "middle" | "at" | "min" | "max" | "depth" | "width" | "leg" | "point" | "x" | "y" | "z" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
         _ => String::new(),
     }
 }

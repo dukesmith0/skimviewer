@@ -6,7 +6,7 @@
 
 **Spec:** DESIGN.md sections 8, 9 and 12. `docs/ottogeo-report.md` says what to adopt. Needs Step 6.
 
-**State on 2026-12-24, paused by the owner:** task 1 is built. Tasks 2 and 3 are built and not fully tested. Task 4 and 5 have a first draft in `features.rs` that nothing has compiled. The 20 questions have not run for any of them. `docs/HANDOFF.md` has the next actions.
+**State on 2026-12-24:** done. Not built, because the brief does not ask for them: a draft angle, "is this point inside", and tolerances from the file. `docs/STATUS.md` has the decisions, `docs/perf.md` the results of the 20 questions.
 
 ## Global constraints
 
@@ -21,7 +21,7 @@
 - **One `request.rs`** with a struct for each tool, read by `clap` and by `rmcp` from the same fields, so that they cannot drift apart. A test sends the same request both ways and compares the bytes
 - **Short numbers:** nine significant digits are cut to what the value is good for, so 50.0000002 becomes 50. The rounding never crosses a limit in `check`
 - **File hash:** the first 12 letters of BLAKE3 of the file, already worked out for the cache. For an STL it is worked out on loading
-- **Volume, area, center of mass:** a kernel command `mass EXACT` for all bodies, only when somebody asks, stored as `<key>.mass`. OCCT's own error estimate cannot be trusted (3.8e-5 off on `Ventilator` while it says 1e-7), so it is worked out with two precisions, 1e-6 and 1e-9. If they agree to 1e-5 the value is exact, otherwise it is sampled (changed from 1e-6: `spline_cylinder` differs by 2.1e-6 and is right to 1.4e-7). On a large file this takes seconds, so the first answer says that it is "being worked out" after 20 s, and what to ask next
+- **Volume, area, center of mass:** a kernel command `mass EXACT` for all bodies, only when somebody asks, stored as `<key>.mass`. OCCT's own error estimate cannot be trusted (3.8e-5 off on `Ventilator` while it says 1e-7), so it is worked out with two precisions, 1e-6 and 1e-9. If they agree to 1e-5 the value is exact, otherwise it is sampled (changed from 1e-6: `spline_cylinder` differs by 2.1e-6 and is right to 1.4e-7). On a large file this takes up to 4 s, once. The answer simply waits for it. An answer "being worked out" after 20 s was planned and is not needed
 - **Convex, concave or tangent** comes from the mesh: the vertex normals come from the exact surface. At the middle of a shared edge, compare the normal of one face with the direction into the other. Within 1° it is tangent. If start, middle and end do not agree, it is "unknown"
 - **Features** are rules over faces, their edges and these three words, in Rust. Each rule is a small function that returns its faces, sizes and reason. If two rules claim a face, it is "unknown"
 - **`inspect`** counts and groups, and never lists bodies unless asked with `expand`. Names are cut to 60 letters, with "…"

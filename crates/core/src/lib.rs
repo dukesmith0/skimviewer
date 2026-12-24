@@ -3,6 +3,10 @@
 pub mod annotate;
 pub mod cache;
 pub mod camera;
+pub mod check;
+pub mod cut;
+pub mod diff;
+pub mod features;
 pub mod inspect;
 pub mod load;
 pub mod mass;

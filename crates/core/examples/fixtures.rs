@@ -6,8 +6,8 @@ use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::load::{self, Kernel};
 use std::path::PathBuf;
 
-const MODELS: [&str; 12] = [
-    "block", "cylinder", "cone", "sphere", "torus", "trimmed_distance", "nested_boxes", "spline_cylinder", "inch_block", "far_from_origin", "tiny", "nested_assembly_colors",
+const MODELS: [&str; 16] = [
+    "block", "cylinder", "cone", "sphere", "torus", "trimmed_distance", "nested_boxes", "spline_cylinder", "inch_block", "far_from_origin", "tiny", "nested_assembly_colors", "features", "features_v2", "nested_assembly_colors_v2", "halves",
 ];
 
 fn main() -> Result<(), String> {

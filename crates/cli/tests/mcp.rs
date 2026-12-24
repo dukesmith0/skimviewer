@@ -79,7 +79,7 @@ fn an_assistant_can_look_at_a_model() {
     let mut session = Session::start(&fixtures());
     let tools = session.ask("tools/list", json!({}))["result"]["tools"].take();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool())).collect();
-    assert_eq!(names, [("find", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true))]);
+    assert_eq!(names, [("check", Some(true)), ("diff", Some(true)), ("find", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true)), ("section", Some(true))]);
 
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim"}));
     assert_eq!((facts["bodies"].as_u64(), facts["units"].as_str()), (Some(6), Some("mm")));
@@ -103,12 +103,32 @@ fn an_assistant_can_look_at_a_model() {
     assert!(session.error("find", json!({"file": "block.skim", "type": "hole"})).contains("cylinder"));
     assert!(session.error("find", json!({"file": "block.skim", "body": "b2"})).contains("only b1"));
 
+    // From the name of a feature to its faces, to what is next to them, and to a limit.
+    let holes = session.facts("find", json!({"file": "inch_block.skim", "feature": "hole"}));
+    let face = holes["list"][0]["faces"].clone();
+    assert_eq!((holes["count"].as_u64(), holes["list"][0]["diameter"].as_f64(), holes["names"].as_str()), (Some(1), Some(12.7), Some("inferred from the geometry")));
+    let around = session.facts("find", json!({"file": "inch_block.skim", "next_to": face, "edge": "convex"}));
+    assert_eq!((around["count"].as_u64(), around["faces"][0]["type"].as_str()), (Some(2), Some("plane")));
+    let check = |session: &mut Session, max: f64| session.facts("check", json!({"file": "inch_block.skim", "item": face, "value": "diameter", "max": max}));
+    let good = check(&mut session, 12.7);
+    assert_eq!((&good["result"], &good["measured"], &good["items"], &good["basis"]), (&json!("pass"), &json!(12.7), &json!([face]), &json!("exact")));
+    assert!(good["hash"].is_string() && check(&mut session, 12.6)["result"] == "fail");
+    assert!(session.error("find", json!({"file": "block.skim", "feature": "screw"})).contains("hole, fillet"));
+    assert!(session.error("find", json!({"file": "block.skim", "edge": "convex"})).contains("needs next_to"));
+
     let result = session.call("render", json!({"file": "block.skim", "size": [200, 100], "labels": "faces", "envelope": true}));
     assert_eq!(result["content"][0]["mimeType"], "image/png");
     let png = base64::engine::general_purpose::STANDARD.decode(result["content"][0]["data"].as_str().unwrap()).unwrap();
     assert_eq!((&png[..4], &png[16..24]), (&b"\x89PNG"[..], &[0, 0, 0, 200, 0, 0, 0, 100][..]));
     let facts: Value = serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
     assert_eq!((facts["visible"].as_str(), facts["sizes"].as_array().unwrap().len()), (Some("b1"), 3));
+
+    // What an answer calls its faces can be passed back as it is.
+    let pocket = session.facts("find", json!({"file": "features.skim", "feature": "pocket"}))["list"][0]["faces"].clone();
+    assert!(pocket.as_str().unwrap().contains('-'), "{pocket}");
+    let facts = session.facts("render", json!({"file": "features.skim", "size": [64, 64], "highlight": [pocket], "fit": [pocket], "hide": []}));
+    assert_eq!(facts["visible"], "b1");
+    assert!(session.error("render", json!({"file": "features.skim", "highlight": ["b1.f9-f3"]})).contains("higher to a lower"));
 
     // Cut open, the inner boxes can be seen.
     let look = |session: &mut Session, more: Value| {
@@ -292,6 +312,12 @@ fn the_command_line_gives_the_same_answers() {
         (json!({"file": "nested_assembly_colors.skim"}), vec!["inspect", "nested_assembly_colors.skim"]),
         (json!({"file": "nested_assembly_colors.skim", "body": "b2", "type": "cylinder", "limit": 1}), vec!["find", "nested_assembly_colors.skim", "--body", "b2", "--type", "cylinder", "--limit", "1"]),
         (json!({"file": "block.skim", "item": "b1.e1.start", "to": "0,0,0"}), vec!["measure", "block.skim", "b1.e1.start", "0,0,0"]),
+        (json!({"file": "features.skim", "expand": "features", "limit": 3}), vec!["inspect", "features.skim", "--expand", "features", "--limit", "3"]),
+        (json!({"file": "features.skim", "feature": "hole"}), vec!["find", "features.skim", "--feature", "hole"]),
+        (json!({"file": "features.skim", "next_to": "b1.f3", "edge": "convex"}), vec!["find", "features.skim", "--next-to", "b1.f3", "--edge", "convex"]),
+        (json!({"file": "block.skim", "item": "b1.e1", "value": "length", "min": 1}), vec!["check", "block.skim", "b1.e1", "--value", "length", "--min", "1"]),
+        (json!({"file": "nested_boxes.skim", "plane": [0, 0, 1, 0], "limit": 2}), vec!["section", "nested_boxes.skim", "0,0,1,0", "--limit", "2"]),
+        (json!({"old": "block.skim", "new": "inch_block.skim"}), vec!["diff", "block.skim", "inch_block.skim"]),
         (json!({"file": "block.skim", "camera": [-30, 20], "size": [64, 48], "labels": "faces"}), vec!["render", "block.skim", "--camera", "-30,20", "--size", "64x48", "--labels", "faces", "-o", picture]),
     ];
     for (arguments, words) in cases {

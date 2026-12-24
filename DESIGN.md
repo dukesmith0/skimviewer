@@ -314,8 +314,8 @@ skimview inspect FILE [--expand GROUP] [--density KG/M3]  # was: info
 skimview find    FILE [--body ID] [--type cylinder] [--radius R] [--feature hole]
                       [--next-to FACE [--edge convex|concave|tangent]]       # was: faces
 skimview measure FILE ID [ID]
-skimview section FILE NX,NY,NZ,OFFSET                     # length and size of the cut, per body
-skimview check   FILE ID [ID] --value diameter [--min N] [--max N]
+skimview section FILE NX,NY,NZ,OFFSET [--body ID]         # outlines, area and size of the cut, per body
+skimview check   FILE [ID] [ID] --value diameter [--min N] [--max N] [--density KG/M3]
 skimview diff    OLD NEW
 skimview export  FILE -o out.stl [--body ID] [--quality coarse|fine]
 skimview mcp
@@ -337,8 +337,8 @@ skimview mcp
 |---|---|
 | `inspect` | A summary under 2 KB: counts by type, key sizes, volume, area, center of mass, face IDs. One group in full on request |
 | `find` | Faces and features by body, type, radius or feature name, or the neighbors of a face |
-| `measure` | The value, its unit, and how exact it is |
-| `section` | What a plane cuts: bodies, outline lengths, sizes |
+| `measure` | The value, its unit, and how exact it is. For a face also the thickness of the material behind it |
+| `section` | What a plane cuts: bodies, outline lengths, areas, sizes |
 | `check` | Pass, fail or not verified, against a limit |
 | `render` | PNG + JSON: camera settings that repeat the picture, visible IDs, failed faces |
 | `diff` | What changed between two files |
@@ -369,7 +369,7 @@ A command and its tool call the same function (`crates/cli/src/desk.rs`) and ret
 
 | Mark | Means | In the app |
 |---|---|---|
-| exact | From the exact geometry | nothing |
+| exact | From the exact geometry. Lengths are right to 1e-6 mm, volumes and areas to 1e-5 of their size | nothing |
 | sampled | Worked out numerically, or from triangles | "about" |
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
@@ -400,6 +400,12 @@ A command and its tool call the same function (`crates/cli/src/desk.rs`) and ret
 | Unknown | No rule fits, or more than one does |
 
 Each has its face IDs, its sizes and the reason, such as "cylinder, material outside, full turn, both ends open". The name is marked "inferred" and the sizes are marked as in `measure`.
+
+**`section`** cuts every body with a plane and gives the outlines (how many, and how long together), the area and the size of the cut, and where it is. Lines and circles come from the exact geometry, anything else is marked as sampled.
+
+**`diff`** compares two versions by geometry, not by IDs, because these change. It counts the bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went. Faces are compared in the coordinates of their part, so an edit that moves the part's own origin makes all of its faces look different.
+
+**Thickness** in `measure` goes from up to 50 places of a face through the material, square to the face, and gives the least and the most. It comes from the triangles and is marked as sampled. A thinner place in between can be missed, and the reply says how many places were looked at.
 
 **`check`** returns `pass`, `fail` or `not verified`, with the measured value, how exact it is, the limit, the face IDs and the file hash. It never passes if a face that matters failed to load: that is the face itself, or any face of the body or file that is checked. Nor does it pass if the value cannot be measured, or if its error could reach across the limit. All of these are `not verified`, with the reason.
 
@@ -590,9 +596,9 @@ Written first, and in the fast tier unless it says otherwise.
 
 - The CLI and the MCP server return the same JSON for the same request, for every tool
 - `inspect` is under 2 KB for every small model, and for one made in memory with 10,000 bodies and names of 1,000 letters. What it leaves out adds up to the total
-- A new generated model, `features`, has a through hole, a blind hole, a stepped hole, a fillet, a chamfer, a pocket and a boss, plus a shape that no rule fits. `expected.json` says what each one is. The boss must not become a hole, and the odd shape must be "unknown"
+- A new generated model, `features`, has a through hole, a blind hole, a stepped hole, a fillet, a chamfer, a pocket and a boss, plus a shape that no rule fits. `expected.json` says what each one is. The boss must not become a hole, and the odd shape must be "unknown". A second one, `halves`, has a drilled hole in two halves and a pocket that is round everywhere, as CAD programs export them
 - Neighbors: a block has only convex edges, a pocket floor has only concave ones, and a fillet has tangent ones
-- `check` with a failed face in the body, with a value that is only fitted and close to the limit, and with an STL: never `pass`
+- `check` with a failed face in the body, with a value that is only fitted and close to the limit, and with an STL whose unit nobody has given: never `pass`
 - Background: features on the speed and correctness files. Look at every kind of feature in pictures, and record the counts after the first review
 
 **Is a tool worth having?** After each tool, a background test asks 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results go into `docs/perf.md`.

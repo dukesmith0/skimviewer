@@ -337,7 +337,7 @@ pub fn millimeters(value: f64) -> String {
 pub fn number(value: f64, digits: usize) -> String {
     let digits = if value != 0. && value.abs() < 0.1 { digits.max((3. - value.abs().log10().floor()).min(12.) as usize) } else { digits };
     let text = format!("{value:.digits$}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
     if text == "-0" { "0" } else { text }.to_string()
 }
 

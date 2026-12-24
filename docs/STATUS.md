@@ -12,7 +12,7 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | 5. Section view | done |
 | 5b. Speed experiments (added by the owner on 2026-12-24) | done. mimalloc, "hidden bodies last" and a thread for each logical processor are in, the others lost, see `docs/perf.md` |
 | 6. STL, export, preferences | done |
-| 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | **in progress, paused by the owner on 2026-12-24.** On the branch `step-6a-analysis`, not merged, see below |
+| 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | done |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
 | 6c. Icons, light and dark themes, menus (added by the owner on 2026-12-24). The icon files are complete now, and `docs/menus-and-shipping.md` proposes the menus | |
 | 7. Installer, file types, README, draft release | |
@@ -22,28 +22,18 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 
 Read `docs/HANDOFF.md` first. It has the next action, the branches and what is half done.
 
-## Step 6a so far
-
-Only on the branch `step-6a-analysis`. `main` still has the commands `info`, `faces` and `sheet`.
-
-| Part | State |
-|---|---|
-| The CLI and MCP read the same requests and give the same answers, to the byte | built, tested |
-| `inspect` as a summary: under 1,800 bytes for the generated models, and for 10,000 bodies with names of 1,000 letters. Not measured on `KR600` and `RC_Buggy` yet | built, tested |
-| `render` with any angle, zoom, aiming at a body, face or edge, and a camera that repeats the picture | built. The picture tests have not run since |
-| Volume, area, center of mass, and mass from a density | built. Volumes of the generated models are right to 1.4e-7. **Areas from the kernel were all 0**, which a new test found. The fix is written and not tested |
-| Neighbors of a face, and names for holes, fillets, chamfers and pockets | a first draft that nothing has compiled |
-| `check`, `section`, `diff`, extras of `measure`, the 20 questions | not started |
-
 ## What works
 
-On `main`, after Step 6:
+After Step 6a:
 
-
-- `skimview render`, `sheet` and `info` on STEP files, with a cache, instancing, colors, edges, transparency, hide, isolate, highlight, labels and a size box
+- Seven commands on STEP and STL files, and the same seven as MCP tools with the same answers: `inspect`, `find`, `measure`, `section`, `check`, `render`, `diff`. Every answer has the file's hash, the units, how far to trust each value, and the faces that failed to load
+- `inspect`: a summary under 2 KB for every file, with volume, area, center of mass, mass if a density is known, and holes, fillets, chamfers and pockets by rules. One group in full on request
+- `find`: faces by type, size, place and feature, and the neighbors of a face with the kind of edge between them
+- `check`: pass, fail or not verified, never pass if something that matters failed to load. `section`: outlines, areas and lengths of a cut. `diff`: what changed between two files, per part and face
+- `render`: a cache, instancing, colors, edges, transparency, hide, isolate, highlight, labels, a size box, any camera, aiming at a body or face, and four views in one picture
 - The app: opens files by dialog, drop or command line, shows bodies while they load, tree, properties, isolate, hide, transparent, views, and leafing through a folder
-- Measuring in the app (button or M), with `skimview measure` and `skimview faces`, and over MCP. Every number says whether it is exact, recognized from a spline, or fitted to triangles
-- `skimview mcp`, with the tools `render`, `inspect`, `find_faces` and `measure`. The real Claude Code, given only this server, described an assembly correctly: bodies, colors, places, size and a face ID
+- Measuring in the app (button or M), with `skimview measure`, and over MCP, with the thickness behind a face. Every number says whether it is exact, recognized from a spline, or fitted to triangles
+- `skimview mcp`. In a test with 20 questions for each tool, an AI got all of them right with our server, in all 21 sessions, see `docs/perf.md`
 - The section view: any plane, in the app, with `--section` and over MCP. Cuts are filled and hatched for each body, and can be measured in the app
 - STL files, binary and text, in the app, the CLI and over MCP, without the kernel. All 12 files in `benchmarks/stl` have the triangles and defects of `expected.json`, and every picture was looked at. Edges and holes are looked for on request
 - Export: STL of everything or of one body, from the app and with `skimview export`, and a PNG of the view
@@ -132,19 +122,30 @@ Two findings changed the picture:
 | A total for the whole file only if every body has a volume. If not, the answer names the bodies and the reason (Step 6a) | A sum without some of the bodies would look right and be wrong |
 | A density from the file counts only with a unit of mass per volume (Step 6a) | `RC_Buggy` says "density 1.0" without a unit. The NIST files say 1000 kg/m³, which looks like a default of the CAD program. The answer says that it is stated in the file |
 | An STL whose triangles all face inward still has a volume (Step 6a) | The surface is closed, and which way round it was written says nothing about the size |
-| The name of a feature is always "inferred", and faces that no rule fits are listed as "unknown" with the reason (Step 6a, in the draft) | The brief: never a guess |
+| The name of a feature is always "inferred", and curved faces that no rule fits are listed as "unknown" with the reason (Step 6a) | The brief: never a guess. A boss, a pin or the outside of a pipe is "unknown" too, because the brief names only holes, fillets, chamfers and pockets |
+| "Exact" for a volume or an area means right to 1e-5 of its size, and answers show 7 digits (Step 6a) | OCCT stores a slanted outline on a cylinder as an approximation. Both precisions agree there and are 2e-6 off |
+| An STL can pass a `check`, but only after somebody has given its unit, and with the note "mesh-based" (Step 6a) | Section 9 of DESIGN.md says so. Its list of tests said "never", which is corrected |
+| A `check` of the whole file never passes if a part is missing from it, and says which (Step 6a) | Found in the review: a part in a file of its own was only a warning, and the volume of the rest passed |
+| A value that is not exact never passes a `check` for being equal to the limit (Step 6a) | Nobody knows that of an approximation |
+| `diff` matches bodies by name, shape and place, and faces by what they look like (Step 6a) | Numbers of faces change with every edit. Its limit: faces are compared in the coordinates of their part |
+| The first `inspect` of a file waits for the volumes, up to 4 s (Step 6a) | The plan was to answer "being worked out" after 20 s. No file takes that long, and an answer that is complete saves the AI a second question |
+| `measure` gives the thickness behind a face, from up to 50 places (Step 6a). The idea is Ottogeo's, the code is not | Ottogeo is wrong on round walls (1.2 instead of 10 on a cylinder), because it always looks in the direction of the middle |
+| No draft angle, no "is this point inside", and no tolerances from the file (Step 6a) | The brief does not ask for the first two, and `measure` gives the angle between a face and any other. Tolerances are on DESIGN.md's list of what is not in version 1 |
+| Faces can be passed back the way an answer lists them, such as `b1.f32-f39` (Step 6a) | An assistant would have to write out each one |
+| The summary of `inspect` has the color of each part, and "Author" as the name of the author is left out (Step 6a) | Found by the 20 questions. In one of two sessions the AI said that colors are not available, because only the list of bodies had them. "Author" is what Open CASCADE writes if nobody gives a name |
 | mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
 | The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
 
 ## Missed or open
 
 - Compared with other programs so far: the quality of Ottogeo's answers, and the tokens of one kind of answer. Everything else comes after Step 7, as the owner decided. `docs/benchmarks.md` has the state
-- **`inspect` is far too long for an AI on real assemblies:** 9,365 tokens for the first 50 bodies of `KR600`, 12,024 for `RC_Buggy`. Step 6a makes it a summary under 2 KB, which is built and not merged
-- Sizes over MCP are up to 0.0000002 mm too large, such as 50.0000002 for a ring of 50 mm. That is within the promised 1e-6 mm, but costs tokens and looks odd. Rounded in Step 6a, not merged
 - The first body of a new large file takes 0.8 to 0.95 s, but one run in twenty 1.1 to 1.3 s. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
 - An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
-- The design asks for more than the CLI and MCP on `main` do: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a, see "Step 6a so far"
-- The brief asks for a test of 20 questions after each tool. None has run yet, although `inspect` and `render` are built
+- **The 20 questions for each tool are ours**, about small models that we made. They show that an AI finds and understands the answers, not that every real file is read correctly. For that there are the 39 real files and their reviewed values
+- Names of features are rules, and have limits. Smooth waves count as fillets, such as the ribs of the hoses of `KR600`. Slots, bosses, threads and bent sheet metal are "unknown". Every kind was looked at in pictures on the speed files and the NIST files
+- `section` takes 1.7 s for `RC_Buggy` and 2.9 s for 1,000 different bodies, because the kernel starts and works out exact outlines. The other commands take under 0.15 s on a file that was opened before
+- The first `inspect` of a large new file takes up to 7.4 s (`KR600`), about 4 s of it for exact volumes and areas. It is kept with the cached model, so only the first time
+- The area of a single face is only good to about 1 % if it is marked "sampled", such as 174.358 instead of 176.715 mm² for the head of a bolt in `as1`. The area of its body is right to 1e-6. Idea, not built: take the areas of single faces from there too. It would cost up to 4 s once for each file
 - The volume of `Ventilator` and of `nist_ctc_02_asme1_ap203` is only good to about 1e-4, and is marked "sampled"
 - A body that the file hides comes at the very end. Who shows it while the file still loads waits longer for it than before, see `docs/perf.md`
 - Small STL files miss their target of 150 ms by 8 to 21 ms, see the table. Most of that time is the graphics driver starting: the CLI needs 136 ms for a picture of a block, 52 ms if Windows draws it without the driver, and 15 ms without a picture. Idea, not tried: draw the first picture without the driver and change over when it is ready. Worth it if another viewer turns out to be faster in the comparison after Step 7

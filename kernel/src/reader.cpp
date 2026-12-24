@@ -2,6 +2,9 @@
 
 #include <BRep_Builder.hxx>
 #include <Geom_Axis2Placement.hxx>
+#include <HeaderSection_FileDescription.hxx>
+#include <HeaderSection_FileName.hxx>
+#include <HeaderSection_FileSchema.hxx>
 #include <Interface_EntityIterator.hxx>
 #include <Interface_Graph.hxx>
 #include <Interface_InterfaceModel.hxx>
@@ -12,6 +15,7 @@
 #include <STEPConstruct_Styles.hxx>
 #include <STEPConstruct_UnitContext.hxx>
 #include <STEPControl_Reader.hxx>
+#include <StepBasic_MeasureWithUnit.hxx>
 #include <StepBasic_Product.hxx>
 #include <StepBasic_ProductDefinition.hxx>
 #include <StepBasic_ProductDefinitionFormation.hxx>
@@ -22,10 +26,15 @@
 #include <StepGeom_CartesianTransformationOperator3d.hxx>
 #include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
 #include <StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext.hxx>
+#include <StepRepr_DescriptiveRepresentationItem.hxx>
 #include <StepRepr_GlobalUncertaintyAssignedContext.hxx>
 #include <StepRepr_GlobalUnitAssignedContext.hxx>
 #include <StepRepr_ItemDefinedTransformation.hxx>
+#include <StepRepr_IntegerRepresentationItem.hxx>
+#include <StepRepr_MeasureRepresentationItem.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <StepRepr_PropertyDefinitionRepresentation.hxx>
+#include <StepRepr_RealRepresentationItem.hxx>
 #include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
@@ -34,6 +43,7 @@
 #include <StepToGeom.hxx>
 #include <StepVisual_Colour.hxx>
 #include <StepVisual_OverRidingStyledItem.hxx>
+#include <StepVisual_PresentationLayerAssignment.hxx>
 #include <StepVisual_PresentationStyleByContext.hxx>
 #include <StepVisual_StyledItem.hxx>
 #include <TCollection_HAsciiString.hxx>
@@ -49,6 +59,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -97,6 +109,8 @@ public:
     index_assembly();
     transfer_shapes();
     read_styles();
+    read_layers();
+    read_header();
     for (const auto& root : roots_)
       walk({root, product_name(root), {}, {}}, -1, {}, {}, 0);
     if (out_.bodies.empty()) // no product structure at all: take whatever shapes the file has
@@ -133,11 +147,98 @@ private:
         }
       } else if (auto placement = as<StepShape_ContextDependentShapeRepresentation>(entity)) {
         placements.push_back(placement);
+      } else if (auto layer = as<StepVisual_PresentationLayerAssignment>(entity)) {
+        layers_.push_back(layer);
+      } else if (auto property = as<StepRepr_PropertyDefinitionRepresentation>(entity)) {
+        read_property(property);
       }
     }
     for (const auto& pd : products_)
       if (!used.contains(pd.get())) roots_.push_back(pd);
     for (const auto& placement : placements) place(placement);
+  }
+
+  // Custom attributes and materials attached to a product.
+  void read_property(const occ::handle<StepRepr_PropertyDefinitionRepresentation>& link) {
+    const auto definition = link->Definition().PropertyDefinition();
+    if (definition.IsNull() || link->UsedRepresentation().IsNull()) return;
+    auto product = definition->Definition().ProductDefinition();
+    if (product.IsNull())
+      if (auto shape = definition->Definition().ProductDefinitionShape(); !shape.IsNull())
+        product = shape->Definition().ProductDefinition();
+    if (product.IsNull()) return;
+    const std::string name = text(definition->Name());
+    if (name.find("validation property") != std::string::npos) return; // checksums, not attributes
+    const bool material = name.find("material") != std::string::npos;
+    for (int i = 1; i <= link->UsedRepresentation()->NbItems(); i++) {
+      const auto item = link->UsedRepresentation()->ItemsValue(i);
+      const std::string value = item_value(item);
+      if (value.empty()) continue;
+      auto& details = details_[product.get()];
+      const std::string label = text(item->Name());
+      if (material && details.material.empty()) details.material = value;
+      else details.properties.push_back({label.empty() ? name : label, value});
+    }
+  }
+
+  static std::string item_value(const occ::handle<StepRepr_RepresentationItem>& item) {
+    const auto number = [](double v) {
+      char buffer[32];
+      std::snprintf(buffer, sizeof buffer, "%.12g", v);
+      return std::string(buffer);
+    };
+    if (auto words = as<StepRepr_DescriptiveRepresentationItem>(item)) return text(words->Description());
+    if (auto real = as<StepRepr_RealRepresentationItem>(item)) return number(real->Value());
+    if (auto integer = as<StepRepr_IntegerRepresentationItem>(item)) return std::to_string(integer->Value());
+    if (auto measure = as<StepRepr_MeasureRepresentationItem>(item))
+      return measure->Measure().IsNull() ? "" : number(measure->Measure()->ValueComponent());
+    return "";
+  }
+
+  void read_layers() {
+    for (const auto& layer : layers_) {
+      const std::string name = text(layer->Name());
+      if (name.empty()) continue;
+      for (int i = 1; i <= layer->NbAssignedItems(); i++) {
+        auto item = layer->AssignedItemsValue(i).Value();
+        if (auto styled = as<StepVisual_StyledItem>(item)) item = styled->ItemAP242().Value();
+        if (const TopoDS_Shape shape = shape_of(item); !shape.IsNull()) layers_of_[shape.TShape().get()].push_back(name);
+      }
+    }
+  }
+
+  void read_header() {
+    FileInfo& file = out_.file;
+    const auto joined = [](int count, const auto& value) {
+      std::string all;
+      for (int i = 1; i <= count; i++)
+        if (const std::string one = text(value(i)); !one.empty()) all += (all.empty() ? "" : ", ") + one;
+      return all;
+    };
+    for (auto it = model_->Header(); it.More(); it.Next()) {
+      if (auto name = as<HeaderSection_FileName>(it.Value())) {
+        file.name = text(name->Name());
+        file.date = text(name->TimeStamp());
+        file.author = joined(name->NbAuthor(), [&](int i) { return name->AuthorValue(i); });
+        file.organization = joined(name->NbOrganization(), [&](int i) { return name->OrganizationValue(i); });
+        file.system = text(name->OriginatingSystem());
+        file.preprocessor = text(name->PreprocessorVersion());
+      } else if (auto schema = as<HeaderSection_FileSchema>(it.Value())) {
+        file.schema = joined(schema->NbSchemaIdentifiers(), [&](int i) { return schema->SchemaIdentifiersValue(i); });
+      } else if (auto about = as<HeaderSection_FileDescription>(it.Value())) {
+        file.description = joined(about->NbDescription(), [&](int i) { return about->DescriptionValue(i); });
+      }
+    }
+    // The unit most shapes use, by its size in mm.
+    std::unordered_map<std::string, int> votes;
+    for (const auto& [product, representation] : representation_of_) {
+      const double mm = units(representation).factors.LengthFactor();
+      const auto is = [&](double size) { return std::abs(mm - size) < 1e-6 * size; };
+      votes[is(1) ? "millimetre" : is(25.4) ? "inch" : is(1000) ? "metre" : is(10) ? "centimetre" : is(304.8) ? "foot"
+            : is(0.001) ? "micrometre" : std::to_string(mm) + " mm"]++;
+    }
+    for (const auto& [unit, count] : votes)
+      if (file.unit.empty() || count > votes[file.unit] || (count == votes[file.unit] && unit < file.unit)) file.unit = unit;
   }
 
   Placed* find_use(const occ::handle<StepRepr_ProductDefinitionShape>& shape) {
@@ -360,7 +461,10 @@ private:
     for (size_t i = 0; i < found.size(); i++) {
       const TopoDS_TShape* key = found[i].TShape().get();
       auto [entry, added] = body_of_.try_emplace(key, int(out_.bodies.size()));
-      if (added) out_.bodies.push_back(make_body(found[i], part, part_color, precision));
+      if (added) {
+        out_.bodies.push_back(make_body(found[i], part, part_color, precision));
+        describe(out_.bodies.back(), use.child, shape, found[i]);
+      }
       const Body& body = out_.bodies[entry->second];
       Node node{found.size() > 1 ? name + " " + std::to_string(i + 1) : name, parent, entry->second,
                 world * found[i].Location(), {}, hidden_.contains(key) || hidden_.contains(shape.TShape().get())};
@@ -368,6 +472,21 @@ private:
       add_node(std::move(node));
     }
     return true;
+  }
+
+  void describe(Body& body, const Product& pd, const TopoDS_Shape& part, const TopoDS_Shape& solid) {
+    for (const TopoDS_Shape& shape : {part, solid})
+      if (const auto layers = layers_of_.find(shape.TShape().get()); layers != layers_of_.end())
+        for (const std::string& layer : layers->second)
+          if (std::find(body.layers.begin(), body.layers.end(), layer) == body.layers.end()) body.layers.push_back(layer);
+    if (pd.IsNull()) return;
+    if (const auto details = details_.find(pd.get()); details != details_.end()) {
+      body.material = details->second.material;
+      body.properties = details->second.properties;
+    }
+    if (pd->Formation().IsNull() || pd->Formation()->OfProduct().IsNull()) return;
+    body.part_id = text(pd->Formation()->OfProduct()->Id());
+    body.description = text(pd->Formation()->OfProduct()->Description());
   }
 
   double precision_of(const Product& pd) {
@@ -411,6 +530,13 @@ private:
   occ::handle<Transfer_TransientProcess> transfer_;
   Model out_;
 
+  struct Details {
+    std::string material;
+    std::vector<std::pair<std::string, std::string>> properties;
+  };
+  std::unordered_map<Entity, Details> details_;
+  std::vector<occ::handle<StepVisual_PresentationLayerAssignment>> layers_;
+  std::unordered_map<const TopoDS_TShape*, std::vector<std::string>> layers_of_;
   std::vector<Product> products_, roots_;
   std::unordered_map<Entity, std::vector<Placed>> children_;
   std::unordered_map<Entity, std::pair<Entity, size_t>> use_;

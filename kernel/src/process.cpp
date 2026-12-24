@@ -1,7 +1,10 @@
 #include "process.h"
 
+#include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Poly_Triangulation.hxx>
 #include <ShapeProcess_ShapeContext.hxx>
@@ -13,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <exception>
 #include <map>
 #include <mutex>
@@ -55,17 +59,56 @@ void repair(Body& body, Repair level) {
   body.shape = repaired;
 }
 
+namespace {
+
+bool meshed(const TopoDS_Face& face, int* triangles = nullptr) {
+  TopLoc_Location location;
+  const auto mesh = BRep_Tool::Triangulation(face, location);
+  if (triangles) *triangles = mesh.IsNull() ? 0 : mesh->NbTriangles();
+  return !mesh.IsNull() && mesh->NbTriangles() > 0;
+}
+
+// Faces without triangles, each with an allowed error small enough to fit it.
+std::vector<std::pair<double, TopoDS_Face>> unmeshed(const TopoDS_Shape& shape) {
+  std::vector<std::pair<double, TopoDS_Face>> result;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    const TopoDS_Face face = TopoDS::Face(it.Current());
+    if (meshed(face)) continue;
+    Bnd_Box box;
+    BRepBndLib::Add(face, box, false);
+    if (!box.IsVoid() && box.SquareExtent() > 0) result.push_back({0.1 * std::sqrt(box.SquareExtent()), face});
+  }
+  return result;
+}
+
+} // namespace
+
 MeshCount mesh(const Body& body, double deflection, bool parallel) {
   BRepMesh_IncrementalMesh(body.shape, deflection, false, 0.5, parallel);
+  // A face not much bigger than the allowed error collapses to nothing, so mesh again, sized to fit it. Do the
+  // whole body if that is cheap, because then neighbours still meet exactly. Otherwise only the face.
+  if (auto missing = unmeshed(body.shape); !missing.empty()) {
+    double finest = deflection;
+    for (const auto& [size, face] : missing) finest = std::min(finest, size);
+    if (finest < deflection && finest >= deflection / 10) {
+      BRepMesh_IncrementalMesh(body.shape, finest, false, 0.5, parallel);
+      missing = unmeshed(body.shape);
+    }
+    // Whether a boundary crosses itself, which defeats the mesher, depends on the exact step. So try others,
+    // coarser ones too: a slightly rough face is better than a hole.
+    for (const auto& [size, face] : missing)
+      for (const double step : {size, deflection / 4, deflection * 4, deflection / 16, deflection * 10}) {
+        BRepTools::Clean(face);
+        BRepMesh_IncrementalMesh(face, std::min(step, size), false, 0.5, false);
+        if (meshed(face)) break;
+      }
+  }
   MeshCount count;
-  for (TopExp_Explorer face(body.shape, TopAbs_FACE); face.More(); face.Next()) {
-    TopLoc_Location location;
-    const auto triangles = BRep_Tool::Triangulation(TopoDS::Face(face.Current()), location);
+  for (TopExp_Explorer it(body.shape, TopAbs_FACE); it.More(); it.Next()) {
+    int triangles = 0;
     count.faces++;
-    if (triangles.IsNull() || triangles->NbTriangles() == 0)
-      count.failed_faces++;
-    else
-      count.triangles += triangles->NbTriangles();
+    count.failed_faces += !meshed(TopoDS::Face(it.Current()), &triangles);
+    count.triangles += triangles;
   }
   return count;
 }

@@ -19,6 +19,13 @@ struct Body {
   std::optional<Color> color;
   std::unordered_map<const TopoDS_TShape*, Color> face_colors;
   double precision = 1e-4; // the file's stated uncertainty, used as the repair tolerance
+  std::string part_id, description, material;
+  std::vector<std::string> layers;
+  std::vector<std::pair<std::string, std::string>> properties;
+};
+
+struct FileInfo {
+  std::string name, schema, description, author, organization, system, preprocessor, date, unit;
 };
 
 struct Node {
@@ -31,6 +38,7 @@ struct Node {
 };
 
 struct Model {
+  FileInfo file;
   std::vector<Body> bodies;
   std::vector<Node> nodes; // parents come before children
   int missing_parts = 0;   // parts named in the file with no geometry in it, e.g. external references

@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkimViewer icon set</title>
+<style>
+@font-face{font-family:Barlow;font-weight:400;src:url(preview/Barlow-Regular.woff2)}
+@font-face{font-family:Barlow;font-weight:600;src:url(preview/Barlow-SemiBold.woff2)}
+@font-face{font-family:Barlow;font-weight:700;src:url(preview/Barlow-Bold.woff2)}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1119);--ink:light-dark(#141a22,#eef2f8);--soft:light-dark(#4d5866,#a9b4c3);--line:light-dark(#cbd3dd,#2c3646);--act:light-dark(#1450b4,#8dbbff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.in{max-width:1240px;margin:0 auto;padding-inline:clamp(16px,4vw,48px)}
+h1,h2,h3,p{margin:0}h2{font:700 34px/1.05 Barlow,sans-serif}h3{font:600 20px/1.2 Barlow,sans-serif}
+section{padding-block:56px}section>.in>p{max-width:62ch;margin-top:10px;color:var(--soft)}
+button,a.save{font:600 16px/1 Barlow,sans-serif;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--act);cursor:pointer}
+a.save{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+button:hover,a.save:hover{border-color:var(--act)}:focus-visible{outline:3px solid #6fa8ff;outline-offset:2px}
+.head{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between}
+img{display:block;max-width:100%}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.hero{background:#0c2f73;color:#fff;padding:0}
+.hero .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:center;padding-block:48px 12px}
+.hero h1{font:700 clamp(36px,5vw,52px)/1.05 Barlow,sans-serif}
+.hero p{margin:14px 0 24px;font-size:19px;max-width:36ch;color:#dbe6fb}
+.hero button{background:#fff;color:#0c2f73;border-color:#fff;min-height:48px;padding-inline:22px;font-size:18px}
+.hero button:hover{background:#dbe6fb}
+.hero img{width:min(100%,400px);margin:0 auto}
+.milk{display:block;width:100%;height:64px;margin-top:-22px}
+.milk path{fill:var(--bg)}
+#msg{min-height:26px;margin:12px 0 0;font-size:16px}
+@media(max-width:640px){.hero .in{grid-template-columns:minmax(0,1fr);gap:8px;padding-top:32px}.hero img{width:210px;order:-1}}
+</style>
+<header class="hero">
+<div class="in">
+<div>
+<h1>SkimViewer icon set</h1>
+<p>The milk carton with a viewfinder on the front, in every format the app, installer and repo need.</p>
+
+</div>
+<img src="svg/skimviewer.svg" alt="SkimViewer logo: a blue and grey milk carton with viewfinder brackets on its front" width="400" height="400">
+</div>
+<svg class="milk" viewBox="0 0 1200 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 40C160 4 300 10 460 34S800 62 960 32S1130 14 1200 28V64H0Z"/></svg>
+</header>
+
+<style>
+.ico{margin-top:36px}
+.ico h3{margin-bottom:10px}.ico h3 span{font-weight:400;color:var(--soft);font-size:16px;margin-inline-start:8px}
+.strip{display:flex;gap:22px;align-items:end;overflow-x:auto;padding:22px;background:#eef1f5}
+.strip.dk{background:#1b2029}
+.strip figure{margin:0;flex:none;text-align:center;font-size:14px;color:#4d5866}.dk figure{color:#a9b4c3}
+.strip img{max-width:none;margin:0 auto 6px}
+.zoom{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:20px;margin-top:20px}
+.zoom figure{margin:0;font-size:15px;color:var(--soft)}
+.zoom div{background:#eef1f5;padding:16px;margin-bottom:8px}.zoom img{width:100%;height:auto;image-rendering:pixelated}
+</style>
+<section>
+<div class="in">
+<div class="head"><h2>Windows icons</h2><a class="save" href="windows/">Open the windows folder</a></div>
+<p>Each .ico holds nine sizes, shown here at actual size as stored in the file. Your screen scaling may enlarge them.</p>
+<div id="icons"></div>
+<h3 style="margin-top:44px">Up close</h3>
+<p style="margin-top:6px;color:var(--soft);max-width:62ch">The small sizes are separate drawings. At 24 pixels and below, the brackets become one white square so the front stays readable.</p>
+<div class="zoom" id="zoom"></div>
+</div>
+</section>
+
+<style>
+.logos{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:20px;margin-top:28px}
+.logos figure{margin:0;grid-column:span 3;display:flex;flex-direction:column}
+.logos .w{grid-column:span 6}
+.logos div{display:grid;place-items:center;height:210px;padding:24px;background:#eef1f5}
+.logos .dk{background:#1b2029}.logos .bl{background:#1450b4}
+.logos img{max-height:100%;height:150px;width:auto}.logos .w img{height:auto;width:min(100%,420px)}
+figcaption{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding-top:10px}
+figcaption b{font-weight:600;display:block;overflow-wrap:anywhere}figcaption span{color:var(--soft);font-size:15px}
+@media(max-width:860px){.logos figure{grid-column:span 6}.logos .w{grid-column:span 12}}
+@media(max-width:480px){.logos figure{grid-column:span 12}}
+</style>
+<section style="padding-top:0">
+<div class="in">
+<div class="head"><h2>SVG logos</h2><a class="save" href="svg/">Open the svg folder</a></div>
+<div class="logos" id="svgs"></div>
+</div>
+</section>
+
+<style>
+.png{background:#1450b4;color:#fff}
+.png h2+a.save{color:#fff;border-color:#6fa8ff}.png h2+a.save:hover{border-color:#fff}
+section.png>.in>p{color:#dbe6fb}
+.pngs{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px;margin-top:26px}
+.pngs figure{margin:0;background:#fff;color:#141a22;padding:14px;text-align:center}
+.pngs div{height:104px;display:grid;place-items:center}
+.pngs img{max-height:100px;width:auto}
+.pngs a.save{color:#1450b4;border-color:#cbd3dd;margin-top:10px;width:100%;padding:0 6px}.pngs a.save:hover{border-color:#1450b4}
+</style>
+<section class="png">
+<div class="in">
+<div class="head"><h2>PNGs</h2><a class="save" href="png/">Open the png folder</a></div>
+<p>Transparent backgrounds. Anything larger than 100 pixels is scaled down here.</p>
+<div class="pngs" id="pngs"></div>
+</div>
+</section>
+
+<style>
+.inst{display:flex;flex-wrap:wrap;gap:24px;align-items:end;margin-top:26px}
+.inst figure{margin:0;font-size:15px;color:var(--soft)}
+.inst img{border:1px solid var(--line);margin-bottom:8px}
+.gh{margin-top:26px;width:100%;max-width:960px;height:auto;border:1px solid var(--line)}
+</style>
+<section>
+<div class="in">
+<div class="head"><h2>Installer images</h2><a class="save" href="installer/">Open the installer folder</a></div>
+<p>For the Inno Setup wizard, shown at actual size.</p>
+<div class="inst" id="inst"></div>
+</div>
+</section>
+<section style="padding-top:0">
+<div class="in">
+<div class="head"><h2>GitHub social preview</h2><a class="save" href="github/social-preview.png">Open the PNG</a></div>
+<p>1280 × 640. Upload it yourself in the repo’s settings.</p>
+<img class="gh" src="github/social-preview.png" alt="SkimViewer logo and name on a pale background" width="1280" height="640">
+</div>
+</section>
+
+<style>
+.cols{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:26px}
+.cols button{border:0;border-radius:0;height:120px;display:flex;align-items:end;padding:14px;color:#0b1220;box-shadow:inset 0 0 0 1px #0001}
+.cols .k{color:#fff}
+@media(max-width:700px){.cols{grid-template-columns:repeat(3,minmax(0,1fr))}.cols button{height:88px;padding:10px;font-size:15px}}
+</style>
+<section style="padding-top:0">
+<div class="in">
+<div class="head"><h2>Colors</h2><a class="save" href="README.md">Open the README</a></div>
+<p>Select a color to copy it. The name is set in Barlow SemiBold, converted to outlines, so you don’t need the font.</p>
+<div class="cols" id="cols">
+<button class="k" style="background:#1450b4">#1450B4</button><button class="k" style="background:#1f6feb">#1F6FEB</button><button style="background:#6fa8ff">#6FA8FF</button><button style="background:#98a3b1">#98A3B1</button><button style="background:#cbd3dd">#CBD3DD</button><button style="background:#ffffff">#FFFFFF</button>
+</div>
+</div>
+</section>
+
+<script>
+{
+const $=i=>document.getElementById(i),S=[256,128,64,48,40,32,24,20,16];
+const strip=(n,c)=>`<div class="strip ${c}" tabindex="0" role="group" aria-label="${n} sizes">${(c?S.slice(2):S).map(s=>`<figure><img src="preview/${n}-${s}.png" width="${s}" height="${s}" alt="">${s}</figure>`).join('')}</div>`;
+$('icons').innerHTML=[['skimviewer','the app, window, taskbar and installer'],['step-file','.step and .stp files'],['stl-file','.stl files']].map(([n,u])=>`<div class="ico"><h3>${n}.ico<span>${u}</span></h3>${strip(n,'')}${strip(n,'dk')}</div>`).join('');
+$('zoom').innerHTML=[48,32,24,16].map(s=>`<figure><div><img src="preview/skimviewer-${s}.png" width="${s}" height="${s}" alt="App icon at ${s} pixels, enlarged"></div>${s} pixels</figure>`).join('');
+const V=[['logo-light-background','For light backgrounds','w'],['logo-dark-background','For dark backgrounds','w','dk'],['skimviewer','Master, 48 pixels and up'],['skimviewer-small','32 to 40 pixels'],['skimviewer-tiny','16 to 24 pixels'],['skimviewer-mono-black','One color, black'],['skimviewer-mono-white','One color, white','','bl'],['step-file','STEP file icon'],['stl-file','STL file icon']];
+$('svgs').innerHTML=V.map(([n,u,w='',b=''])=>`<figure class="${w}"><div class="${b}"><img src="svg/${n}.svg" alt="${u}"></div><figcaption><span><b>${n}.svg</b>${u}</span><a class="save" href="svg/${n}.svg" aria-label="Open ${n}.svg">Open</a></figcaption></figure>`).join('');
+$('pngs').innerHTML=[1024,512,256,128,64,48,40,32,24,20,16].map(s=>`<figure><div><img src="png/skimviewer-${s}.png" width="${s}" height="${s}" alt=""></div>${s} × ${s}<a class="save" href="png/skimviewer-${s}.png" aria-label="Open the ${s} pixel PNG">Open</a></figure>`).join('');
+$('inst').innerHTML=[['wizard-large-328x628',328,628],['wizard-large-164x314',164,314],['wizard-small-138',138,138],['wizard-small-110',110,110],['wizard-small-55',55,55]].map(([n,w,h])=>`<figure><img src="preview/${n}.png" width="${w}" height="${h}" alt="">${n}.bmp</figure>`).join('');
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.parentNode.id==='cols'){const t=b.textContent;try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch{b.textContent='Copy failed'}setTimeout(()=>b.textContent=t,1200);return}
+});
+}
+</script>
+</body>
+</html>

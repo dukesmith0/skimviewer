@@ -5,14 +5,24 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | Step | State |
 |---|---|
 | 0. Kernel and timing | done |
-| 1. Cache, renderer, CLI `render` and `info` | done, in review |
-| 2. MCP server | next |
+| 1. Cache, renderer, CLI `render` and `info` | built and tested, not reviewed or merged yet |
+| 2. MCP server | started |
 | 3. App window | |
 | 4. Measuring | |
 | 5. Section view | |
 | 6. STL, export, preferences | |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
 | 7. Installer, file types, README, draft release | |
+
+## Resume here
+
+Everything is on the branch `step-0-kernel`. `main` still has only the first commit.
+
+1. Code review and Ponytail review of `git diff main..cf3c4b8`. They were started and stopped before they reported. Fix what they find, then merge and push
+2. Step 2, by the plan in `docs/superpowers/plans/2026-12-24-step-2-mcp-server.md`:
+   - `crates/core/src/annotate.rs` (labels) is written and its 5 tests pass. Nothing uses it yet
+   - `crates/cli/src/mcp.rs` is a first draft that has never been compiled and is not part of the build. It expects `Labels` and `envelope` in `shot::Shot`, a body range in `shot::info`, and `Renderer::lost`, none of which exist yet
+   - Do not turn on rmcp's `transport-io` feature: it brings in tokio's networking. The draft passes standard input and output itself, which needs tokio's `rt` and `io-std` and the `base64` crate
 
 ## What works
 

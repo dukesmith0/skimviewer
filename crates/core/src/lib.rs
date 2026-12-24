@@ -1,5 +1,6 @@
 //! Everything the app, the command line and the MCP server share.
 
+pub mod annotate;
 pub mod cache;
 pub mod camera;
 pub mod load;

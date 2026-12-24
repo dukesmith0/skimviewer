@@ -1,0 +1,15 @@
+# Owner's CAD files and results: never commit (DESIGN.md section 13)
+/benchmarks/speed/
+/benchmarks/correctness/
+/benchmarks/robustness/
+/benchmarks/results/
+/benchmarks/generated/plate_5000_holes.step
+/benchmarks/generated/screws_10000.step
+/benchmarks/generated/bodies_1000_unique.step
+
+# Build output
+/target/
+/build/
+/dist/
+/.claude/worktrees/
+/.claude/settings.local.json

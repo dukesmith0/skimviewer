@@ -31,7 +31,7 @@ The first four come from the owner's goals. The others are proposed. Measure all
 
 ### Not in version 1
 
-PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, Explorer thumbnails, macOS/Linux, auto-update.
+PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux, auto-update.
 
 ## 2. Architecture
 
@@ -201,6 +201,8 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 - Measure
 - in/mm switch, one click, updates every number on screen
 
+**Keys:** Left and Right open the previous and next model in the same folder. Esc cancels the current tool, then closes the window. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
+
 **Views:** Home (`4`), Fit (`F`), clickable cube with faces, edges and corners, "Keep cube" toggle.
 
 **Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
@@ -284,10 +286,23 @@ Version 1 is headless: the server does not control an open app window.
 
 - Register for `.step`, `.stp` and `.stl` through ProgIDs and Registered Applications capabilities
 - Windows does not let an installer silently make itself the default. Offer a button that opens the Default Apps settings page
-- Installer options: file types, desktop shortcut, add CLI to PATH
+- Installer options: file types, desktop shortcut, add CLI to PATH, Explorer thumbnails (off by default)
 - Also ship a portable zip
 - Unsigned builds will probably trigger SmartScreen. Note this in the README; look at code signing later
 - App: MIT. OCCT is LGPL-2.1: ship it as separate DLLs beside the kernel program, with its license and source link
+
+### Explorer thumbnails (optional add-on)
+
+Added by the owner on 2026-12-23. Reference: [Papa's Best STL Thumbnails](https://papas-best.com/stlthumbnails_en), which covers STL only. Ours covers `.stl`, `.step` and `.stp`.
+
+- Off unless the user ticks it in the installer. Per-user, no admin rights, and removed cleanly by the uninstaller or by unticking it
+- A small Rust DLL (`IThumbnailProvider`, started from a stream) that Windows runs in its own helper process, never inside Explorer itself
+- It never loads OCCT. STL is read in the DLL. STEP uses the cache if the file was opened before, otherwise the kernel process at coarse quality with tighter memory and time limits
+- A file that is too large, too slow or damaged gets its normal icon, never a broken picture or a hang
+- Same view and colors as the app's Home view, on a transparent background with a correct alpha channel (a wrong one shows as black)
+- Looking at a folder must not fill the model cache
+- No network, like everything else
+- Windows keeps old thumbnails until its own thumbnail cache is cleared. Say so in the README
 
 For development, conda-forge has a prebuilt Windows `occt` 8.0.2 package (`novtk` build). For release, build only the toolkits needed.
 
@@ -312,7 +327,37 @@ Done when: known dimensions match to 1e-6 mm for plane, cylinder, circle and tri
 
 **Step 5. Section view** with free rotation, fill and hatching.
 
-**Step 6. STL input, export, preferences.** STL parsing is pure Rust and needs no kernel.
+**Step 6. STL input, export, preferences.** 
+STL reader rules, from the owner:
+
+- Pure Rust. Never start the kernel process for an STL
+- Decide binary or text by checking the file size against the triangle count, never by whether the file starts with "solid"
+- Never trust the triangle count before allocating memory
+- Show the raw triangles first. Merge vertices, find edges and check for holes in the background
+- Work out normals from the triangles, not the stored ones
+- Broken meshes still open, with a short note such as "333 open edges". Leave section cuts unfilled where the mesh isn't closed
+- STL has no units. Assume mm and say so. If the largest dimension is under 1, suggest meters or inches, but never convert automatically
+- Accept the untidy text that real programs write: a missing `endsolid`, comma decimals, a byte order mark, several objects
+
+STL tests, written first:
+
+- Fast suite: tiny files made in code, covering binary, text, uppercase, CRLF, "solid" in a binary header, 0 bytes, header only, cut off mid-triangle, a false count of 4 billion, NaN coordinates and flipped normals. Bad files give a clear error and never crash
+- Background suite: every file in `benchmarks/stl` against `expected.json`. Render each one and look at the image
+- Stress, background only: build a 9.5-million-triangle file in the temp folder from 10 copies of `nasa_moon_tycho`. Delete it afterward
+
+STL speed targets, release build, not cached by the app:
+
+| File | Target |
+|---|---|
+| Under 250,000 triangles | first image in under 150 ms |
+| `nasa_moon_tycho`, 950,000 triangles | first image in under 300 ms |
+| 9.5 million triangles | first image in under 2 s |
+| Any of them reopened | under 200 ms. If reading the STL directly beats the cache, skip the cache for STL |
+
+Done when: a table shows time, triangles and defects found against `expected.json`, with the renders. Never loosen a test or target to get a pass.
+
+**Step 6b. Explorer thumbnails**, as described in section 10.
+Done when: real thumbnails appear for all three file types, a damaged or huge file falls back to its icon, and nothing is registered when the option is off.
 
 **Step 7. Installer, file types, README, GitHub release build.** The release stays a draft.
 
@@ -347,7 +392,7 @@ Tests, reference images and budgets may not be loosened to get a pass. If one is
 
 ### Benchmark models
 
-The owner has already placed these in `benchmarks/speed`, `benchmarks/generated` and `benchmarks/correctness`. Nothing needs downloading. Treat them as read-only.
+The owner has already placed these in `benchmarks/speed`, `benchmarks/generated`, `benchmarks/correctness` and `benchmarks/stl`. Nothing needs downloading. Treat them as read-only.
 
 **`speed/`: real files, ignored by git.** From `tpaviot/pythonocc-demos` at commit `0bbdf10`. No license file was found there, so **never commit them**.
 
@@ -376,6 +421,18 @@ The owner has already placed these in `benchmarks/speed`, `benchmarks/generated`
 
 **`correctness/`: NIST test parts, ignored by git.** STEP files exported from commercial CAD. Search the folder recursively and skip anything that is not STEP. There are no expected values supplied, so check: loads without error, failed-face count is no worse than full repair, metadata and colors are present, and the render looks right. Record face counts and envelopes from the first reviewed run, and fail on later changes. Ignore tolerances (PMI) for now.
 
+**`stl/`: real-world STL files, ignored by git.** Read-only. The licenses differ and are listed in its `SOURCES.md`. Its `expected.json` gives each file's format, triangle count, envelope, connected pieces, open edges, edges shared by more than two triangles, and triangles without area. Vertices count as the same point only if their coordinates match exactly.
+
+| Model | Why |
+|---|---|
+| `3dbenchy`, `nasa_cubesat_bottom` | Binary files whose header starts with "solid" |
+| `prusa_einsy_base_ascii` | Text, 9,142 triangles |
+| `prusa_motor_holder`, `voron_filter_housing` | The two spare bytes after each triangle are used, sometimes for color |
+| `nasa_nebula_messy`, `nasa_vesta`, `nasa_sls`, `nasa_rover_*` | Holes, several pieces, edges shared by more than two triangles |
+| `ur3_shoulder_metres` | Modelled in meters, so it looks 0.1 mm large. 688 triangles have no area |
+| `nasa_moon_tycho`, 47.5 MB | 950,000 triangles: speed |
+| `voron_empty_file` | 0 bytes: must give a clear error |
+
 Robustness sets and the owner's private files are out of scope for now.
 
 ### How to benchmark
@@ -395,7 +452,7 @@ Robustness sets and the owner's private files are out of scope for now.
 
 ## 13. Rules for Claude Code
 
-- Never commit `benchmarks/speed`, `benchmarks/correctness`, benchmark results, or any other CAD file the owner supplies
+- Never commit `benchmarks/speed`, `benchmarks/correctness`, `benchmarks/stl`, benchmark results, or any other CAD file the owner supplies
 - Keep C++ to the kernel program only, and small
 - Minimalism applies to code, not to requirements. The kernel process split, input validation, failed-face reporting and tests in this document are required, not over-engineering
 - Measure before optimising, and record results in `docs/perf.md`
@@ -412,5 +469,6 @@ Robustness sets and the owner's private files are out of scope for now.
 | Cache | On disk only, with a clear button in Preferences |
 | License | MIT |
 | First visible milestone | CLI renderer |
+| Explorer thumbnails | Yes, as an optional add-on for STL, STEP and STP |
 
 Assumed, tell the owner if either causes trouble: large assemblies stream in body by body, and the oldest supported Windows is Windows 10 22H2, 64-bit.

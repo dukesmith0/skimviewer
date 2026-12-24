@@ -18,7 +18,7 @@ Cargo is at `~/.cargo/bin`. After the first fetch, everything must build and tes
 
 ## Rules (DESIGN.md section 13)
 
-- Never commit `benchmarks/speed`, `benchmarks/correctness` (the NIST files),
+- Never commit `benchmarks/speed`, `benchmarks/correctness` (the NIST files), `benchmarks/stl`,
   `benchmarks/results`, or any other CAD file the owner supplies
 - Keep C++ to the kernel program only, and small
 - Minimalism applies to code, not to requirements. The kernel process split, input validation,

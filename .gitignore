@@ -1,6 +1,7 @@
 # Owner's CAD files and results: never commit (DESIGN.md section 13)
 /benchmarks/speed/
 /benchmarks/correctness/
+/benchmarks/stl/
 /benchmarks/robustness/
 /benchmarks/results/
 /benchmarks/generated/plate_5000_holes.step

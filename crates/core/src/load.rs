@@ -1,0 +1,280 @@
+//! Opens a model: from the cache, or by running the kernel in a process of its own.
+
+use crate::cache::{self, Cache};
+use crate::model::{self, Geometry, Model, Structure, Summary};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::core::PCWSTR;
+
+/// How long the kernel may stay silent before it is stopped. One hard body can take minutes.
+const SILENCE: Duration = Duration::from_secs(300);
+/// One body larger than this is refused. A body of a million triangles is about 50 MB.
+const LARGEST_RECORD: usize = 1 << 30;
+
+/// What arrives while a file is being converted. A cached file sends nothing.
+pub enum Event {
+    Structure(Structure),
+    /// Replaces any earlier version of the same body.
+    Body(Geometry),
+}
+
+/// How the kernel is run. The defaults are right for everything except tests.
+pub struct Kernel {
+    pub program: PathBuf,
+    /// In bytes. The kernel is stopped when it needs more.
+    pub memory: usize,
+    pub silence: Duration,
+}
+
+impl Kernel {
+    /// The kernel that belongs to this program: in a folder beside it, or in development one level up.
+    pub fn find() -> Result<Self, String> {
+        let name = format!("{}-kernel.exe", crate::CLI);
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut candidates = program.ancestors().skip(1).take(2).map(|dir| dir.join("kernel").join(&name));
+        candidates.find(|p| p.is_file()).map(Self::at).ok_or_else(|| format!("{name} is missing. Reinstall {}", crate::PRODUCT))
+    }
+
+    pub fn at(program: PathBuf) -> Self {
+        let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: `status` is a valid structure with its size filled in.
+        let total = unsafe { GlobalMemoryStatusEx(&mut status) }.map_or(8 << 30, |()| status.ullTotalPhys);
+        Self { program, memory: (total as usize / 2).max(2 << 30), silence: SILENCE }
+    }
+}
+
+/// Opens a STEP file, or a cache file by its own path. `preview` asks for quick versions first.
+pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(cache::EXTENSION)) {
+        return Cache::load_file(path).map_err(|e| format!("cannot open {}: {e}", path.display()));
+    }
+    open_with(&Kernel::find()?, &Cache::user(), path, preview, on)
+}
+
+pub fn open_with(kernel: &Kernel, cache: &Cache, path: &Path, preview: bool, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+    let cannot = |e: io::Error| format!("cannot open {}: {e}", path.display());
+    let key = Cache::key(File::open(path).map_err(cannot)?, File::open(&kernel.program).map_err(cannot)?).map_err(cannot)?;
+    if let Some(model) = cache.load(&key) {
+        return Ok(model);
+    }
+    // The cache only saves time. Without it, for example on a full disk, the file must still open.
+    let exact = cache.prepare(&key).ok();
+    let result = convert(kernel, path, preview, exact.as_deref(), on);
+    if let Some(exact) = exact {
+        if result.is_ok() {
+            let _ = cache.publish(&exact, &key, cache::EXACT);
+        }
+        let _ = std::fs::remove_file(&exact);
+    }
+    let model = result?;
+    let _ = cache.store(&key, &model);
+    Ok(model)
+}
+
+fn convert(kernel: &Kernel, path: &Path, preview: bool, exact: Option<&Path>, on: &mut dyn FnMut(Event)) -> Result<Model, String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(&kernel.program);
+    command.arg("load").arg(path).creation_flags(CREATE_NO_WINDOW);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if preview {
+        command.arg("--preview");
+    }
+    if let Some(exact) = exact {
+        command.arg("--exact").arg(exact);
+    }
+    let mut child = command.spawn().map_err(|e| format!("cannot start the STEP converter: {e}"))?;
+    // Ends the kernel when dropped, and when this process ends for any reason.
+    let job = Job::around(&child, kernel.memory).map_err(|e| {
+        let _ = child.kill();
+        format!("cannot limit the STEP converter: {e}")
+    })?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let complaint = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.by_ref().take(4096).read_to_end(&mut text);
+        let _ = io::copy(&mut stderr, &mut io::sink()); // keep reading, or the kernel would get stuck
+        String::from_utf8_lossy(&text).trim().trim_start_matches("error: ").to_string()
+    });
+    let (sender, records) = sync_channel(4);
+    std::thread::spawn(move || {
+        while let Some(record) = read_record(&mut stdout).transpose() {
+            if sender.send(record).is_err() {
+                break;
+            }
+        }
+    });
+
+    // Every way out of here drops the job, which ends the kernel.
+    let mut model: Option<Model> = None;
+    loop {
+        match records.recv_timeout(kernel.silence) {
+            Ok(Ok(record)) => {
+                if accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))? {
+                    return model.ok_or_else(|| "the STEP converter sent no model".to_string());
+                }
+            }
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => return Err("the STEP converter stopped responding".into()),
+        }
+    }
+    let Some(code) = exit_code(&mut child, Duration::from_secs(5)) else {
+        return Err("the STEP converter stopped responding".into());
+    };
+    if job.hit_the_limit(kernel.memory) {
+        let limit = kernel.memory as f64 / f64::from(1 << 30);
+        return Err(format!("this file needs more than the {limit:.1} GB of memory that the STEP converter may use"));
+    }
+    match complaint.join() {
+        Ok(text) if code == 2 && !text.is_empty() => Err(text),
+        _ => Err(format!("the STEP converter crashed on this file (code {code:#x})")),
+    }
+}
+
+fn exit_code(child: &mut Child, patience: Duration) -> Option<i32> {
+    let began = Instant::now();
+    while began.elapsed() < patience {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+struct Record {
+    kind: u32,
+    payload: model::Bytes,
+}
+
+fn read_record(from: &mut impl Read) -> io::Result<Option<Record>> {
+    let mut head = [0u8; 8];
+    let first = from.read(&mut head)?;
+    if first == 0 {
+        return Ok(None);
+    }
+    from.read_exact(&mut head[first..])?;
+    let [kind, length]: [u32; 2] = bytemuck::cast(head);
+    if length as usize > LARGEST_RECORD {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(Record { kind, payload: model::aligned(length as usize, |to| from.read_exact(to))? }))
+}
+
+/// Returns whether that was the last record.
+fn accept(model: &mut Option<Model>, record: Record, on: &mut dyn FnMut(Event)) -> Result<bool, String> {
+    let length = record.payload.len();
+    match (record.kind, model) {
+        (1, model @ None) => {
+            let structure = Structure::parse(&record.payload)?;
+            on(Event::Structure(structure.clone()));
+            *model = Some(Model::new(structure));
+        }
+        (2, Some(model)) => {
+            let geometry = Geometry::parse(record.payload, 0..length)?;
+            let slot = model.geometry.get_mut(geometry.header.body as usize).ok_or("a body that is not in the list")?;
+            on(Event::Body(geometry.clone()));
+            *slot = Some(geometry);
+        }
+        (3, Some(model)) => {
+            model.summary = Summary::parse(&record.payload)?;
+            if model.geometry.iter().any(|g| g.as_ref().is_none_or(|g| g.header.stage != model::FINE)) {
+                return Err("some bodies never arrived".into());
+            }
+            return Ok(true);
+        }
+        _ => return Err("records in the wrong order".into()),
+    }
+    Ok(false)
+}
+
+struct Job(HANDLE);
+
+impl Job {
+    fn around(child: &Child, memory: usize) -> windows::core::Result<Self> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION { ProcessMemoryLimit: memory, ..Default::default() };
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        // SAFETY: the job handle is ours, the structure matches the class and size given, and `child` is alive.
+        unsafe {
+            let job = Self(CreateJobObjectW(None, PCWSTR::null())?);
+            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
+            AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))?;
+            Ok(job)
+        }
+    }
+
+    /// Windows does not say which allocation was refused, only how much was in use at the most.
+    fn hit_the_limit(&self, memory: usize) -> bool {
+        let mut used = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: the structure matches the class and size given.
+        let known = unsafe {
+            QueryInformationJobObject(Some(self.0), JobObjectExtendedLimitInformation, (&raw mut used).cast(), size_of_val(&used) as u32, None)
+        };
+        known.is_ok() && used.PeakProcessMemoryUsed >= memory / 10 * 9
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and is closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::tests::block;
+
+    const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a"}],"nodes":[{"name":"a","parent":-1,"body":0}]}"#;
+
+    fn stream(records: &[(u32, &[u8])]) -> Vec<u8> {
+        records.iter().flat_map(|(kind, data)| [&kind.to_le_bytes()[..], &(data.len() as u32).to_le_bytes(), data].concat()).collect()
+    }
+
+    fn receive(mut bytes: &[u8]) -> Result<(Model, bool), String> {
+        let (mut model, mut done) = (None, false);
+        while let Some(record) = read_record(&mut bytes).map_err(|e| e.to_string())? {
+            done |= accept(&mut model, record, &mut |_| ())?;
+        }
+        Ok((model.ok_or("nothing")?, done))
+    }
+
+    #[test]
+    fn a_whole_stream_becomes_a_model() {
+        let (model, done) = receive(&stream(&[(1, STRUCTURE), (2, &block()), (3, br#"{"envelope":[[0,0,0],[1,1,1]]}"#)])).unwrap();
+        assert!(done && model.geometry[0].is_some() && model.summary.envelope.is_some());
+    }
+
+    #[test]
+    fn bad_streams_are_refused() {
+        let done: &[u8] = br#"{"envelope":[[0,0,0],[1,1,1]]}"#;
+        let mut other_body = block();
+        other_body[0] = 1;
+        let mut coarse = block();
+        coarse[4] = 1;
+        for (what, records) in [
+            ("a body before the structure", stream(&[(2, &block())])),
+            ("two structures", stream(&[(1, STRUCTURE), (1, STRUCTURE)])),
+            ("an unknown kind", stream(&[(1, STRUCTURE), (9, b"")])),
+            ("a body that is not in the list", stream(&[(1, STRUCTURE), (2, &other_body)])),
+            ("the end without all bodies", stream(&[(1, STRUCTURE), (3, done)])),
+            ("the end with only a coarse body", stream(&[(1, STRUCTURE), (2, &coarse), (3, done)])),
+            ("an endless record", [&1u32.to_le_bytes()[..], &u32::MAX.to_le_bytes()].concat()),
+            ("a cut-off record", stream(&[(1, STRUCTURE)])[..20].to_vec()),
+        ] {
+            assert!(receive(&records).is_err(), "accepted {what}");
+        }
+    }
+}

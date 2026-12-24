@@ -1,0 +1,149 @@
+// Compiled by build.rs. The constants and structures match render.rs.
+
+cbuffer Frame : register(b0) {
+    row_major float4x4 clip;       // from mm, relative to the scene's center
+    row_major float4x4 view;       // the same, rotated only: z points at the viewer
+    float2 pixels;                 // size of the picture
+    float pixels_per_mm;
+    float edge_width;              // in pixels
+    float edge_bias;               // how far edges are lifted toward the viewer, in clip depth
+    uint highlight_count;
+    uint pass_kind;                // 0 everything, 1 only what is highlighted, 2 only what is not
+    uint finish;                   // 0 standard, 1 realistic
+    float edge_strength;           // 0 to 1
+    float3 unused;
+};
+
+struct Instance {
+    float4 row0, row1, row2;
+    uint color;                    // RGBA, red lowest
+    uint state;                    // 1 highlighted, 2 has highlighted faces, 4 has highlighted edges, 8 one color for all faces
+    uint first_face, first_segment;
+    uint id;
+    float size;                    // in mm
+    uint2 pad;
+};
+
+StructuredBuffer<Instance> instances : register(t0);
+StructuredBuffer<uint2> highlights : register(t1);   // instance ID, and face or (top bit set) edge
+StructuredBuffer<uint> face_colors : register(t2);   // 0: use the instance's color
+StructuredBuffer<float3> edge_points : register(t3);
+StructuredBuffer<uint2> segments : register(t4);     // first of its two points, and edge
+
+static const float3 highlight_color = float3(1.0, 0.36, 0.0);
+static const float outside = 2;                      // a place that is never drawn
+
+float3 to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow(abs(c + 0.055) / 1.055, 2.4); }
+float4 unpack(uint c) { return float4(uint3(c, c >> 8, c >> 16) & 255, c >> 24) / 255.0; }
+
+bool listed(uint instance, uint element) {
+    for (uint i = 0; i < highlight_count; i++)
+        if (all(highlights[i] == uint2(instance, element))) return true;
+    return false;
+}
+
+float3 place(Instance i, float3 p) {
+    return float3(dot(i.row0, float4(p, 1)), dot(i.row1, float4(p, 1)), dot(i.row2, float4(p, 1)));
+}
+
+struct Surface {
+    float4 position : SV_Position;
+    float3 normal : NORMAL;
+    nointerpolation float4 color : COLOR;
+    nointerpolation uint2 id : ID;
+};
+
+Surface surface_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
+    Instance i = instances[index];
+    Surface o;
+    o.position = mul(clip, float4(place(i, position), 1));
+    float3 n = float3(dot(i.row0.xyz, normal), dot(i.row1.xyz, normal), dot(i.row2.xyz, normal));
+    o.normal = mul((float3x3)view, n);
+    uint own = (i.state & 8) ? 0 : face_colors[i.first_face + face];
+    float4 color = unpack(own ? own : i.color);
+    bool highlighted = (i.state & 1) || ((i.state & 2) && listed(i.id, face));
+    o.color = highlighted ? float4(highlight_color, 1) : float4(to_linear(color.rgb), color.a);
+    o.id = uint2(i.id, face) + 1;
+    if ((pass_kind == 1 && !highlighted) || (pass_kind == 2 && highlighted)) o.position = float4(outside, outside, outside, 1);
+    return o;
+}
+
+float3 light(float3 color, float3 normal) {
+    float3 n = normalize(normal);
+    if (n.z < 0) n = -n; // the inside of an open shell
+    color = lerp(0.018, 0.86, color); // no paint is perfectly black or white, and shape must stay visible in both
+    static const float3 key = normalize(float3(-0.45, 0.65, 0.75));
+    static const float3 fill = normalize(float3(0.8, -0.1, 0.55));
+    float diffuse = 0.60 * saturate(dot(n, key)) + 0.18 * saturate(dot(n, fill)) + 0.10 * n.z;
+    float ambient = 0.20 + 0.06 * n.y;
+    float3 h = normalize(key + float3(0, 0, 1));
+    float shine = saturate(dot(n, h));
+    if (finish == 1) {
+        // A dark floor, a bright horizon and a soft sky, seen in a satin surface.
+        float3 r = reflect(float3(0, 0, -1), n);
+        float sky = lerp(0.12, 0.85, smoothstep(-0.35, 0.65, r.y)) + 0.35 * exp(-18 * r.y * r.y);
+        float edge = 0.18 + 0.6 * pow(1 - n.z, 4);
+        return color * (diffuse + ambient) * 0.8 + lerp(color, 1, 0.45) * sky * edge + 0.35 * pow(shine, 60);
+    }
+    return color * (diffuse + ambient) + 0.05 * pow(shine, 24) + 0.03 * pow(1 - n.z, 3);
+}
+
+float4 surface_ps(Surface i) : SV_Target { return float4(light(i.color.rgb, i.normal), 1); }
+
+uint2 id_ps(Surface i) : SV_Target { return i.id; }
+
+// Weighted blended transparency (McGuire and Bavoil 2013): any number of layers in any order.
+struct Layers { float4 sum : SV_Target0; float hidden : SV_Target1; };
+
+Layers layers_ps(Surface i) {
+    float facing = abs(normalize(i.normal).z);
+    float alpha = i.color.a * lerp(0.55, 0.16, sqrt(facing));
+    float weight = alpha * clamp(300 * pow(1 - i.position.z, 3), 0.01, 300);
+    Layers o;
+    o.sum = float4(light(i.color.rgb, i.normal) * alpha, alpha) * weight;
+    o.hidden = alpha;
+    return o;
+}
+
+float4 screen_vs(uint v : SV_VertexID) : SV_Position { return float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1); }
+
+Texture2DMS<float4> layer_sum : register(t0);
+Texture2DMS<float> layer_hidden : register(t1);
+
+float4 blend_ps(float4 at : SV_Position, uint s : SV_SampleIndex) : SV_Target {
+    float4 sum = layer_sum.Load(int2(at.xy), s);
+    return float4(sum.rgb / max(sum.a, 1e-5), 1 - layer_hidden.Load(int2(at.xy), s));
+}
+
+struct Line {
+    float4 position : SV_Position;
+    nointerpolation float4 color : COLOR;
+};
+
+// Two triangles per piece of an edge, so that edges have the same width on every screen.
+Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
+    Instance i = instances[index];
+    uint2 segment = segments[i.first_segment + v / 6];
+    float4 a = mul(clip, float4(place(i, edge_points[segment.x]), 1));
+    float4 b = mul(clip, float4(place(i, edge_points[segment.x + 1]), 1));
+    static const uint corners[6] = {0, 1, 2, 2, 1, 3};
+    uint corner = corners[v % 6];
+    float2 along = (b.xy - a.xy) * pixels;
+    float size = length(along);
+    along = size > 1e-6 ? along / size : float2(1, 0);
+    float2 across = float2(-along.y, along.x);
+    float4 at = (corner & 1) ? b : a;
+    bool highlighted = (i.state & 4) && listed(i.id, segment.y | 0x80000000);
+    float width = highlighted ? edge_width * 2.5 : edge_width;
+    at.xy += (across * ((corner & 2) ? 1 : -1) + along * ((corner & 1) ? 1 : -1)) * width / pixels;
+    at.z = max(at.z - edge_bias * (highlighted ? 2 : 1), 0);
+    Line o;
+    o.position = at;
+    // Edges of parts only a few pixels across would cover them completely.
+    float fade = saturate((i.size * pixels_per_mm - 8) / 40);
+    o.color = highlighted ? float4(highlight_color, 1) : float4(0.004, 0.005, 0.007, edge_strength * fade);
+    if (o.color.a <= 0) o.position = float4(outside, outside, outside, 1);
+    return o;
+}
+
+float4 edge_ps(Line i) : SV_Target { return i.color; }

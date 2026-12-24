@@ -1,0 +1,814 @@
+//! Draws a model with Direct3D 11, to a texture of its own.
+
+use crate::camera::{Camera, corners, extent};
+use crate::model::{Geometry, Id, Instance, Model, Structure};
+use bytemuck::{Pod, Zeroable, cast_slice};
+use glam::{DMat3, DVec3, Mat4};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
+use windows::core::PCSTR;
+
+type Result<T> = windows::core::Result<T>;
+
+/// Four samples per pixel: the most that every Direct3D 11 device supports for all formats used here.
+const SAMPLES: u32 = 4;
+/// Parts without a color in the file.
+const PLAIN: u32 = 0xffc4_beb8;
+
+macro_rules! shader {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cso"))
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Style {
+    #[default]
+    Solid,
+    Transparent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Colors {
+    /// As in the file.
+    #[default]
+    Standard,
+    /// A different color for every different part.
+    Parts,
+    /// As in the file, with reflections.
+    Realistic,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub camera: Camera,
+    pub width: u32,
+    pub height: u32,
+    pub style: Style,
+    pub edges: bool,
+    /// Linear red, green and blue.
+    pub background: [f32; 3],
+    /// Pixels per point: 1 for images, more on high-resolution screens.
+    pub scale: f32,
+}
+
+impl View {
+    pub fn aspect(&self) -> f64 {
+        f64::from(self.width) / f64::from(self.height)
+    }
+}
+
+/// What is shown, and how.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Show {
+    /// One per placed body.
+    pub hidden: Vec<bool>,
+    pub highlighted: Vec<Id>,
+    pub colors: Colors,
+}
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Red, green, blue and alpha, one byte each, from the top left.
+    pub rgba: Vec<u8>,
+}
+
+/// What is visible at each pixel.
+pub struct Ids {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<Option<(u32, u32)>>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Frame {
+    clip: Mat4,
+    view: Mat4,
+    pixels: [f32; 2],
+    pixels_per_mm: f32,
+    edge_width: f32,
+    edge_bias: f32,
+    highlight_count: u32,
+    pass: u32,
+    finish: u32,
+    edge_strength: f32,
+    pad: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuInstance {
+    rows: [[f32; 4]; 3],
+    color: u32,
+    state: u32,
+    first_face: u32,
+    first_segment: u32,
+    id: u32,
+    size: f32,
+    pad: [u32; 2],
+}
+
+/// Bodies that were uploaded together and share buffers.
+struct Batch {
+    vertices: [Option<ID3D11Buffer>; 3],
+    indices: ID3D11Buffer,
+    /// Face colors, edge points, segments.
+    tables: [Option<ID3D11ShaderResourceView>; 3],
+}
+
+struct Loaded {
+    batch: Arc<Batch>,
+    first_vertex: i32,
+    first_index: u32,
+    indices: u32,
+    first_face: u32,
+    first_segment: u32,
+    segments: u32,
+}
+
+/// Which instances of one body to draw, as a range of `Prepared::order`.
+struct Run {
+    body: usize,
+    first: u32,
+    count: u32,
+}
+
+struct Prepared {
+    instances: Option<ID3D11ShaderResourceView>,
+    highlights: Option<ID3D11ShaderResourceView>,
+    highlight_count: u32,
+    order: ID3D11Buffer,
+    runs: Vec<Run>,
+    center: DVec3,
+    low: DVec3,
+    high: DVec3,
+}
+
+pub struct Scene {
+    pub instances: Vec<Instance>,
+    placed: Vec<Vec<u32>>,
+    geometry: Vec<Option<Geometry>>,
+    bounds: Vec<Option<(DVec3, DVec3)>>,
+    loaded: Vec<Option<Loaded>>,
+    /// Bodies to upload before the next picture.
+    waiting: BTreeSet<usize>,
+    show: Show,
+    prepared: Option<Prepared>,
+}
+
+impl Scene {
+    pub fn new(structure: &Structure) -> Self {
+        let instances = structure.instances();
+        let mut placed = vec![Vec::new(); structure.bodies.len()];
+        for (i, instance) in instances.iter().enumerate() {
+            placed[instance.body].push(i as u32);
+        }
+        let show = Show { hidden: instances.iter().map(|i| i.hidden).collect(), ..Default::default() };
+        let count = structure.bodies.len();
+        let loaded = (0..count).map(|_| None).collect();
+        Self { placed, geometry: vec![None; count], bounds: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, instances }
+    }
+
+    pub fn of(model: &Model) -> Self {
+        let mut scene = Self::new(&model.structure);
+        model.geometry.iter().flatten().for_each(|g| scene.add(g.clone()));
+        scene
+    }
+
+    /// Replaces any earlier version of the same body.
+    pub fn add(&mut self, geometry: Geometry) {
+        let body = geometry.header.body as usize;
+        if body < self.geometry.len() {
+            self.bounds[body] = geometry.bounds();
+            self.geometry[body] = Some(geometry);
+            self.waiting.insert(body);
+            self.prepared = None;
+        }
+    }
+
+    pub fn show(&self) -> &Show {
+        &self.show
+    }
+
+    pub fn set_show(&mut self, show: Show) {
+        if show != self.show {
+            self.show = show;
+            self.prepared = None;
+        }
+    }
+
+    pub fn geometry(&self, instance: u32) -> Option<&Geometry> {
+        let body = self.instances.get(instance as usize)?.body;
+        self.geometry[body].as_ref()
+    }
+
+    fn visible(&self) -> impl Iterator<Item = u32> {
+        (0..self.instances.len() as u32).filter(|&i| !self.show.hidden[i as usize])
+    }
+
+    /// Corner points around everything that is shown, or around the bodies, faces and edges given.
+    pub fn points(&self, of: &[Id]) -> Vec<DVec3> {
+        let all: Vec<Id>;
+        let of = if of.is_empty() {
+            all = self.visible().map(Id::Body).collect();
+            &all
+        } else {
+            of
+        };
+        let mut out = Vec::new();
+        for id in of {
+            let Some(instance) = self.instances.get(id.body() as usize) else { continue };
+            let Some(g) = &self.geometry[instance.body] else { continue };
+            let mut add = |p: DVec3| out.push(instance.world.transform_point3(p));
+            match *id {
+                Id::Body(_) => self.bounds[instance.body].iter().for_each(|&(low, high)| corners(low, high).into_iter().for_each(&mut add)),
+                Id::Face(_, f) => {
+                    let Some(face) = g.faces().get(f as usize) else { continue };
+                    for &i in &g.indices()[face.first_index as usize..][..face.index_count as usize] {
+                        add(g.origin() + DVec3::from(g.positions()[i as usize].map(f64::from)));
+                    }
+                }
+                Id::Edge(_, e) => {
+                    let Some(edge) = g.edges().get(e as usize) else { continue };
+                    for p in &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize] {
+                        add(g.origin() + DVec3::from(p.map(f64::from)));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub struct Renderer {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub software: bool,
+    surface_vs: ID3D11VertexShader,
+    screen_vs: ID3D11VertexShader,
+    edge_vs: ID3D11VertexShader,
+    surface_ps: ID3D11PixelShader,
+    id_ps: ID3D11PixelShader,
+    layers_ps: ID3D11PixelShader,
+    blend_ps: ID3D11PixelShader,
+    edge_ps: ID3D11PixelShader,
+    surface_layout: ID3D11InputLayout,
+    edge_layout: ID3D11InputLayout,
+    frame: ID3D11Buffer,
+    rasterizer: ID3D11RasterizerState,
+    depth_write: ID3D11DepthStencilState,
+    depth_read: ID3D11DepthStencilState,
+    depth_off: ID3D11DepthStencilState,
+    over: ID3D11BlendState,
+    layers: ID3D11BlendState,
+    targets: Option<Targets>,
+}
+
+struct Targets {
+    width: u32,
+    height: u32,
+    color: Target,
+    depth: ID3D11DepthStencilView,
+    /// The finished picture, one sample per pixel.
+    resolved: ID3D11Texture2D,
+    layers: Option<[Target; 2]>,
+}
+
+struct Target {
+    texture: ID3D11Texture2D,
+    view: ID3D11RenderTargetView,
+}
+
+/// Runs a Direct3D "create" call, which returns its result through a pointer.
+fn made<T>(create: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
+    let mut out = None;
+    create(&mut out)?;
+    out.ok_or_else(windows::core::Error::empty)
+}
+
+fn too_large<E>(_: E) -> windows::core::Error {
+    windows::Win32::Foundation::E_OUTOFMEMORY.into()
+}
+
+impl Renderer {
+    /// `software` draws without a graphics card, as also happens when there is none.
+    pub fn new(software: bool) -> Result<Self> {
+        let create = |kind| -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+            let (mut device, mut context) = (None, None);
+            // SAFETY: both out pointers are valid for the call.
+            unsafe {
+                D3D11CreateDevice(
+                    None::<&IDXGIAdapter>,
+                    kind,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&[D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
+            Ok((device.ok_or_else(windows::core::Error::empty)?, context.ok_or_else(windows::core::Error::empty)?))
+        };
+        let hardware = if software { None } else { create(D3D_DRIVER_TYPE_HARDWARE).ok() };
+        let software = hardware.is_none();
+        let (device, context) = hardware.map_or_else(|| create(D3D_DRIVER_TYPE_WARP), Ok)?;
+        Self::with(device, context, software)
+    }
+
+    fn with(d: ID3D11Device, context: ID3D11DeviceContext, software: bool) -> Result<Self> {
+        let element = |name: &'static std::ffi::CStr, format, slot, instanced| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(name.as_ptr().cast()),
+            Format: format,
+            InputSlot: slot,
+            InputSlotClass: if instanced { D3D11_INPUT_PER_INSTANCE_DATA } else { D3D11_INPUT_PER_VERTEX_DATA },
+            InstanceDataStepRate: u32::from(instanced),
+            ..Default::default()
+        };
+        let layout = [
+            element(c"POSITION", DXGI_FORMAT_R32G32B32_FLOAT, 0, false),
+            element(c"NORMAL", DXGI_FORMAT_R32G32B32_FLOAT, 1, false),
+            element(c"FACE", DXGI_FORMAT_R32_UINT, 2, false),
+            element(c"INSTANCE", DXGI_FORMAT_R32_UINT, 3, true),
+        ];
+        let depth = |test: bool, write: bool| D3D11_DEPTH_STENCIL_DESC {
+            DepthEnable: test.into(),
+            DepthWriteMask: if write { D3D11_DEPTH_WRITE_MASK_ALL } else { D3D11_DEPTH_WRITE_MASK_ZERO },
+            DepthFunc: D3D11_COMPARISON_LESS_EQUAL,
+            ..Default::default()
+        };
+        let mix = |source, destination, source_alpha, destination_alpha| D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: source,
+            DestBlend: destination,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: source_alpha,
+            DestBlendAlpha: destination_alpha,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let mut over = D3D11_BLEND_DESC::default();
+        over.RenderTarget[0] = mix(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
+        let mut layers = D3D11_BLEND_DESC { IndependentBlendEnable: true.into(), ..Default::default() };
+        layers.RenderTarget[0] = mix(D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+        layers.RenderTarget[1] = mix(D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_BLEND_ONE);
+        let rasterizer = D3D11_RASTERIZER_DESC {
+            FillMode: D3D11_FILL_SOLID,
+            CullMode: D3D11_CULL_NONE,
+            DepthClipEnable: true.into(),
+            MultisampleEnable: true.into(),
+            ..Default::default()
+        };
+        let frame = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<Frame>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        // SAFETY: every description and shader outlives its call, and `made` passes a valid out pointer.
+        unsafe {
+            Ok(Self {
+                surface_vs: made(|o| d.CreateVertexShader(shader!("surface_vs"), None, Some(o)))?,
+                screen_vs: made(|o| d.CreateVertexShader(shader!("screen_vs"), None, Some(o)))?,
+                edge_vs: made(|o| d.CreateVertexShader(shader!("edge_vs"), None, Some(o)))?,
+                surface_ps: made(|o| d.CreatePixelShader(shader!("surface_ps"), None, Some(o)))?,
+                id_ps: made(|o| d.CreatePixelShader(shader!("id_ps"), None, Some(o)))?,
+                layers_ps: made(|o| d.CreatePixelShader(shader!("layers_ps"), None, Some(o)))?,
+                blend_ps: made(|o| d.CreatePixelShader(shader!("blend_ps"), None, Some(o)))?,
+                edge_ps: made(|o| d.CreatePixelShader(shader!("edge_ps"), None, Some(o)))?,
+                surface_layout: made(|o| d.CreateInputLayout(&layout, shader!("surface_vs"), Some(o)))?,
+                edge_layout: made(|o| d.CreateInputLayout(&layout[3..], shader!("edge_vs"), Some(o)))?,
+                frame: made(|o| d.CreateBuffer(&frame, None, Some(o)))?,
+                rasterizer: made(|o| d.CreateRasterizerState(&rasterizer, Some(o)))?,
+                depth_write: made(|o| d.CreateDepthStencilState(&depth(true, true), Some(o)))?,
+                depth_read: made(|o| d.CreateDepthStencilState(&depth(true, false), Some(o)))?,
+                depth_off: made(|o| d.CreateDepthStencilState(&depth(false, false), Some(o)))?,
+                over: made(|o| d.CreateBlendState(&over, Some(o)))?,
+                layers: made(|o| d.CreateBlendState(&layers, Some(o)))?,
+                device: d,
+                context,
+                software,
+                targets: None,
+            })
+        }
+    }
+
+    fn buffer<T: Pod>(&self, data: &[T], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
+        let zero = [T::zeroed()];
+        let data = if data.is_empty() { &zero } else { data }; // Direct3D has no empty buffers
+        let structured = bind == D3D11_BIND_SHADER_RESOURCE;
+        let description = D3D11_BUFFER_DESC {
+            ByteWidth: size_of_val(data).try_into().map_err(too_large)?,
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: bind.0 as u32,
+            MiscFlags: if structured { D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32 } else { 0 },
+            StructureByteStride: if structured { size_of::<T>() as u32 } else { 0 },
+            ..Default::default()
+        };
+        let initial = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), ..Default::default() };
+        // SAFETY: `ByteWidth` is the size of `data`, which outlives the call.
+        made(|o| unsafe { self.device.CreateBuffer(&description, Some(&initial), Some(o)) })
+    }
+
+    fn table<T: Pod>(&self, data: &[T]) -> Result<Option<ID3D11ShaderResourceView>> {
+        let buffer = self.buffer(data, D3D11_BIND_SHADER_RESOURCE)?;
+        // SAFETY: a structured buffer needs no description.
+        made(|o| unsafe { self.device.CreateShaderResourceView(&buffer, None, Some(o)) }).map(Some)
+    }
+
+    /// Many bodies in one go are much faster than one by one.
+    fn upload(&self, scene: &mut Scene) -> Result<()> {
+        const MOST_VERTICES: usize = 4 << 20;
+        let bodies: Vec<Geometry> = scene.waiting.iter().filter_map(|&b| scene.geometry[b].clone()).collect();
+        let mut start = 0;
+        while start < bodies.len() {
+            let (mut end, mut vertices) = (start, 0);
+            while end < bodies.len() && vertices < MOST_VERTICES {
+                vertices += bodies[end].positions().len();
+                end += 1;
+            }
+            self.upload_batch(scene, &bodies[start..end])?;
+            start = end;
+        }
+        scene.waiting.clear();
+        Ok(())
+    }
+
+    fn upload_batch(&self, scene: &mut Scene, bodies: &[Geometry]) -> Result<()> {
+        let (mut positions, mut normals, mut indices) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 3]>::new(), Vec::<u32>::new());
+        let (mut face_of, mut colors) = (Vec::<u32>::new(), Vec::<u32>::new());
+        let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 2]>::new());
+        let mut starts = Vec::new();
+        for g in bodies {
+            let first_vertex = positions.len();
+            starts.push((first_vertex as i32, indices.len() as u32, colors.len() as u32, segments.len() as u32));
+            face_of.resize(first_vertex + g.positions().len(), 0);
+            for (f, face) in g.faces().iter().enumerate() {
+                for &i in &g.indices()[face.first_index as usize..][..face.index_count as usize] {
+                    face_of[first_vertex + i as usize] = f as u32;
+                }
+                colors.push(face.color);
+            }
+            for (e, edge) in g.edges().iter().enumerate() {
+                let first = points.len() as u32 + edge.first_point;
+                segments.extend((1..edge.point_count).map(|i| [first + i - 1, e as u32]));
+            }
+            positions.extend_from_slice(g.positions());
+            normals.extend_from_slice(g.normals());
+            indices.extend_from_slice(g.indices());
+            points.extend_from_slice(g.edge_points());
+        }
+        let batch = Arc::new(Batch {
+            vertices: [
+                Some(self.buffer(&positions, D3D11_BIND_VERTEX_BUFFER)?),
+                Some(self.buffer(&normals, D3D11_BIND_VERTEX_BUFFER)?),
+                Some(self.buffer(&face_of, D3D11_BIND_VERTEX_BUFFER)?),
+            ],
+            indices: self.buffer(&indices, D3D11_BIND_INDEX_BUFFER)?,
+            tables: [self.table(&colors)?, self.table(&points)?, self.table(&segments)?],
+        });
+        let ends = starts.iter().skip(1).map(|s| s.3).chain([segments.len() as u32]);
+        for ((g, &(first_vertex, first_index, first_face, first_segment)), end) in bodies.iter().zip(&starts).zip(ends) {
+            let (batch, indices) = (batch.clone(), g.indices().len() as u32);
+            scene.loaded[g.header.body as usize] = Some(Loaded { batch, first_vertex, first_index, indices, first_face, first_segment, segments: end - first_segment });
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, scene: &mut Scene) -> Result<()> {
+        if scene.prepared.is_some() {
+            return Ok(());
+        }
+        self.upload(scene)?;
+        let (low, high) = extent(scene.points(&[])).unwrap_or((DVec3::ZERO, DVec3::ONE));
+        let center = (low + high) / 2.;
+        let mut state = vec![if scene.show.colors == Colors::Parts { 8 } else { 0 }; scene.instances.len()];
+        let mut highlights: Vec<[u32; 2]> = Vec::new();
+        for id in &scene.show.highlighted {
+            let Some(state) = state.get_mut(id.body() as usize) else { continue };
+            *state |= match *id {
+                Id::Body(_) => 1,
+                Id::Face(b, f) => {
+                    highlights.push([b, f]);
+                    2
+                }
+                Id::Edge(b, e) => {
+                    highlights.push([b, e | 1 << 31]);
+                    4
+                }
+            };
+        }
+        let mut data = vec![GpuInstance::zeroed(); scene.instances.len()];
+        for (i, (instance, out)) in scene.instances.iter().zip(&mut data).enumerate() {
+            let (Some(body), Some(geometry)) = (&scene.loaded[instance.body], &scene.geometry[instance.body]) else { continue };
+            let at = instance.world.transform_point3(geometry.origin()) - center;
+            let m = instance.world.matrix3;
+            *out = GpuInstance {
+                rows: std::array::from_fn(|r| [m.x_axis[r] as f32, m.y_axis[r] as f32, m.z_axis[r] as f32, at[r] as f32]),
+                color: match scene.show.colors {
+                    Colors::Parts => distinct_color(instance.body),
+                    _ if instance.color == 0 => PLAIN,
+                    _ => instance.color,
+                },
+                state: state[i],
+                first_face: body.first_face,
+                first_segment: body.first_segment,
+                id: i as u32,
+                size: scene.bounds[instance.body].map_or(0., |(low, high)| low.distance(high) as f32),
+                pad: [0; 2],
+            };
+        }
+        let mut order: Vec<u32> = Vec::new();
+        let mut runs = Vec::new();
+        for (body, placed) in scene.placed.iter().enumerate().filter(|(b, _)| scene.loaded[*b].is_some()) {
+            let first = order.len() as u32;
+            order.extend(placed.iter().filter(|&&i| !scene.show.hidden[i as usize]));
+            let count = order.len() as u32 - first;
+            if count > 0 {
+                runs.push(Run { body, first, count });
+            }
+        }
+        scene.prepared = Some(Prepared {
+            instances: self.table(&data)?,
+            highlights: self.table(&highlights)?,
+            highlight_count: highlights.len() as u32,
+            order: self.buffer(&order, D3D11_BIND_VERTEX_BUFFER)?,
+            runs,
+            center,
+            low,
+            high,
+        });
+        Ok(())
+    }
+
+    fn texture(&self, width: u32, height: u32, samples: u32, format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D> {
+        let staging = bind == 0;
+        let description = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 },
+            Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
+            BindFlags: bind,
+            CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+            MiscFlags: 0,
+        };
+        // SAFETY: the description outlives the call.
+        made(|o| unsafe { self.device.CreateTexture2D(&description, None, Some(o)) })
+    }
+
+    fn target(&self, width: u32, height: u32, samples: u32, format: DXGI_FORMAT, extra: D3D11_BIND_FLAG) -> Result<Target> {
+        let texture = self.texture(width, height, samples, format, (D3D11_BIND_RENDER_TARGET | extra).0 as u32)?;
+        // SAFETY: without a description the view takes the texture's own format and size.
+        let view = made(|o| unsafe { self.device.CreateRenderTargetView(&texture, None, Some(o)) })?;
+        Ok(Target { texture, view })
+    }
+
+    fn depth(&self, width: u32, height: u32, samples: u32) -> Result<ID3D11DepthStencilView> {
+        let texture = self.texture(width, height, samples, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL.0 as u32)?;
+        // SAFETY: as in `target`.
+        made(|o| unsafe { self.device.CreateDepthStencilView(&texture, None, Some(o)) })
+    }
+
+    fn targets(&mut self, view: &View) -> Result<()> {
+        let (w, h) = (view.width, view.height);
+        if self.targets.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
+            self.targets = None; // free the old ones first
+            self.targets = Some(Targets {
+                width: w,
+                height: h,
+                color: self.target(w, h, SAMPLES, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, D3D11_BIND_FLAG(0))?,
+                depth: self.depth(w, h, SAMPLES)?,
+                resolved: self.texture(w, h, 1, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, D3D11_BIND_SHADER_RESOURCE.0 as u32)?,
+                layers: None,
+            });
+        }
+        if view.style == Style::Transparent && self.targets.as_ref().is_some_and(|t| t.layers.is_none()) {
+            let layers = [
+                self.target(w, h, SAMPLES, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?,
+                self.target(w, h, SAMPLES, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?,
+            ];
+            self.targets.as_mut().expect("just made").layers = Some(layers);
+        }
+        Ok(())
+    }
+
+    /// Draws the picture. Get it with `image`, or use the texture that is returned.
+    pub fn draw(&mut self, scene: &mut Scene, view: &View) -> Result<ID3D11Texture2D> {
+        self.prepare(scene)?;
+        self.targets(view)?;
+        let prepared = scene.prepared.as_ref().expect("prepared above");
+        let targets = self.targets.as_ref().expect("made above");
+        let c = &self.context;
+        let [r, g, b] = view.background;
+        let transparent = view.style == Style::Transparent;
+        let color = [Some(targets.color.view.clone())];
+        // SAFETY: all objects bound here belong to this device and live until the end of the call.
+        unsafe {
+            c.ClearRenderTargetView(&targets.color.view, &[r, g, b, 1.]);
+            c.ClearDepthStencilView(&targets.depth, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+            self.begin(view.width, view.height);
+
+            if !transparent || !scene.show.highlighted.is_empty() {
+                self.set_frame(prepared, scene, view, u32::from(transparent));
+                c.OMSetRenderTargets(Some(&color), &targets.depth);
+                c.OMSetDepthStencilState(&self.depth_write, 0);
+                c.OMSetBlendState(None, None, u32::MAX);
+                self.surfaces(scene, prepared, &self.surface_ps);
+            }
+            if let (true, Some([sum, hidden])) = (transparent, &targets.layers) {
+                self.set_frame(prepared, scene, view, 2);
+                c.ClearRenderTargetView(&sum.view, &[0.; 4]);
+                c.ClearRenderTargetView(&hidden.view, &[1.; 4]);
+                c.OMSetRenderTargets(Some(&[Some(sum.view.clone()), Some(hidden.view.clone())]), &targets.depth);
+                c.OMSetDepthStencilState(&self.depth_read, 0);
+                c.OMSetBlendState(&self.layers, None, u32::MAX);
+                self.surfaces(scene, prepared, &self.layers_ps);
+
+                c.OMSetRenderTargets(Some(&color), None);
+                c.OMSetDepthStencilState(&self.depth_off, 0);
+                c.OMSetBlendState(&self.over, None, u32::MAX);
+                let read = |t: &Target| made(|o| self.device.CreateShaderResourceView(&t.texture, None, Some(o))).map(Some);
+                c.PSSetShaderResources(0, Some(&[read(sum)?, read(hidden)?]));
+                c.IASetInputLayout(None);
+                c.VSSetShader(&self.screen_vs, None);
+                c.PSSetShader(&self.blend_ps, None);
+                c.Draw(3, 0);
+                c.PSSetShaderResources(0, Some(&[None, None]));
+            }
+            if view.edges || scene.show.highlighted.iter().any(|id| matches!(id, Id::Edge(..))) {
+                self.set_frame(prepared, scene, view, 0);
+                c.OMSetRenderTargets(Some(&color), &targets.depth);
+                c.OMSetDepthStencilState(&self.depth_read, 0);
+                c.OMSetBlendState(&self.over, None, u32::MAX);
+                self.edges(scene, prepared);
+            }
+            c.OMSetRenderTargets(None, None);
+            c.ResolveSubresource(&targets.resolved, 0, &targets.color.texture, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        }
+        Ok(targets.resolved.clone())
+    }
+
+    /// Which body and face is visible at each pixel. Transparent bodies count as solid.
+    pub fn ids(&mut self, scene: &mut Scene, view: &View) -> Result<Ids> {
+        self.prepare(scene)?;
+        let prepared = scene.prepared.as_ref().expect("prepared above");
+        let (width, height) = (view.width, view.height);
+        let target = self.target(width, height, 1, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_FLAG(0))?;
+        let depth = self.depth(width, height, 1)?;
+        let c = &self.context;
+        // SAFETY: as in `draw`.
+        unsafe {
+            c.ClearRenderTargetView(&target.view, &[0.; 4]);
+            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+            self.begin(width, height);
+            self.set_frame(prepared, scene, view, 0);
+            c.OMSetRenderTargets(Some(&[Some(target.view.clone())]), &depth);
+            c.OMSetDepthStencilState(&self.depth_write, 0);
+            c.OMSetBlendState(None, None, u32::MAX);
+            self.surfaces(scene, prepared, &self.id_ps);
+            c.OMSetRenderTargets(None, None);
+        }
+        let bytes = self.read(&target.texture, width, height, 8, DXGI_FORMAT_R32G32_UINT)?;
+        let pixels = bytes.chunks_exact(8).map(|p| {
+            let [body, face]: [u32; 2] = bytemuck::pod_read_unaligned(p);
+            (body > 0).then(|| (body - 1, face - 1))
+        });
+        Ok(Ids { width, height, data: pixels.collect() })
+    }
+
+    /// The picture that `draw` made last.
+    pub fn image(&self) -> Result<Image> {
+        let t = self.targets.as_ref().ok_or_else(windows::core::Error::empty)?;
+        let rgba = self.read(&t.resolved, t.width, t.height, 4, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)?;
+        Ok(Image { width: t.width, height: t.height, rgba })
+    }
+
+    fn read(&self, texture: &ID3D11Texture2D, width: u32, height: u32, pixel: usize, format: DXGI_FORMAT) -> Result<Vec<u8>> {
+        let copy = self.texture(width, height, 1, format, 0)?;
+        let row = width as usize * pixel;
+        let mut out = Vec::with_capacity(row * height as usize);
+        // SAFETY: Map gives `height` rows of `RowPitch` bytes, of which the first `row` are pixels, until Unmap.
+        unsafe {
+            self.context.CopyResource(&copy, texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            for y in 0..height as usize {
+                out.extend_from_slice(std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize), row));
+            }
+            self.context.Unmap(&copy, 0);
+        }
+        Ok(out)
+    }
+
+    unsafe fn begin(&self, width: u32, height: u32) {
+        let viewport = D3D11_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1., ..Default::default() };
+        // SAFETY: the caller keeps the device's objects alive.
+        unsafe {
+            self.context.RSSetViewports(Some(&[viewport]));
+            self.context.RSSetState(&self.rasterizer);
+            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.context.VSSetConstantBuffers(0, Some(&[Some(self.frame.clone())]));
+            self.context.PSSetConstantBuffers(0, Some(&[Some(self.frame.clone())]));
+        }
+    }
+
+    unsafe fn set_frame(&self, prepared: &Prepared, scene: &Scene, view: &View, pass: u32) {
+        let camera = &view.camera;
+        let pixels_per_mm = f64::from(view.height) / camera.height;
+        let frame = Frame {
+            clip: camera.clip(prepared.center, prepared.low, prepared.high, view.aspect()).transpose(),
+            view: Mat4::from_mat3(DMat3::as_mat3(&camera.axes)),
+            pixels: [view.width as f32, view.height as f32],
+            pixels_per_mm: (pixels_per_mm / f64::from(view.scale)) as f32,
+            edge_width: 1.3 * view.scale,
+            edge_bias: (1.5 * f64::from(view.scale) / pixels_per_mm / camera.depth_range(prepared.low, prepared.high)) as f32 + 1e-6,
+            highlight_count: prepared.highlight_count,
+            pass,
+            finish: u32::from(scene.show.colors == Colors::Realistic),
+            // Seen through each other, full-strength edges would hide the shape.
+            edge_strength: if view.style == Style::Transparent { 0.3 } else { 0.85 },
+            pad: [0.; 3],
+        };
+        // SAFETY: the buffer is exactly one `Frame` long.
+        unsafe { self.context.UpdateSubresource(&self.frame, 0, None, (&raw const frame).cast(), 0, 0) };
+    }
+
+    unsafe fn surfaces(&self, scene: &Scene, prepared: &Prepared, pixel_shader: &ID3D11PixelShader) {
+        let c = &self.context;
+        // SAFETY: the strides match the layouts, and every range was computed from the uploaded data.
+        unsafe {
+            c.IASetInputLayout(&self.surface_layout);
+            c.VSSetShader(&self.surface_vs, None);
+            c.PSSetShader(pixel_shader, None);
+            self.runs(scene, prepared, |body, run| {
+                let instances = Some(prepared.order.clone());
+                let [a, b, f] = &body.batch.vertices;
+                let buffers = [a.clone(), b.clone(), f.clone(), instances];
+                c.IASetVertexBuffers(0, 4, Some(buffers.as_ptr()), Some([12, 12, 4, 4].as_ptr()), Some([0; 4].as_ptr()));
+                c.IASetIndexBuffer(&body.batch.indices, DXGI_FORMAT_R32_UINT, 0);
+                c.DrawIndexedInstanced(body.indices, run.count, body.first_index, body.first_vertex, run.first);
+            });
+        }
+    }
+
+    unsafe fn edges(&self, scene: &Scene, prepared: &Prepared) {
+        let c = &self.context;
+        // SAFETY: as in `surfaces`.
+        unsafe {
+            c.IASetInputLayout(&self.edge_layout);
+            c.VSSetShader(&self.edge_vs, None);
+            c.PSSetShader(&self.edge_ps, None);
+            self.runs(scene, prepared, |body, run| {
+                c.IASetVertexBuffers(3, 1, Some(&Some(prepared.order.clone())), Some(&4), Some(&0));
+                c.DrawInstanced(body.segments * 6, run.count, 0, run.first);
+            });
+        }
+    }
+
+    unsafe fn runs(&self, scene: &Scene, prepared: &Prepared, mut draw: impl FnMut(&Loaded, &Run)) {
+        let mut bound: Option<&Arc<Batch>> = None;
+        for run in &prepared.runs {
+            let Some(body) = &scene.loaded[run.body] else { continue };
+            if bound.is_none_or(|b| !Arc::ptr_eq(b, &body.batch)) {
+                let [colors, points, segments] = body.batch.tables.clone();
+                let tables = [prepared.instances.clone(), prepared.highlights.clone(), colors, points, segments];
+                // SAFETY: the views belong to this device.
+                unsafe { self.context.VSSetShaderResources(0, Some(&tables)) };
+                bound = Some(&body.batch);
+            }
+            draw(body, run);
+        }
+    }
+}
+
+/// Colors that differ for the first few dozen parts and are never dark or gray.
+pub fn distinct_color(n: usize) -> u32 {
+    let hue = (n as f64 * 0.618_033_988_75 + 0.55).fract() * 6.;
+    let (saturation, value) = [(0.55, 0.88), (0.75, 0.78), (0.40, 0.95)][n / 5 % 3];
+    let channel = |shift: f64| {
+        let k = (shift + hue) % 6.;
+        ((value - value * saturation * k.min(4. - k).clamp(0., 1.)) * 255.) as u32
+    };
+    channel(5.) | channel(3.) << 8 | channel(1.) << 16 | 0xff << 24
+}
+
+pub fn png(image: &Image) -> std::result::Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::Fast);
+    let rgb: Vec<u8> = cast_slice::<u8, [u8; 4]>(&image.rgba).iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    encoder.write_header()?.write_image_data(&rgb)?;
+    Ok(out)
+}

@@ -1,0 +1,54 @@
+# Status
+
+Where the work is, what was decided without asking, and what was missed. `docs/perf.md` has the full timings.
+
+| Step | State |
+|---|---|
+| 0. Kernel and timing | done |
+| 1. Cache, renderer, CLI `render` and `info` | done, in review |
+| 2. MCP server | next |
+| 3. App window | |
+| 4. Measuring | |
+| 5. Section view | |
+| 6. STL, export, preferences | |
+| 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
+| 7. Installer, file types, README, draft release | |
+
+## What works
+
+- `skimview render` and `skimview info` on STEP files, with a cache, instancing, colors, edges, transparency, hide, isolate and highlight
+- All 33 NIST files and all 6 speed files open. Every render was looked at
+- A kernel that crashes, hangs, lies, runs out of memory or is killed gives a readable error and leaves nothing in the cache
+
+## Step 0: what was chosen
+
+**Light repair, one thread per processor core, in one kernel process.** If faces still fail, that body gets full repair. No file loses more faces than with full repair.
+
+- Splitting repair across processes was slower than threads on every file
+- More threads than cores gained nothing
+- Unlike the quick test in DESIGN.md, threading per body does help here, because this kernel gives each thread bodies that share no geometry, and uses the Windows segment heap
+
+Two findings changed the picture:
+
+- **`screws_10000` went from 22 s to 0.45 s.** OCCT looks through every relationship in the file for each placed part. The kernel now reads the assembly structure itself, once. OCCT still reads all geometry
+- **Most lost faces were lost by meshing, not by repair.** A face not much larger than the allowed error collapses to nothing. Those faces are now meshed again with a smaller error
+
+## Decisions made without asking
+
+| Decision | Why |
+|---|---|
+| Commits use the GitHub no-reply address | Keeps a private address out of a repository that will become public |
+| Skills that ask for approval or a choice were answered with the sensible option | The brief said not to wait |
+| Only parallel projection, no perspective | Straight views and sizes can be compared. Common in CAD |
+| Parts that the file marks as hidden stay hidden, and the CLI says so | It is what the author saw. `--isolate` shows them |
+| Parts stored in other files are not opened, only counted and reported | A STEP file from a stranger should not make us open other files |
+| Files with ready-made triangles instead of surfaces are shown as they are | They have no exact geometry. Their areas are marked as not exact |
+| The kernel may use half of the PC's memory, and may be silent for 5 minutes | One hard body can take minutes |
+| Cache files (`.skim`) can be opened directly | The fast tests use this, so that they never start the kernel |
+
+## Missed or open
+
+- `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects
+- `KR600` has 60 bodies here and 61 in DESIGN.md, with the same 4,123 faces. The file itself lists 60 solids, so 60 is right
+- `KR600` has 8 faces that cannot be displayed, all under 1.6 mm. DESIGN.md expected 10
+- Two of the 65 DLLs that conda's OCCT brings link to Windows' socket library: `TKernel` (it can ask for the computer's name) and `raw` (part of an image library we do not use). Nothing opens a connection, which is tested. The release build will leave out what is not needed

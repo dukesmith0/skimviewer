@@ -2,7 +2,7 @@
 //! and then read in place.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DAffine3, DMat3, DVec3};
+use glam::{DAffine3, DMat3, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -14,6 +14,11 @@ pub const EDGE_KINDS: [&str; 3] = ["freeform", "line", "circle"];
 /// The kernel could not turn this face into triangles. It must be reported, never ignored.
 pub const FACE_FAILED: u32 = 1;
 pub const FACE_REVERSED: u32 = 2;
+/// The file gives triangles for this face and no surface, so its area is not exact.
+pub const FACE_APPROXIMATE: u32 = 4;
+
+/// `Header::stage` of a finished body. Lower stages are replaced later.
+pub const FINE: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -28,6 +33,9 @@ pub struct Header {
     pub face_edges: u32,
     /// Positions are relative to this point, so 32 bits are enough far from the origin.
     pub origin: [f64; 3],
+    /// The exact box around the body, in its own coordinates. All zero before the fine stage.
+    pub low: [f64; 3],
+    pub high: [f64; 3],
 }
 
 #[repr(C)]
@@ -162,7 +170,7 @@ impl Geometry {
         if this.face_edges().iter().any(|&i| i >= header.edges) {
             return Err("a face uses an edge that does not exist");
         }
-        if !finite64(&header.origin)
+        if !finite64(&[header.origin, header.low, header.high].concat())
             || !finite(bytemuck::cast_slice(this.positions()))
             || !finite(bytemuck::cast_slice(this.normals()))
             || !finite(bytemuck::cast_slice(this.edge_points()))
@@ -198,6 +206,16 @@ impl Geometry {
     }
     pub fn origin(&self) -> DVec3 {
         self.header.origin.into()
+    }
+    /// The body's box in its own coordinates: exact once finished, else around the triangles.
+    pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
+        if self.header.low != self.header.high {
+            return Some((self.header.low.into(), self.header.high.into()));
+        }
+        let mut points = self.positions().iter().map(|&p| Vec3::from(p));
+        let first = points.next()?;
+        let (low, high) = points.fold((first, first), |(low, high), p| (low.min(p), high.max(p)));
+        Some((self.origin() + low.as_dvec3(), self.origin() + high.as_dvec3()))
     }
     pub fn failed_faces(&self) -> usize {
         self.faces().iter().filter(|f| f.flags & FACE_FAILED != 0).count()
@@ -287,6 +305,22 @@ impl Structure {
         }
         Ok(this)
     }
+
+    /// Every placed body, in ID order.
+    pub fn instances(&self) -> Vec<Instance> {
+        let mut inherited: Vec<(u32, bool)> = Vec::with_capacity(self.nodes.len());
+        let mut out = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let (color, hidden) = usize::try_from(node.parent).map_or((0, false), |p| inherited[p]);
+            let (color, hidden) = (if node.color != 0 { node.color } else { color }, hidden || node.hidden);
+            inherited.push((color, hidden));
+            if let Ok(body) = usize::try_from(node.body) {
+                let color = if color != 0 { color } else { self.bodies[body].color };
+                out.push(Instance { node: i, body, world: node.world(), color, hidden });
+            }
+        }
+        out
+    }
 }
 
 /// What the kernel only knows at the end.
@@ -296,11 +330,45 @@ pub struct Summary {
     pub envelope: Option<[[f64; 3]; 2]>,
 }
 
+impl Summary {
+    pub fn parse(json: &[u8]) -> Result<Self, String> {
+        let this: Self = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        if this.envelope.is_some_and(|e| e.concat().iter().any(|v| !v.is_finite())) {
+            return Err("the size is not finite".into());
+        }
+        Ok(this)
+    }
+}
+
+/// One placed body: what `b1`, `b2` and so on refer to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub node: usize,
+    pub body: usize,
+    pub world: DAffine3,
+    /// The placement's own color, else the nearest assembly's, else the body's. 0 means none is given.
+    pub color: u32,
+    /// The file says that this part, or an assembly it is in, is not shown.
+    pub hidden: bool,
+}
+
+#[derive(Clone)]
 pub struct Model {
     pub structure: Structure,
     pub summary: Summary,
     /// One per `structure.bodies`; `None` until it has arrived.
     pub geometry: Vec<Option<Geometry>>,
+}
+
+impl Model {
+    pub fn new(structure: Structure) -> Self {
+        let geometry = vec![None; structure.bodies.len()];
+        Self { structure, summary: Summary::default(), geometry }
+    }
+
+    pub fn failed_faces(&self) -> usize {
+        self.geometry.iter().flatten().map(Geometry::failed_faces).sum()
+    }
 }
 
 /// Written `b3`, `b3.f17` or `b3.e5`. Numbers start at 1 for people; the fields start at 0.
@@ -353,7 +421,7 @@ pub(crate) mod tests {
 
     /// Two faces, one edge, one triangle each.
     pub fn block() -> Vec<u8> {
-        let header = Header { body: 0, stage: 2, vertices: 6, indices: 6, faces: 2, edges: 1, edge_points: 2, face_edges: 2, origin: [1e6, 0., 0.] };
+        let header = Header { body: 0, stage: 2, vertices: 6, indices: 6, faces: 2, edges: 1, edge_points: 2, face_edges: 2, origin: [1e6, 0., 0.], low: [1e6, 0., 0.], high: [1e6 + 1., 1., 1.] };
         let face = Face { kind: 1, index_count: 3, edge_count: 1, area: 0.5, axis: [0., 0., 1.], ..Zeroable::zeroed() };
         let faces = [face, Face { first_index: 3, first_edge: 1, ..face }];
         let edge = Edge { kind: 1, point_count: 2, length: 1., ..Zeroable::zeroed() };
@@ -439,6 +507,18 @@ pub(crate) mod tests {
             assert!(Structure::parse(ok.replace(from, to).as_bytes()).is_err(), "{to}");
         }
         assert!(Structure::parse(b"\xff\xfe").is_err());
+    }
+
+    #[test]
+    fn color_and_visibility_come_from_the_nearest_owner() {
+        let json = r#"{"bodies":[{"name":"a","color":7}],"nodes":[
+            {"name":"top","parent":-1,"body":-1},
+            {"name":"red","parent":0,"body":-1,"color":1,"hidden":true},
+            {"name":"x","parent":1,"body":0},
+            {"name":"y","parent":1,"body":0,"color":2},
+            {"name":"z","parent":0,"body":0}]}"#;
+        let seen: Vec<_> = Structure::parse(json.as_bytes()).unwrap().instances().iter().map(|i| (i.node, i.color, i.hidden)).collect();
+        assert_eq!(seen, [(2, 1, true), (3, 2, true), (4, 7, false)]);
     }
 
     #[test]

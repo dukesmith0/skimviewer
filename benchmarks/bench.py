@@ -3,7 +3,8 @@
     python benchmarks/bench.py --sets speed --runs 10 --variant light="KERNEL bench FILE --repair light"
 
 Variants are interleaved, so slow drift in the machine hits them all equally. In a variant's command,
-KERNEL is target/kernel/skimview-kernel.exe and FILE is the model.
+KERNEL is target/kernel/skimview-kernel.exe, VIEWER is target/release/skimview.exe and FILE is the model.
+VIEWER variants run once before the timing starts, so they always find the model in the cache.
 """
 import argparse, ctypes, json, msvcrt, os, shlex, statistics, subprocess, sys, time
 from ctypes import wintypes
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "benchmarks/results"
 BUILDERS = {"cl.exe", "link.exe", "rustc.exe", "cargo.exe", "ninja.exe", "skimview-kernel.exe", "skimview.exe", "skimviewer.exe"}
 CORES = os.cpu_count()
+PROGRAMS = {"KERNEL": str(ROOT / "target/kernel/skimview-kernel.exe"), "VIEWER": str(ROOT / "target/release/skimview.exe")}
+os.environ["SKIMVIEW_CACHE"] = str(RESULTS / "cache")
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.CreateJobObjectW.restype = wintypes.HANDLE
 k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -101,18 +104,20 @@ def main():
     skip = [s for s in args.skip.split(",") if s]
     models = [f for s in args.sets.split(",") for f in sorted((ROOT / "benchmarks" / s).rglob("*"))
               if f.suffix.lower() in (".step", ".stp") and args.only in f.name and not any(s in f.name for s in skip)]
-    variants = dict(v.split("=", 1) for v in args.variant)
+    variants = {name: shlex.split(command) for name, command in (v.split("=", 1) for v in args.variant)}
     commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     report = {"commit": commit, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "cores": CORES, "finished": False, "models": {}}
     for model in models:
         samples, noise = {name: [] for name in variants}, set(builders_running())
         broken, other_cpu, elapsed = set(), 0, 0
+        commands = {name: [PROGRAMS.get(p, str(model) if p == "FILE" else p) for p in parts] for name, parts in variants.items()}
+        for name, parts in variants.items():
+            if parts[0] == "VIEWER":
+                run(commands[name], args.memory_gb, args.timeout)
         for _ in range(args.runs):
-            for name, command in variants.items():
+            for name, parts in commands.items():
                 if name in broken:
                     continue
-                parts = [str(ROOT / "target/kernel/skimview-kernel.exe") if p == "KERNEL" else str(model) if p == "FILE" else p
-                         for p in shlex.split(command)]
                 sample, others, wall = run(parts, args.memory_gb, args.timeout)
                 samples[name].append(sample)
                 other_cpu, elapsed = other_cpu + others, elapsed + wall
@@ -129,15 +134,18 @@ def main():
 
 
 def table(path):
-    """`bench.py show [file]`: print a report as a table."""
+    """`bench.py show [file]`: print a report as a Markdown table, for docs/perf.md."""
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    print("commit", report["commit"], "finished" if report["finished"] else "STILL RUNNING")
+    print(f"Commit {report['commit']}, {report['started'][:10]}{'' if report['finished'] else ', STILL RUNNING'}\n")
+    columns = {"parse_ms": "Parse", "build_ms": "Build", "first_image_ms": "All bodies", "total_ms": "Everything", "wall_ms": "Whole program"}
+    print("| Model | Variant |", " | ".join(columns.values()), "| Failed faces | Peak MB | |")
+    print("|---" * (len(columns) + 5) + "|")
     for model, entry in report["models"].items():
-        print(f"\n{model}{'   NOISY: ' + '; '.join(entry['noisy']) if entry['noisy'] else ''}")
         for name, s in entry["variants"].items():
-            times = " ".join(f"{k[:-3]}={v['median']:.0f}/{v['p95']:.0f}" for k, v in s.items() if k.endswith("_ms"))
-            print(f"  {name:12} {times} failed={s.get('failed_faces')}/{s.get('faces')} tri={s.get('triangles')} "
-                  f"bodies={s.get('bodies')}({s.get('unique_bodies')}) mb={s.get('peak_mb', 0):.0f} {' '.join(s['errors'])}")
+            times = [f"{s[c]['median']:.0f} / {s[c]['p95']:.0f}" if c in s else "" for c in columns]
+            faces = f"{s['failed_faces']} of {s['faces']}" if "faces" in s else ""
+            notes = "; ".join(s["errors"] + (["noisy"] if entry["noisy"] else []))
+            print(f"| {model.split('/')[-1]} | {name} |", " | ".join(times), f"| {faces} | {s.get('peak_mb', 0):.0f} | {notes} |")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,24 @@
+# `cargo deny --offline check bans licenses sources`, part of `just test-safety`
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+
+[bans]
+multiple-versions = "allow"
+# The finished software makes no network connections of any kind (DESIGN.md, section 3).
+deny = [
+    "reqwest", "hyper", "hyper-util", "ureq", "curl", "curl-sys", "isahc", "attohttpc", "minreq", "surf",
+    "native-tls", "rustls", "openssl", "openssl-sys", "schannel",
+    "tungstenite", "tokio-tungstenite", "websocket", "axum", "actix-web", "warp", "tiny_http", "tonic", "h2", "quinn",
+    "socket2", "mio-named-pipes", "hickory-resolver", "trust-dns-resolver", "webbrowser", "wry", "webview2-com", "sentry",
+]
+
+[licenses]
+unused-allowed-license = "allow"
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC", "Zlib", "Unicode-3.0", "BSL-1.0"]
+private = { ignore = true }
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

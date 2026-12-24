@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Raise this when the layout of the file or of a body block changes.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 2 << 30;
 const MAGIC: [u8; 8] = *b"SKIMCACH";
-const EXTENSION: &str = "skim";
+pub const EXTENSION: &str = "skim";
 /// The repaired exact geometry, in OCCT's binary format, for measurements that need the kernel.
 pub const EXACT: &str = "brep";
 
@@ -50,14 +50,14 @@ impl Cache {
         Self::new(dir, LIMIT)
     }
 
-    /// Changes with the file's contents, this format, the kernel program and the mesh settings.
-    pub fn key(contents: &[u8], kernel: &[u8], deflection: f64) -> String {
+    /// Changes with the file's contents, this format and the kernel program, which holds the mesh settings.
+    pub fn key(contents: impl io::Read, kernel: impl io::Read) -> io::Result<String> {
         let mut hash = blake3::Hasher::new();
-        for part in [contents, kernel, &deflection.to_le_bytes(), &FORMAT.to_le_bytes()] {
-            hash.update(&(part.len() as u64).to_le_bytes());
-            hash.update(part);
+        for hash_of_part in [digest(contents)?, digest(kernel)?] {
+            hash.update(&hash_of_part);
         }
-        hash.finalize().to_hex()[..40].to_string()
+        hash.update(&FORMAT.to_le_bytes());
+        Ok(hash.finalize().to_hex()[..40].to_string())
     }
 
     pub fn path(&self, key: &str, extension: &str) -> PathBuf {
@@ -68,7 +68,7 @@ impl Cache {
     pub fn load(&self, key: &str) -> Option<Model> {
         let path = self.path(key, EXTENSION);
         let file = open_unchanging(&path).ok()?;
-        match read(&file) {
+        match map(&file) {
             Ok(model) => {
                 let _ = file.set_modified(SystemTime::now()); // the oldest is removed first
                 Some(model)
@@ -81,9 +81,13 @@ impl Cache {
         }
     }
 
+    /// Opens one cache file by its path and leaves it alone if it is damaged.
+    pub fn load_file(path: &Path) -> Result<Model, String> {
+        map(&open_unchanging(path).map_err(|e| e.to_string())?)
+    }
+
     pub fn store(&self, key: &str, model: &Model) -> io::Result<()> {
-        fs::create_dir_all(&self.dir)?;
-        let temporary = self.temporary(key);
+        let temporary = self.prepare(key)?;
         let result = write(&temporary, model).and_then(|()| self.publish(&temporary, key, EXTENSION));
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
@@ -92,8 +96,14 @@ impl Cache {
         result
     }
 
+    /// Makes the folder and returns a name to write to.
+    pub fn prepare(&self, key: &str) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.dir)?;
+        Ok(self.temporary(key))
+    }
+
     /// A name nobody else is writing to, on the same disk so that it can be renamed into place.
-    pub fn temporary(&self, key: &str) -> PathBuf {
+    fn temporary(&self, key: &str) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.dir.join(format!("{key}.{}-{n}.tmp", std::process::id()))
@@ -142,6 +152,12 @@ impl Cache {
     }
 }
 
+fn digest(contents: impl io::Read) -> io::Result<[u8; 32]> {
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(contents)?;
+    Ok(hash.finalize().into())
+}
+
 /// Nobody can write to the file while this handle, or a map made from it, is open.
 fn open_unchanging(path: &Path) -> io::Result<File> {
     const SHARE_READ_AND_DELETE: u32 = 1 | 4;
@@ -186,10 +202,13 @@ fn write(path: &Path, model: &Model) -> io::Result<()> {
     file.write_all(bytemuck::bytes_of(&header))
 }
 
-fn read(file: &File) -> Result<Model, String> {
+fn map(file: &File) -> Result<Model, String> {
     // SAFETY: `open_unchanging` stops anyone changing the file, and Windows refuses to shorten a mapped one.
     let map = unsafe { memmap2::Mmap::map(file) }.map_err(|e| e.to_string())?;
-    let bytes: Bytes = Arc::new(map);
+    read(Arc::new(map))
+}
+
+fn read(bytes: Bytes) -> Result<Model, String> {
     let head = bytes.get(..size_of::<Header>()).ok_or("too short")?;
     let header: Header = bytemuck::pod_read_unaligned(head);
     if header.magic != MAGIC || header.format != FORMAT {
@@ -206,7 +225,7 @@ fn read(file: &File) -> Result<Model, String> {
     };
     let table = take(16 * u64::from(header.bodies)).ok_or("too short")?;
     let structure = Structure::parse(take(header.structure).ok_or("too short")?)?;
-    let summary: Summary = serde_json::from_slice(take(header.summary).ok_or("too short")?).map_err(|e| e.to_string())?;
+    let summary = Summary::parse(take(header.summary).ok_or("too short")?)?;
     if structure.bodies.len() != header.bodies as usize {
         return Err("body counts differ".into());
     }
@@ -240,6 +259,10 @@ mod tests {
         }
     }
 
+    fn in_memory(bytes: &[u8]) -> Bytes {
+        crate::model::aligned(bytes.len(), |to| Ok(to.copy_from_slice(bytes))).unwrap()
+    }
+
     fn same(a: &Model, b: &Model) -> bool {
         let blocks = |m: &Model| m.geometry.iter().map(|g| g.as_ref().map(|g| g.block().to_vec())).collect::<Vec<_>>();
         a.structure == b.structure && a.summary == b.summary && blocks(a) == blocks(b)
@@ -268,10 +291,12 @@ mod tests {
         let mut damaged: Vec<Vec<u8>> = (0..good.len()).step_by(37).map(|i| [&good[..i], &[good[i] ^ 0x41], &good[i + 1..]].concat()).collect();
         damaged.extend((0..good.len()).step_by(101).map(|i| good[..i].to_vec()));
         damaged.push([&good[..], b"x"].concat());
+        fs::write(&path, &damaged[0]).unwrap();
+        assert!(cache.load("k").is_none());
+        assert!(!path.exists(), "a damaged file was kept");
+        assert!(read(in_memory(&good)).is_ok());
         for bytes in damaged {
-            fs::write(&path, bytes).unwrap();
-            assert!(cache.load("k").is_none());
-            assert!(!path.exists(), "a damaged file was kept");
+            assert!(read(in_memory(&bytes)).is_err());
         }
     }
 
@@ -280,26 +305,24 @@ mod tests {
         let folder = Folder::new("hostile");
         let cache = Cache::new(folder.0.clone(), LIMIT);
         cache.store("k", &sample()).unwrap();
-        let path = cache.path("k", EXTENSION);
-        let good = fs::read(&path).unwrap();
+        let good = fs::read(cache.path("k", EXTENSION)).unwrap();
         for (at, length) in [(12, 4), (16, 8), (24, 8), (64, 8), (72, 8)] {
             for value in [u64::MAX, u64::MAX - 7, 1 << 40, 1, 0] {
                 let mut bytes = good.clone();
                 bytes[at..at + length].copy_from_slice(&value.to_le_bytes()[..length]);
                 let checksum = *blake3::hash(&bytes[64..]).as_bytes();
                 bytes[32..64].copy_from_slice(&checksum);
-                fs::write(&path, bytes).unwrap();
-                let _ = cache.load("k");
+                let _ = read(in_memory(&bytes));
             }
         }
     }
 
     #[test]
     fn key_changes_with_everything_that_matters() {
-        let key = Cache::key(b"file", b"kernel", 0.0005);
-        assert_eq!(key, Cache::key(b"file", b"kernel", 0.0005));
-        for other in [Cache::key(b"filf", b"kernel", 0.0005), Cache::key(b"file", b"kernem", 0.0005), Cache::key(b"file", b"kernel", 0.005), Cache::key(b"filek", b"ernel", 0.0005)] {
-            assert_ne!(key, other);
+        let key = |file: &str, kernel: &str| Cache::key(file.as_bytes(), kernel.as_bytes()).unwrap();
+        assert_eq!(key("file", "kernel"), key("file", "kernel"));
+        for (file, kernel) in [("filf", "kernel"), ("file", "kernem"), ("filek", "ernel")] {
+            assert_ne!(key("file", "kernel"), key(file, kernel));
         }
     }
 

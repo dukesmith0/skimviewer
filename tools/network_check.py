@@ -1,0 +1,72 @@
+"""Fails if any of our programs opens a TCP or UDP endpoint, or is built to be able to.
+
+    python tools/network_check.py
+"""
+import subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RELEASE = ROOT / "target/release"
+OURS = [RELEASE / "skimview.exe", ROOT / "target/kernel/skimview-kernel.exe"]
+LIBRARIES = ("ws2_32", "wsock32", "winhttp", "wininet", "mswsock", "webio", "websocket", "urlmon", "msquic")
+
+
+def imports(program):
+    """The names of the DLLs that a program loads, from its import table."""
+    data = program.read_bytes().lower()
+    return [name for name in LIBRARIES if name.encode() + b".dll" in data]
+
+
+def endpoints(pids):
+    lines = subprocess.run(["netstat", "-ano"], capture_output=True, text=True).stdout.splitlines()
+    return [line for line in lines if line.split() and line.split()[-1] in pids]
+
+
+def pids():
+    lines = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.splitlines()
+    rows = [line.strip('"').split('","') for line in lines]
+    return {row[1] for row in rows if row[0].lower().startswith("skimview")}
+
+
+def watch(work):
+    """Looks at every process of ours, again and again, while the work runs."""
+    seen, found, done = set(), [], threading.Event()
+
+    def look():
+        while not done.is_set():
+            now = pids()
+            seen.update(now)
+            found.extend(endpoints(now))
+
+    watcher = threading.Thread(target=look)
+    watcher.start()
+    try:
+        work()
+    finally:
+        done.set()
+        watcher.join()
+    return seen, found
+
+
+def load_and_render():
+    """Long enough to be looked at many times: no cache, so the kernel runs each time."""
+    model = next((m for m in [ROOT / "benchmarks/generated/bodies_1000_unique.step"] if m.exists()), ROOT / "benchmarks/generated/nested_boxes.step")
+    with tempfile.TemporaryDirectory() as folder:
+        environment = __import__("os").environ | {"SKIMVIEW_CACHE": folder}
+        for command in (["render", model, "-o", Path(folder) / "a.png"], ["info", model]):
+            subprocess.run([OURS[0], *command], check=True, capture_output=True, env=environment)
+
+
+failed = False
+for program in OURS:
+    if names := imports(program):
+        failed = True
+        print(f"{program.name} can use the network: {', '.join(names)}")
+seen, found = watch(load_and_render)
+if not seen:
+    sys.exit("none of our processes were seen, so nothing was checked")
+for line in found:
+    failed = True
+    print("endpoint:", line)
+print("network check", "FAILED" if failed else f"passed: {len(seen)} processes watched, no endpoints")
+sys.exit(failed)

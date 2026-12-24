@@ -15,6 +15,10 @@ def bench(file, *args):
     return subprocess.run([KERNEL, "bench", file, *args], capture_output=True, timeout=60)
 
 
+def size(envelope):
+    return [high - low for low, high in zip(*envelope)]
+
+
 class KnownAnswers(unittest.TestCase):
     def test_generated_models(self):
         for name, want in json.loads((MODELS / "expected.json").read_text()).items():
@@ -22,7 +26,7 @@ class KnownAnswers(unittest.TestCase):
                 continue
             for repair in ("light", "full"):
                 with self.subTest(name, repair=repair):
-                    run = bench(MODELS / name, "--repair", repair, "--envelope", "exact")
+                    run = bench(MODELS / name, "--repair", repair)
                     self.assertEqual(run.returncode, 0, run.stderr)
                     got = json.loads(run.stdout)
                     self.assertEqual(got["failed_faces"], 0)
@@ -30,7 +34,7 @@ class KnownAnswers(unittest.TestCase):
                     for key in ("bodies", "unique_bodies", "faces"):
                         if key in want:
                             self.assertEqual(got[key], want[key], key)
-                    for g, w in zip(got["envelope_mm"], want["envelope_mm"], strict=True):
+                    for g, w in zip(size(got["envelope"]), want["envelope_mm"], strict=True):
                         self.assertAlmostEqual(g, w, delta=1e-6)
 
 

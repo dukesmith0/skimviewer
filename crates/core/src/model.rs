@@ -1,0 +1,460 @@
+//! The model as the kernel sends it and the cache stores it: one block of bytes per body, checked once
+//! and then read in place.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DAffine3, DMat3, DVec3};
+use serde::{Deserialize, Serialize};
+use std::ops::{Deref, Range};
+use std::sync::Arc;
+
+/// Surface types, as in `surface_kind` in kernel/src/send.cpp.
+pub const FACE_KINDS: [&str; 6] = ["freeform", "plane", "cylinder", "cone", "sphere", "torus"];
+pub const EDGE_KINDS: [&str; 3] = ["freeform", "line", "circle"];
+
+/// The kernel could not turn this face into triangles. It must be reported, never ignored.
+pub const FACE_FAILED: u32 = 1;
+pub const FACE_REVERSED: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Header {
+    pub body: u32,
+    pub stage: u32,
+    pub vertices: u32,
+    pub indices: u32,
+    pub faces: u32,
+    pub edges: u32,
+    pub edge_points: u32,
+    pub face_edges: u32,
+    /// Positions are relative to this point, so 32 bits are enough far from the origin.
+    pub origin: [f64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Face {
+    pub kind: u32,
+    pub first_index: u32,
+    pub index_count: u32,
+    pub first_edge: u32,
+    pub edge_count: u32,
+    /// RGBA, one byte each, red lowest. 0 means the body's color.
+    pub color: u32,
+    pub flags: u32,
+    pub pad: u32,
+    pub area: f64,
+    /// Cylinder, sphere and cone reference radius; torus major radius.
+    pub radius: f64,
+    /// Cone half angle in radians; torus minor radius.
+    pub radius2: f64,
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+    pub x_axis: [f64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Edge {
+    pub kind: u32,
+    pub first_point: u32,
+    pub point_count: u32,
+    pub pad: u32,
+    pub length: f64,
+    pub radius: f64,
+    pub center: [f64; 3],
+    pub axis: [f64; 3],
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+}
+
+/// Shared bytes: memory of our own, or a mapped cache file.
+pub type Bytes = Arc<dyn Deref<Target = [u8]> + Send + Sync>;
+
+/// Bytes read from a pipe, at an address the records can be read from in place.
+pub fn aligned(length: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> std::io::Result<Bytes> {
+    struct Aligned(Vec<u64>, usize);
+    impl Deref for Aligned {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &bytemuck::cast_slice(&self.0)[..self.1]
+        }
+    }
+    let mut words = vec![0u64; length.div_ceil(8)];
+    fill(&mut bytemuck::cast_slice_mut(&mut words)[..length])?;
+    Ok(Arc::new(Aligned(words, length)))
+}
+
+/// One body's checked block of bytes.
+#[derive(Clone)]
+pub struct Geometry {
+    bytes: Bytes,
+    pub header: Header,
+    faces: Range<usize>,
+    edges: Range<usize>,
+    positions: Range<usize>,
+    normals: Range<usize>,
+    edge_points: Range<usize>,
+    indices: Range<usize>,
+    face_edges: Range<usize>,
+}
+
+impl Geometry {
+    /// Checks every count, index and number, because the bytes come from another process or from disk.
+    pub fn parse(bytes: Bytes, at: Range<usize>) -> Result<Self, &'static str> {
+        let block = bytes.get(at.clone()).ok_or("body block is outside the file")?;
+        let head = block.get(..size_of::<Header>()).ok_or("body block is too short")?;
+        let header: Header = bytemuck::pod_read_unaligned(head);
+        let mut end = at.start + size_of::<Header>();
+        let mut take = |count: u32, size: usize| {
+            let start = end;
+            end = end.saturating_add((count as usize).saturating_mul(size));
+            start..end
+        };
+        let this = Self {
+            header,
+            faces: take(header.faces, size_of::<Face>()),
+            edges: take(header.edges, size_of::<Edge>()),
+            positions: take(header.vertices, 12),
+            normals: take(header.vertices, 12),
+            edge_points: take(header.edge_points, 12),
+            indices: take(header.indices, 4),
+            face_edges: take(header.face_edges, 4),
+            bytes: bytes.clone(),
+        };
+        if end != at.end {
+            return Err("body block has the wrong length");
+        }
+        if bytemuck::try_cast_slice::<u8, Face>(&bytes[this.faces.clone()]).is_err() {
+            return Err("body block is not aligned");
+        }
+
+        let within = |first: u32, count: u32, total: u32| first.checked_add(count).is_some_and(|end| end <= total);
+        let finite = |values: &[f32]| values.iter().all(|v| v.is_finite());
+        let finite64 = |values: &[f64]| values.iter().all(|v| v.is_finite());
+        for f in this.faces() {
+            if !within(f.first_index, f.index_count, header.indices) || f.index_count % 3 != 0 {
+                return Err("a face points outside the triangle list");
+            }
+            if !within(f.first_edge, f.edge_count, header.face_edges) {
+                return Err("a face points outside the edge list");
+            }
+            if f.kind as usize >= FACE_KINDS.len() {
+                return Err("a face has an unknown type");
+            }
+            if !finite64(bytemuck::cast_slice(&bytemuck::bytes_of(f)[32..])) {
+                return Err("a face has a number that is not finite");
+            }
+        }
+        for e in this.edges() {
+            if !within(e.first_point, e.point_count, header.edge_points) {
+                return Err("an edge points outside the point list");
+            }
+            if e.kind as usize >= EDGE_KINDS.len() {
+                return Err("an edge has an unknown type");
+            }
+            if !finite64(bytemuck::cast_slice(&bytemuck::bytes_of(e)[16..])) {
+                return Err("an edge has a number that is not finite");
+            }
+        }
+        if this.indices().iter().any(|&i| i >= header.vertices) {
+            return Err("a triangle uses a vertex that does not exist");
+        }
+        if this.face_edges().iter().any(|&i| i >= header.edges) {
+            return Err("a face uses an edge that does not exist");
+        }
+        if !finite64(&header.origin)
+            || !finite(bytemuck::cast_slice(this.positions()))
+            || !finite(bytemuck::cast_slice(this.normals()))
+            || !finite(bytemuck::cast_slice(this.edge_points()))
+        {
+            return Err("a point has a number that is not finite");
+        }
+        Ok(this)
+    }
+
+    pub fn block(&self) -> &[u8] {
+        &self.bytes[self.faces.start - size_of::<Header>()..self.face_edges.end]
+    }
+    pub fn faces(&self) -> &[Face] {
+        bytemuck::cast_slice(&self.bytes[self.faces.clone()])
+    }
+    pub fn edges(&self) -> &[Edge] {
+        bytemuck::cast_slice(&self.bytes[self.edges.clone()])
+    }
+    pub fn positions(&self) -> &[[f32; 3]] {
+        bytemuck::cast_slice(&self.bytes[self.positions.clone()])
+    }
+    pub fn normals(&self) -> &[[f32; 3]] {
+        bytemuck::cast_slice(&self.bytes[self.normals.clone()])
+    }
+    pub fn edge_points(&self) -> &[[f32; 3]] {
+        bytemuck::cast_slice(&self.bytes[self.edge_points.clone()])
+    }
+    pub fn indices(&self) -> &[u32] {
+        bytemuck::cast_slice(&self.bytes[self.indices.clone()])
+    }
+    pub fn face_edges(&self) -> &[u32] {
+        bytemuck::cast_slice(&self.bytes[self.face_edges.clone()])
+    }
+    pub fn origin(&self) -> DVec3 {
+        self.header.origin.into()
+    }
+    pub fn failed_faces(&self) -> usize {
+        self.faces().iter().filter(|f| f.flags & FACE_FAILED != 0).count()
+    }
+    pub fn triangles(&self) -> usize {
+        self.indices().len() / 3
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FileInfo {
+    pub name: String,
+    pub schema: String,
+    pub description: String,
+    pub author: String,
+    pub organization: String,
+    pub system: String,
+    pub preprocessor: String,
+    pub date: String,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Part {
+    pub name: String,
+    pub color: u32,
+    pub part_id: String,
+    pub description: String,
+    pub material: String,
+    pub layers: Vec<String>,
+    pub properties: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Node {
+    pub name: String,
+    /// -1 for the top.
+    pub parent: i32,
+    /// -1 for an assembly.
+    pub body: i32,
+    #[serde(default)]
+    pub color: u32,
+    #[serde(default)]
+    pub hidden: bool,
+    /// Three rows of a 3x4 matrix, in mm. Left out when the part is not moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<[f64; 12]>,
+}
+
+impl Node {
+    pub fn world(&self) -> DAffine3 {
+        let Some(t) = self.transform else { return DAffine3::IDENTITY };
+        DAffine3 {
+            matrix3: DMat3::from_cols_array(&[t[0], t[4], t[8], t[1], t[5], t[9], t[2], t[6], t[10]]),
+            translation: DVec3::new(t[3], t[7], t[11]),
+        }
+    }
+}
+
+/// Names, tree and metadata: everything known before any geometry arrives.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Structure {
+    #[serde(default)]
+    pub file: FileInfo,
+    #[serde(default)]
+    pub missing_parts: u32,
+    pub bodies: Vec<Part>,
+    pub nodes: Vec<Node>,
+}
+
+impl Structure {
+    pub fn parse(json: &[u8]) -> Result<Self, String> {
+        // Names come from the CAD file and may not be valid UTF-8.
+        let this: Self = serde_json::from_str(&String::from_utf8_lossy(json)).map_err(|e| e.to_string())?;
+        for (i, node) in this.nodes.iter().enumerate() {
+            if node.parent < -1 || node.parent >= i as i32 {
+                return Err(format!("part {i} comes before its parent"));
+            }
+            if node.body < -1 || node.body >= this.bodies.len() as i32 {
+                return Err(format!("part {i} uses a body that does not exist"));
+            }
+            if node.transform.is_some_and(|t| t.iter().any(|v| !v.is_finite())) {
+                return Err(format!("part {i} has a placement that is not finite"));
+            }
+        }
+        Ok(this)
+    }
+}
+
+/// What the kernel only knows at the end.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Summary {
+    /// Lowest and highest corner in mm, from the exact surfaces.
+    pub envelope: Option<[[f64; 3]; 2]>,
+}
+
+pub struct Model {
+    pub structure: Structure,
+    pub summary: Summary,
+    /// One per `structure.bodies`; `None` until it has arrived.
+    pub geometry: Vec<Option<Geometry>>,
+}
+
+/// Written `b3`, `b3.f17` or `b3.e5`. Numbers start at 1 for people; the fields start at 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Id {
+    Body(u32),
+    Face(u32, u32),
+    Edge(u32, u32),
+}
+
+impl Id {
+    pub fn body(self) -> u32 {
+        let (Id::Body(b) | Id::Face(b, _) | Id::Edge(b, _)) = self;
+        b
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Id::Body(b) => write!(f, "b{}", b + 1),
+            Id::Face(b, i) => write!(f, "b{}.f{}", b + 1, i + 1),
+            Id::Edge(b, i) => write!(f, "b{}.e{}", b + 1, i + 1),
+        }
+    }
+}
+
+impl std::str::FromStr for Id {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("'{s}' is not an ID. IDs look like b3, b3.f17 or b3.e5");
+        let number = |text: &str| match text.parse::<u32>() {
+            Ok(n) if n > 0 && !text.starts_with('+') => Ok(n - 1),
+            _ => Err(bad()),
+        };
+        let (body, rest) = s.split_once('.').unwrap_or((s, ""));
+        let b = number(body.strip_prefix('b').ok_or_else(bad)?)?;
+        match rest.split_at_checked(1) {
+            None if body.len() == s.len() => Ok(Id::Body(b)),
+            Some(("f", n)) => Ok(Id::Face(b, number(n)?)),
+            Some(("e", n)) => Ok(Id::Edge(b, number(n)?)),
+            _ => Err(bad()),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Two faces, one edge, one triangle each.
+    pub fn block() -> Vec<u8> {
+        let header = Header { body: 0, stage: 2, vertices: 6, indices: 6, faces: 2, edges: 1, edge_points: 2, face_edges: 2, origin: [1e6, 0., 0.] };
+        let face = Face { kind: 1, index_count: 3, edge_count: 1, area: 0.5, axis: [0., 0., 1.], ..Zeroable::zeroed() };
+        let faces = [face, Face { first_index: 3, first_edge: 1, ..face }];
+        let edge = Edge { kind: 1, point_count: 2, length: 1., ..Zeroable::zeroed() };
+        let positions = [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [0., 1., 1.]];
+        let mut out = Vec::new();
+        out.extend(bytemuck::bytes_of(&header));
+        out.extend(bytemuck::cast_slice::<_, u8>(&faces));
+        out.extend(bytemuck::bytes_of(&edge));
+        out.extend(bytemuck::cast_slice::<_, u8>(&positions));
+        out.extend(bytemuck::cast_slice::<_, u8>(&[[0f32, 0., 1.]; 6]));
+        out.extend(bytemuck::cast_slice::<_, u8>(&[[0f32, 0., 0.], [1., 0., 0.]]));
+        out.extend(bytemuck::cast_slice::<_, u8>(&[0u32, 1, 2, 3, 4, 5]));
+        out.extend(bytemuck::cast_slice::<_, u8>(&[0u32, 0]));
+        out
+    }
+
+    /// Two placed bodies, one of which is still missing its geometry.
+    pub fn sample() -> Model {
+        let json = r#"{"bodies":[{"name":"a","color":255},{"name":"größe"}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0},{"name":"y","parent":0,"body":1}]}"#;
+        Model {
+            structure: Structure::parse(json.as_bytes()).unwrap(),
+            summary: Summary { envelope: Some([[0.; 3], [1.; 3]]) },
+            geometry: vec![Some(parse(&block()).unwrap()), None],
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Geometry, &'static str> {
+        Geometry::parse(aligned(bytes.len(), |to| Ok(to.copy_from_slice(bytes))).unwrap(), 0..bytes.len())
+    }
+
+    #[test]
+    fn a_good_block_reads_back() {
+        let g = parse(&block()).unwrap();
+        assert_eq!((g.faces().len(), g.edges().len(), g.triangles(), g.failed_faces()), (2, 1, 2, 0));
+        assert_eq!(g.positions()[4], [1., 0., 1.]);
+        assert_eq!(g.origin().x, 1e6);
+        assert_eq!(g.block(), &block()[..]);
+    }
+
+    #[test]
+    fn every_truncation_is_rejected() {
+        let good = block();
+        for length in 0..good.len() {
+            assert!(parse(&good[..length]).is_err(), "accepted {length} of {} bytes", good.len());
+        }
+    }
+
+    #[test]
+    fn bad_numbers_are_rejected() {
+        let faces = size_of::<Header>();
+        let edges = faces + 2 * size_of::<Face>();
+        let positions = edges + size_of::<Edge>();
+        let indices = positions + 6 * 24 + 2 * 12;
+        let huge = u32::MAX.to_le_bytes();
+        for (what, at, value) in [
+            ("vertex count", 8, huge),
+            ("index count", 12, huge),
+            ("face count", 16, huge),
+            ("face kind", faces, 99u32.to_le_bytes()),
+            ("face first index", faces + 4, huge),
+            ("face index count not a multiple of 3", faces + 8, 2u32.to_le_bytes()),
+            ("face edges", faces + 16, 9u32.to_le_bytes()),
+            ("edge points", edges + 8, 9u32.to_le_bytes()),
+            ("position", positions, f32::NAN.to_le_bytes()),
+            ("normal", positions + 72, f32::INFINITY.to_le_bytes()),
+            ("index", indices, 6u32.to_le_bytes()),
+            ("face edge index", indices + 24, 1u32.to_le_bytes()),
+        ] {
+            let mut bytes = block();
+            bytes[at..at + 4].copy_from_slice(&value);
+            assert!(parse(&bytes).is_err(), "accepted a bad {what}");
+        }
+        let mut bytes = block();
+        bytes[faces + 32..faces + 40].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(parse(&bytes).is_err(), "accepted a NaN area");
+    }
+
+    #[test]
+    fn structure_rejects_bad_references() {
+        let ok = r#"{"bodies":[{"name":"a"}],"nodes":[{"name":"top","parent":-1,"body":-1},{"name":"x","parent":0,"body":0}]}"#;
+        assert_eq!(Structure::parse(ok.as_bytes()).unwrap().nodes.len(), 2);
+        for (from, to) in [(r#""parent":0"#, r#""parent":1"#), (r#""parent":0"#, r#""parent":-2"#), (r#""body":0"#, r#""body":1"#)] {
+            assert!(Structure::parse(ok.replace(from, to).as_bytes()).is_err(), "{to}");
+        }
+        assert!(Structure::parse(b"\xff\xfe").is_err());
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        for id in [Id::Body(0), Id::Face(2, 16), Id::Edge(9999, 0)] {
+            assert_eq!(id.to_string().parse(), Ok(id));
+        }
+        assert_eq!(Id::Face(2, 16).to_string(), "b3.f17");
+        for bad in ["", "b", "b0", "3", "b3.", "b3.f", "b3.f0", "b3.x1", "b-1", "b3.f1.f2", "B3", "b+3", "b3é"] {
+            assert!(bad.parse::<Id>().is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn placement_is_row_major() {
+        let node = Node { name: String::new(), parent: -1, body: 0, color: 0, hidden: false, transform: Some([0., -1., 0., 60., 1., 0., 0., 5., 0., 0., 1., 7.]) };
+        assert_eq!(node.world().transform_point3(DVec3::X), DVec3::new(60., 6., 7.));
+    }
+}

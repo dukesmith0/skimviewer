@@ -1,0 +1,322 @@
+//! One flat file per model in the user's local app data, so a file opened before never starts the kernel.
+//!
+//! Layout: header, (offset, length) per body, structure JSON, summary JSON, body blocks aligned to 8 bytes.
+
+use crate::model::{Bytes, Geometry, Model, Structure, Summary};
+use bytemuck::{Pod, Zeroable};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+/// Raise this when the layout of the file or of a body block changes.
+pub const FORMAT: u32 = 1;
+pub const LIMIT: u64 = 2 << 30;
+const MAGIC: [u8; 8] = *b"SKIMCACH";
+const EXTENSION: &str = "skim";
+/// The repaired exact geometry, in OCCT's binary format, for measurements that need the kernel.
+pub const EXACT: &str = "brep";
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Header {
+    magic: [u8; 8],
+    format: u32,
+    bodies: u32,
+    structure: u64,
+    summary: u64,
+    /// Of everything after this header.
+    checksum: [u8; 32],
+}
+
+pub struct Cache {
+    dir: PathBuf,
+    limit: u64,
+}
+
+impl Cache {
+    pub fn new(dir: PathBuf, limit: u64) -> Self {
+        Self { dir, limit }
+    }
+
+    /// `%LOCALAPPDATA%\<product>\cache`, or the folder in `SKIMVIEW_CACHE`.
+    pub fn user() -> Self {
+        let dir = std::env::var_os("SKIMVIEW_CACHE").map(PathBuf::from).unwrap_or_else(|| {
+            let local = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+            local.join(crate::PRODUCT).join("cache")
+        });
+        Self::new(dir, LIMIT)
+    }
+
+    /// Changes with the file's contents, this format, the kernel program and the mesh settings.
+    pub fn key(contents: &[u8], kernel: &[u8], deflection: f64) -> String {
+        let mut hash = blake3::Hasher::new();
+        for part in [contents, kernel, &deflection.to_le_bytes(), &FORMAT.to_le_bytes()] {
+            hash.update(&(part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        hash.finalize().to_hex()[..40].to_string()
+    }
+
+    pub fn path(&self, key: &str, extension: &str) -> PathBuf {
+        self.dir.join(key).with_extension(extension)
+    }
+
+    /// A damaged file is deleted, and `None` returned, so that it is built again.
+    pub fn load(&self, key: &str) -> Option<Model> {
+        let path = self.path(key, EXTENSION);
+        let file = open_unchanging(&path).ok()?;
+        match read(&file) {
+            Ok(model) => {
+                let _ = file.set_modified(SystemTime::now()); // the oldest is removed first
+                Some(model)
+            }
+            Err(_) => {
+                drop(file);
+                let _ = fs::remove_file(&path);
+                None
+            }
+        }
+    }
+
+    pub fn store(&self, key: &str, model: &Model) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let temporary = self.temporary(key);
+        let result = write(&temporary, model).and_then(|()| self.publish(&temporary, key, EXTENSION));
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        self.trim();
+        result
+    }
+
+    /// A name nobody else is writing to, on the same disk so that it can be renamed into place.
+    pub fn temporary(&self, key: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.dir.join(format!("{key}.{}-{n}.tmp", std::process::id()))
+    }
+
+    pub fn publish(&self, temporary: &Path, key: &str, extension: &str) -> io::Result<()> {
+        let target = self.path(key, extension);
+        fs::rename(temporary, &target).or_else(|error| {
+            // Another process stored the same model first and has it open. Its file is as good as ours.
+            if target.exists() { fs::remove_file(temporary) } else { Err(error) }
+        })
+    }
+
+    fn files(&self) -> Vec<(SystemTime, u64, PathBuf)> {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION || x == EXACT || x == "tmp"))
+            .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())))
+            .collect()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.files().iter().map(|f| f.1).sum()
+    }
+
+    /// Files in use by another window stay. Returns how many bytes are left.
+    pub fn clear(&self) -> u64 {
+        for (_, _, path) in self.files() {
+            let _ = fs::remove_file(path);
+        }
+        self.size()
+    }
+
+    fn trim(&self) {
+        let mut files = self.files();
+        files.sort();
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (modified, size, path) in files {
+            let abandoned = path.extension().is_some_and(|x| x == "tmp") && modified < hour_ago;
+            if (total > self.limit || abandoned) && fs::remove_file(path).is_ok() {
+                total -= size;
+            }
+        }
+    }
+}
+
+/// Nobody can write to the file while this handle, or a map made from it, is open.
+fn open_unchanging(path: &Path) -> io::Result<File> {
+    const SHARE_READ_AND_DELETE: u32 = 1 | 4;
+    const READ_AND_SET_TIME: u32 = 0x8000_0000 | 0x100;
+    OpenOptions::new().read(true).access_mode(READ_AND_SET_TIME).share_mode(SHARE_READ_AND_DELETE).open(path)
+}
+
+fn write(path: &Path, model: &Model) -> io::Result<()> {
+    let structure = serde_json::to_vec(&model.structure)?;
+    let summary = serde_json::to_vec(&model.summary)?;
+    let blocks: Vec<&[u8]> = model.geometry.iter().map(|g| g.as_ref().map_or(&[][..], Geometry::block)).collect();
+    let mut at = (size_of::<Header>() + 16 * blocks.len() + structure.len() + summary.len()).next_multiple_of(8);
+    let mut body = Vec::new();
+    for block in &blocks {
+        body.extend((at as u64).to_le_bytes());
+        body.extend((block.len() as u64).to_le_bytes());
+        at = (at + block.len()).next_multiple_of(8);
+    }
+    let mut hash = blake3::Hasher::new();
+    let mut out = BufWriter::with_capacity(1 << 20, File::create_new(path)?);
+    let mut header = Header {
+        magic: MAGIC,
+        format: FORMAT,
+        bodies: blocks.len() as u32,
+        structure: structure.len() as u64,
+        summary: summary.len() as u64,
+        checksum: [0; 32],
+    };
+    out.write_all(bytemuck::bytes_of(&header))?;
+    let mut written = size_of::<Header>();
+    for part in [&body[..], &structure, &summary].into_iter().chain(blocks) {
+        let pad = if std::ptr::eq(part.as_ptr(), body.as_ptr()) || part == structure || part == summary { 0 } else { written.next_multiple_of(8) - written };
+        for bytes in [&[0u8; 8][..pad], part] {
+            hash.update(bytes);
+            out.write_all(bytes)?;
+            written += bytes.len();
+        }
+    }
+    header.checksum = hash.finalize().into();
+    let mut file = out.into_inner().map_err(|e| e.into_error())?;
+    io::Seek::rewind(&mut file)?;
+    file.write_all(bytemuck::bytes_of(&header))
+}
+
+fn read(file: &File) -> Result<Model, String> {
+    // SAFETY: `open_unchanging` stops anyone changing the file, and Windows refuses to shorten a mapped one.
+    let map = unsafe { memmap2::Mmap::map(file) }.map_err(|e| e.to_string())?;
+    let bytes: Bytes = Arc::new(map);
+    let head = bytes.get(..size_of::<Header>()).ok_or("too short")?;
+    let header: Header = bytemuck::pod_read_unaligned(head);
+    if header.magic != MAGIC || header.format != FORMAT {
+        return Err("not a cache file of this version".into());
+    }
+    if *blake3::hash(&bytes[size_of::<Header>()..]).as_bytes() != header.checksum {
+        return Err("damaged".into());
+    }
+    let mut at = size_of::<Header>();
+    let mut take = |length: u64| {
+        let start = at;
+        at = at.checked_add(usize::try_from(length).ok()?)?;
+        bytes.get(start..at)
+    };
+    let table = take(16 * u64::from(header.bodies)).ok_or("too short")?;
+    let structure = Structure::parse(take(header.structure).ok_or("too short")?)?;
+    let summary: Summary = serde_json::from_slice(take(header.summary).ok_or("too short")?).map_err(|e| e.to_string())?;
+    if structure.bodies.len() != header.bodies as usize {
+        return Err("body counts differ".into());
+    }
+    let geometry = table
+        .chunks_exact(16)
+        .map(|entry| {
+            let [start, length]: [u64; 2] = bytemuck::pod_read_unaligned(entry);
+            let end = start.checked_add(length).ok_or("body block is outside the file")?;
+            if length == 0 { Ok(None) } else { Geometry::parse(bytes.clone(), start as usize..end as usize).map(Some) }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Model { structure, summary, geometry })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::tests::sample;
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("skimview-test-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn same(a: &Model, b: &Model) -> bool {
+        let blocks = |m: &Model| m.geometry.iter().map(|g| g.as_ref().map(|g| g.block().to_vec())).collect::<Vec<_>>();
+        a.structure == b.structure && a.summary == b.summary && blocks(a) == blocks(b)
+    }
+
+    #[test]
+    fn stores_and_loads() {
+        let folder = Folder::new("stores");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        assert!(cache.load("k").is_none());
+        cache.store("k", &sample()).unwrap();
+        let model = cache.load("k").unwrap();
+        assert!(same(&model, &sample()));
+        cache.store("k", &sample()).unwrap(); // while the first is still mapped
+        assert!(same(&cache.load("k").unwrap(), &sample()));
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "temporary files were left behind");
+    }
+
+    #[test]
+    fn damage_is_noticed_and_the_file_removed() {
+        let folder = Folder::new("damage");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        cache.store("k", &sample()).unwrap();
+        let path = cache.path("k", EXTENSION);
+        let good = fs::read(&path).unwrap();
+        let mut damaged: Vec<Vec<u8>> = (0..good.len()).step_by(37).map(|i| [&good[..i], &[good[i] ^ 0x41], &good[i + 1..]].concat()).collect();
+        damaged.extend((0..good.len()).step_by(101).map(|i| good[..i].to_vec()));
+        damaged.push([&good[..], b"x"].concat());
+        for bytes in damaged {
+            fs::write(&path, bytes).unwrap();
+            assert!(cache.load("k").is_none());
+            assert!(!path.exists(), "a damaged file was kept");
+        }
+    }
+
+    #[test]
+    fn hostile_lengths_with_a_valid_checksum_do_not_panic() {
+        let folder = Folder::new("hostile");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        cache.store("k", &sample()).unwrap();
+        let path = cache.path("k", EXTENSION);
+        let good = fs::read(&path).unwrap();
+        for (at, length) in [(12, 4), (16, 8), (24, 8), (64, 8), (72, 8)] {
+            for value in [u64::MAX, u64::MAX - 7, 1 << 40, 1, 0] {
+                let mut bytes = good.clone();
+                bytes[at..at + length].copy_from_slice(&value.to_le_bytes()[..length]);
+                let checksum = *blake3::hash(&bytes[64..]).as_bytes();
+                bytes[32..64].copy_from_slice(&checksum);
+                fs::write(&path, bytes).unwrap();
+                let _ = cache.load("k");
+            }
+        }
+    }
+
+    #[test]
+    fn key_changes_with_everything_that_matters() {
+        let key = Cache::key(b"file", b"kernel", 0.0005);
+        assert_eq!(key, Cache::key(b"file", b"kernel", 0.0005));
+        for other in [Cache::key(b"filf", b"kernel", 0.0005), Cache::key(b"file", b"kernem", 0.0005), Cache::key(b"file", b"kernel", 0.005), Cache::key(b"filek", b"ernel", 0.0005)] {
+            assert_ne!(key, other);
+        }
+    }
+
+    #[test]
+    fn the_oldest_goes_first() {
+        let folder = Folder::new("oldest");
+        let roomy = Cache::new(folder.0.clone(), LIMIT);
+        for (i, key) in ["a", "b", "c"].into_iter().enumerate() {
+            roomy.store(key, &sample()).unwrap();
+            let time = SystemTime::now() - std::time::Duration::from_secs(1000 - 100 * i as u64);
+            File::options().write(true).open(roomy.path(key, EXTENSION)).unwrap().set_modified(time).unwrap();
+        }
+        assert!(roomy.load("a").is_some()); // now the newest
+        let one = roomy.size() / 3;
+        Cache::new(folder.0.clone(), one * 3).store("d", &sample()).unwrap();
+        let left: Vec<bool> = ["a", "b", "c", "d"].map(|k| roomy.path(k, EXTENSION).exists()).into();
+        assert_eq!(left, [true, false, true, true]);
+        assert_eq!(roomy.clear(), 0);
+    }
+}

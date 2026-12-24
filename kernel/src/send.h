@@ -17,10 +17,6 @@ void send(Record kind, const std::vector<char>& payload);
 std::vector<char> structure_json(const Model& model);
 
 // Mesh, edge lines and, at the fine stage, the exact face and edge tables.
-struct Packed {
-  std::vector<char> bytes;
-  int failed_faces = 0;
-};
-Packed pack(int index, const Body& body, Stage stage);
+std::vector<char> pack(int index, const Body& body, Stage stage);
 
 std::string quoted(const std::string& s);

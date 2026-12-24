@@ -1,10 +1,12 @@
 #pragma once
 #include "reader.h"
 
+#include <Bnd_Box.hxx>
+
 #include <functional>
 #include <vector>
 
-enum class Repair { off, light, full };
+enum class Repair { light, full };
 
 // Adds the 2D edge curves that meshing needs, and fixes what else is wrong. Face colors follow.
 void repair(Body& body, Repair level);
@@ -15,6 +17,11 @@ struct MeshCount {
 
 // `deflection` is the largest allowed distance, in mm, between the mesh and the true surface.
 MeshCount mesh(const Body& body, double deflection, bool parallel);
+
+// The box around a meshed body, from the exact surfaces and not the triangles.
+Bnd_Box exact_box(const Body& body);
+// The same for the whole model. Needs Body::box.
+Bnd_Box exact_box(const Model& model);
 
 // Bodies grouped so that no two groups share a face, edge or vertex, largest group first.
 // Repair writes to shared edges, so a group must stay on one thread.

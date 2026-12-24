@@ -27,7 +27,7 @@ namespace {
 // These three match the `#[repr(C)]` structs in crates/core/src/model.rs field for field.
 struct BodyHeader {
   uint32_t body, stage, vertices, indices, faces, edges, edge_points, face_edges;
-  double origin[3];
+  double origin[3], low[3], high[3]; // low and high: exact box, at the fine stage
 };
 struct FaceRecord {
   uint32_t kind, first_index, index_count, first_edge, edge_count, color, flags, pad;
@@ -37,7 +37,7 @@ struct EdgeRecord {
   uint32_t kind, first_point, point_count, pad;
   double length, radius, center[3], axis[3], start[3], end[3];
 };
-static_assert(sizeof(BodyHeader) == 56 && sizeof(FaceRecord) == 128 && sizeof(EdgeRecord) == 128);
+static_assert(sizeof(BodyHeader) == 104 && sizeof(FaceRecord) == 128 && sizeof(EdgeRecord) == 128);
 
 enum FaceFlag : uint32_t { failed = 1, reversed = 2 };
 
@@ -135,14 +135,14 @@ void send(Record kind, const std::vector<char>& payload) {
     std::_Exit(3);
 }
 
-Packed pack(int index, const Body& body, Stage stage) {
+std::vector<char> pack(int index, const Body& body, Stage stage) {
   std::vector<gp_Pnt> points;
   std::vector<float> normals, positions, line;
   std::vector<uint32_t> indices, face_edges;
   std::vector<FaceRecord> faces;
   std::vector<EdgeRecord> edges;
   std::vector<gp_Pnt> edge_points;
-  Packed result;
+  std::vector<char> result;
 
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> face_map, edge_map;
   TopExp::MapShapes(body.shape, TopAbs_FACE, face_map);
@@ -160,7 +160,6 @@ Packed pack(int index, const Body& body, Stage stage) {
     const auto mesh = BRep_Tool::Triangulation(face, location);
     if (mesh.IsNull() || mesh->NbTriangles() == 0) {
       record.flags |= failed;
-      result.failed_faces++;
     } else {
       Poly_Connect connect(mesh);
       BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh, connect);
@@ -220,17 +219,18 @@ Packed pack(int index, const Body& body, Stage stage) {
     return to;
   };
 
-  const BodyHeader header{uint32_t(index), uint32_t(stage), uint32_t(points.size()), uint32_t(indices.size()),
-                          uint32_t(faces.size()), uint32_t(edges.size()), uint32_t(edge_points.size()),
-                          uint32_t(face_edges.size()), {origin.X(), origin.Y(), origin.Z()}};
-  append(result.bytes, std::vector{header});
-  append(result.bytes, faces);
-  append(result.bytes, edges);
-  append(result.bytes, shrink(points));
-  append(result.bytes, normals);
-  append(result.bytes, shrink(edge_points));
-  append(result.bytes, indices);
-  append(result.bytes, face_edges);
+  BodyHeader header{uint32_t(index), uint32_t(stage), uint32_t(points.size()), uint32_t(indices.size()), uint32_t(faces.size()),
+                    uint32_t(edges.size()), uint32_t(edge_points.size()), uint32_t(face_edges.size()), {}, {}, {}};
+  set(header.origin, gp_Pnt(origin));
+  if (stage == Stage::fine && !body.box.IsVoid()) set(header.low, body.box.CornerMin()), set(header.high, body.box.CornerMax());
+  append(result, std::vector{header});
+  append(result, faces);
+  append(result, edges);
+  append(result, shrink(points));
+  append(result, normals);
+  append(result, shrink(edge_points));
+  append(result, indices);
+  append(result, face_edges);
   return result;
 }
 

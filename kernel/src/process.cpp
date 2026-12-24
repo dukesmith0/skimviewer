@@ -24,7 +24,6 @@
 #include <thread>
 
 void repair(Body& body, Repair level) {
-  if (level == Repair::off) return;
   DE_ShapeFixParameters fix;
   fix.Tolerance3d = body.precision;
   fix.MaxTolerance3d = std::max(body.precision, 1.0);
@@ -111,6 +110,74 @@ MeshCount mesh(const Body& body, double deflection, bool parallel) {
     count.triangles += triangles;
   }
   return count;
+}
+
+namespace {
+
+void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& placed, Bnd_Box& result) {
+  // An exact box takes up to a second per freeform face, so only work out the faces that could touch a side:
+  // for each side, go through the faces by how far out their mesh reaches, and stop when no other can beat it.
+  struct Candidate {
+    double reach[6]; // -x -y -z +x +y +z, never less than the true value
+    TopoDS_Shape face;
+    bool done = false;
+  };
+  std::vector<Candidate> candidates;
+  for (const auto& [body, location] : placed)
+    for (TopExp_Explorer it(body->shape, TopAbs_FACE); it.More(); it.Next()) {
+      TopLoc_Location local;
+      const auto triangles = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), local);
+      Bnd_Box box;
+      BRepBndLib::Add(it.Current(), box, true);
+      if (box.IsVoid()) continue;
+      if (!triangles.IsNull()) box.Enlarge(triangles->Deflection());
+      Candidate next{{}, it.Current().Moved(location)};
+      const Bnd_Box moved = box.Transformed(location.Transformation());
+      const gp_Pnt low = moved.CornerMin(), high = moved.CornerMax();
+      for (int axis = 0; axis < 3; axis++) next.reach[axis] = -low.Coord(axis + 1), next.reach[axis + 3] = high.Coord(axis + 1);
+      candidates.push_back(std::move(next));
+    }
+  for (int side = 0; side < 6; side++) {
+    std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) { return a.reach[side] > b.reach[side]; });
+    for (Candidate& next : candidates) {
+      if (!result.IsVoid()) {
+        const double now = side < 3 ? -result.CornerMin().Coord(side + 1) : result.CornerMax().Coord(side - 2);
+        if (next.reach[side] <= now) break;
+      }
+      if (!next.done) BRepBndLib::AddOptimal(next.face, result, false, false);
+      next.done = true;
+    }
+  }
+}
+
+// Moves and quarter turns: the box of the turned body is the turned box.
+bool keeps_axes(const gp_Trsf& t) {
+  for (int row = 1; row <= 3; row++)
+    for (int column = 1; column <= 3; column++)
+      if (const double v = std::abs(t.Value(row, column)); v > 1e-12 && std::abs(v - 1) > 1e-12) return false;
+  return true;
+}
+
+} // namespace
+
+Bnd_Box exact_box(const Body& body) {
+  Bnd_Box result;
+  add_exact({{&body, TopLoc_Location()}}, result);
+  return result;
+}
+
+Bnd_Box exact_box(const Model& model) {
+  Bnd_Box result;
+  std::vector<std::pair<const Body*, TopLoc_Location>> turned;
+  for (const Node& node : model.nodes) {
+    if (node.body < 0) continue;
+    const Body& body = model.bodies[node.body];
+    const gp_Trsf place = node.world.Transformation();
+    if (!keeps_axes(place)) turned.push_back({&body, node.world});
+    else if (!body.box.IsVoid()) result.Add(body.box.Transformed(place));
+  }
+  add_exact(turned, result);
+  return result;
 }
 
 std::vector<std::vector<int>> independent_groups(const std::vector<Body>& bodies) {

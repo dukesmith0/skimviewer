@@ -1,4 +1,5 @@
 #pragma once
+#include <Bnd_Box.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_TShape.hxx>
@@ -22,6 +23,7 @@ struct Body {
   std::string part_id, description, material;
   std::vector<std::string> layers;
   std::vector<std::pair<std::string, std::string>> properties;
+  Bnd_Box box; // exact, once finely meshed
 };
 
 struct FileInfo {

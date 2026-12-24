@@ -2,14 +2,16 @@
 
 use crate::settings::Settings;
 use glam::{DMat3, DVec2, DVec3};
+use skimview_core::section::Section;
 use skimview_core::annotate::{millimeters, number};
 use skimview_core::camera::{Camera, Up, extent};
 use skimview_core::load::{self, Event, Kernel};
 use skimview_core::measure::{self, Basis, Item, Kind, Two, Value};
-use skimview_core::model::{FINE, Id, Model, Structure};
+use skimview_core::model::{FINE, Geometry, Id, Model, Structure};
 use skimview_core::render::{Colors, Floor, Scene, Show, Style, View};
 use skimview_core::shot;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -148,6 +150,8 @@ pub enum Tool {
     ZoomBox,
     /// Clicks choose what to measure. Dragging rotates.
     Measure,
+    /// The next click on a face puts the section there. Dragging rotates.
+    Align,
 }
 
 /// What the measuring tool has found out about one or two items.
@@ -179,6 +183,15 @@ impl Measurement {
     }
 }
 
+/// The exact lines of a cut, with the bodies that they are for, and the plane in their own coordinates.
+type Lines = (Vec<u32>, Section, Geometry);
+
+/// Lines on their way from the kernel. Dropping this stops it.
+struct Tracing {
+    lines: Receiver<Result<Lines, String>>,
+    _wanted: Arc<()>,
+}
+
 pub struct App {
     pub document: Option<Document>,
     pub loading: Option<Loading>,
@@ -204,6 +217,12 @@ pub struct App {
     pub inches: bool,
     pub tool: Tool,
     pub measurement: Measurement,
+    pub section: Option<Section>,
+    tracing: Option<Tracing>,
+    /// What was shown when the lines of the cut were last asked for. None after the plane has moved.
+    traced: Option<u32>,
+    /// Why there are no exact lines.
+    pub untraced: Option<String>,
     pub selection: Vec<Id>,
     /// Scroll the tree to this part.
     pub reveal: Option<usize>,
@@ -235,6 +254,10 @@ impl App {
             inches: false,
             tool: Tool::Select,
             measurement: Measurement::default(),
+            section: None,
+            tracing: None,
+            traced: None,
+            untraced: None,
             selection: Vec::new(),
             reveal: None,
             keep_cube: false,
@@ -284,6 +307,14 @@ impl App {
                 Err(problem) => self.measurement.problem = Some(problem),
             }
         }
+        if let (Some(tracing), Some(document)) = (&self.tracing, &mut self.document) {
+            for lines in tracing.lines.try_iter() {
+                match lines {
+                    Ok((bodies, plane, lines)) => document.scene.outline.extend(bodies.into_iter().map(|b| (b, (plane, lines.clone())))),
+                    Err(problem) => self.untraced = Some(problem),
+                }
+            }
+        }
         let Some(loading) = &self.loading else { return };
         let messages: Vec<Message> = loading.messages.try_iter().collect();
         for message in messages {
@@ -330,6 +361,7 @@ impl App {
 
     fn show(&mut self, path: PathBuf, model: Model) {
         self.settings.opened(&path);
+        self.cut(None);
         self.document = Some(Document::new(path, model));
         self.selection.clear();
         self.measurement = Measurement::default();
@@ -436,6 +468,103 @@ impl App {
         Ok(())
     }
 
+    /// Through the middle of what is shown, across the axis that points most toward the viewer.
+    pub fn new_section(&self) -> Option<Section> {
+        let toward = self.camera.axes.z_axis;
+        // To six digits, because in the usual view from a corner all three are the same.
+        let most = |axis: &DVec3| (axis.dot(toward).abs() * 1e6).round() as i64;
+        self.across(DVec3::AXES.into_iter().max_by_key(most)?)
+    }
+
+    /// Like that, but across this axis.
+    pub fn across(&self, axis: DVec3) -> Option<Section> {
+        let toward = if axis.dot(self.camera.axes.z_axis) < 0. { -axis } else { axis };
+        let ghost = self.section.is_none_or(|s| s.ghost);
+        Section::at(toward, self.middle()).map(|s| s.with_ghost(ghost))
+    }
+
+    /// Moves the plane, or takes it away. The lines of the old cut are gone then, and everything that needs them.
+    pub fn cut(&mut self, section: Option<Section>) {
+        let plane = |s: Option<Section>| s.map(|s| (s.normal(), s.offset));
+        let moved = plane(section) != plane(self.section);
+        self.section = section;
+        if section.is_none() && self.tool == Tool::Align {
+            self.use_tool(Tool::Select);
+        }
+        if !moved {
+            return;
+        }
+        (self.tracing, self.traced, self.untraced) = (None, None, None);
+        self.document.iter_mut().for_each(|d| d.scene.outline.clear());
+        let stays = |id: &Id| !matches!(id, Id::Cut(..));
+        if !self.selection.iter().all(stays) {
+            self.selection.retain(stays);
+            self.refresh();
+        }
+        let items = &self.measurement.items;
+        if !items.iter().filter_map(|i| i.id()).all(|id| stays(&id)) {
+            self.measure(items.iter().copied().filter(|i| i.id().is_none_or(|id| stays(&id))).collect());
+        }
+    }
+
+    /// Asks the kernel for the exact lines of the cut, once for each plane and again for bodies that are shown later.
+    /// Call this after drawing, because the picture knows which bodies are cut.
+    pub fn trace(&mut self) {
+        let (Some(section), Some(document)) = (self.section, &self.document) else { return };
+        if !document.complete || self.traced == Some(document.revision) {
+            return;
+        }
+        (self.traced, self.untraced) = (Some(document.revision), None);
+        let mut cuts: Vec<(usize, Section)> = Vec::new();
+        let mut bodies: Vec<Vec<u32>> = Vec::new();
+        let mut known = HashMap::new(); // most of a thousand screws are cut in the same way
+        for id in document.scene.cuts().0.iter().map(|id| id.body()).filter(|b| !document.scene.outline.contains_key(b)) {
+            let instance = &document.scene.instances[id as usize];
+            let plane = section.seen_from(&instance.world);
+            let number = *known.entry((instance.body, plane.to_string())).or_insert_with(|| {
+                cuts.push((instance.body, plane));
+                bodies.push(Vec::new());
+                cuts.len() - 1
+            });
+            bodies[number].push(id);
+        }
+        if cuts.is_empty() {
+            return;
+        }
+        let (path, exact, wake) = (document.path.clone(), document.model.exact.clone(), self.wake.clone());
+        let (sender, lines) = channel();
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        std::thread::spawn(move || {
+            let still = || still.strong_count() > 0;
+            let mut take = |found: Option<(usize, Geometry)>| {
+                if let Some((i, lines)) = found {
+                    let _ = sender.send(Ok((std::mem::take(&mut bodies[i]), cuts[i].1, lines)));
+                    wake();
+                }
+                still()
+            };
+            let exact = load::exact(&path, exact.as_deref(), &mut |_| still());
+            if let Err(problem) = exact.and_then(|exact| load::outlines(&Kernel::find()?, &exact, &cuts, &mut take)) {
+                let _ = sender.send(Err(problem));
+                wake();
+            }
+        });
+        self.tracing = Some(Tracing { lines, _wanted: wanted });
+    }
+
+    /// Puts the section on this face, or through its axis.
+    pub fn align(&mut self, id: Id) {
+        let Some(document) = &self.document else { return };
+        match measure::along(&document.model, &document.scene, id, self.camera.axes.z_axis) {
+            Ok(plane) => {
+                self.cut(Some(plane.with_ghost(self.section.is_none_or(|s| s.ghost))));
+                self.use_tool(Tool::Select);
+            }
+            Err(problem) => self.error = Some(problem),
+        }
+    }
+
     /// Shows the part of the tree that this belongs to.
     pub fn show_in_tree(&mut self, id: Id) {
         let Some(document) = &mut self.document else { return };
@@ -532,7 +661,7 @@ impl App {
     pub fn view(&self) -> View {
         let [_, _, width, height] = self.place;
         let floor = self.document.as_ref().filter(|_| self.floor).and_then(|d| floor(d.extent()?, self.up));
-        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor, section: None }
+        View { camera: self.camera, width, height, style: self.style, edges: self.edges, background: BACKGROUND, scale: self.scale, floor, section: self.section }
     }
 
     pub fn length(&self, mm: f64) -> String {
@@ -719,6 +848,20 @@ pub mod tests {
         app.error = None; // closed by the user
         assert_eq!(app.warnings(), ["Not everything was loaded: 1 of 2 bodies are here"]);
         assert_eq!(opened("nested_assembly_colors").warnings(), [""; 0]);
+    }
+
+    #[test]
+    fn the_lines_of_a_cut_are_gone_when_it_moves() {
+        let mut app = opened("block");
+        app.cut(app.new_section());
+        app.select(vec![Id::Cut(0, 0), Id::Body(0)]);
+        app.cut(app.section.map(|s| s.with_ghost(false)));
+        assert_eq!(app.selection.len(), 2, "the plane is where it was");
+        app.cut(app.section.map(Section::flipped));
+        assert_eq!(app.selection, [Id::Body(0)]);
+        opening(&mut app, "cylinder").send(Err(Ok(model("cylinder")))).unwrap();
+        until(&mut app, |a| a.loading.is_none());
+        assert!(app.section.is_none(), "another file starts whole");
     }
 
     #[test]

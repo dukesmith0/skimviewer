@@ -9,6 +9,83 @@ Newest first. Times are in ms, as median / 95th percentile. A faster run that lo
 
 To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
 
+## Step 5b: ideas that lost (2026-12-24)
+
+Measured by research agents with throwaway prototypes, commit 317d331. The main session read the reports, and did not repeat these runs, because nothing here goes into the program. mimalloc and "hidden bodies last" won, and get their own section when they are checked.
+
+**Several kernel processes: skip.** Median / slowest of 5 runs. "2x8" is 2 processes with 8 threads each, today is 1x8. The results were the same to the byte. The first body comes later in every variant, because each process has to read the file again.
+
+| Model | Variant | First body | All bodies | Everything | Peak MB |
+|---|---|---|---|---|---|
+| KR600_R2830-4.stp | today | 1119 / 1517 | 2122 / 2970 | 3795 / 5473 | 159 |
+| | 2x4 | 1210 / 1845 | 2092 / 3314 | 3546 / 5954 | 213 |
+| | 4x2 | 1302 / 1936 | 2288 / 3434 | 3639 / 5696 | 425 |
+| | 2x8 | 1229 / 2181 | 2302 / 3655 | 3741 / 5927 | 283 |
+| RC_Buggy_2_front_suspension.stp | today | 1364 / 1543 | 2829 / 3050 | 5178 / 5431 | 189 |
+| | 2x4 | 1500 / 1692 | 2927 / 3156 | 5076 / 5417 | 238 |
+| | 4x2 | 1588 / 1683 | 3047 / 3203 | 5313 / 5480 | 441 |
+| | 2x8 | 1505 / 1538 | 2669 / 2767 | 4456 / 4571 | 302 |
+
+Open: 2x8 finished `RC_Buggy` 14 % sooner. It uses 16 threads, so one process with 16 threads has to be tried before the processes get the credit.
+
+**meshoptimizer: skip.** Another order of the triangles, in ms per picture on the graphics card, median of 132 pictures of 1920 x 1200 from 12 directions.
+
+| Order | 11752.stp | RC_Buggy | nasa_moon_tycho.stl, 950,000 triangles |
+|---|---|---|---|
+| today | 1.17 | 1.50 | 2.15 |
+| today's mesh again, which shows the noise | 1.16 | 1.50 | 2.17 |
+| `meshopt-pure` 1.3.0 | 1.18 | 1.52 | **2.56** |
+| the C++ library | 1.18 | 1.52 | **2.58** |
+| random order, the worst case | 1.28 | 1.57 | **30.05** |
+
+- The loss on the STL comes with the step against overdraw. Without it, it breaks even
+- Only one STL was measured, and it came in a good order. If a real STL ever draws slowly, try `meshopt-pure` without that step
+- Merging equal corners, which our STL reader does, makes the same file 2.1 times faster to draw than its raw triangles
+
+**Reading STEP text differently**, first body in ms, median of 12 runs:
+
+- **Without OCCT's check of every entity, whose result nobody reads: skip for now.** `KR600` 1070 to 980, `RC_Buggy` 1307 to 1189, `bodies_1000_unique` 2548 to 2388, nothing clear on the other four models. It takes 40 lines that go around OCCT's reader
+- **Our own reader on all cores: rejected.** It fails on `nist_ctc_04_asme1_ap242-e1` and hangs on `nist_ftc_08_asme1_ap242-e2`
+- Where the time until the first body goes (`KR600` / `RC_Buggy`): reading the text 43 / 42 %, building shapes 25 / 24 %, names, colors and structure 18 / 16 %, who refers to whom 8 / 8 %, the unread check 7 / 10 %. No single step stands out
+
+## Step 6: reading STL, first version (2026-12-24)
+
+One run each, reader only, not in the app yet. All 12 files in `benchmarks/stl` give exactly the triangles and defects in `expected.json`. "First body" is ready to draw, "checked" adds its edges and counts its defects.
+
+| File | Read | First body | Checked |
+|---|---|---|---|
+| nasa_moon_tycho.stl | 51 | 83 | 382 |
+| nasa_vesta.stl | 45 | 65 | 296 |
+| nasa_rover_simplified.stl | 21 | 34 | 149 |
+| 3dbenchy.stl | 12 | 19 | 82 |
+| the other eight | up to 17 | up to 25 | up to 99 |
+
+## Step 5: dragging a section (2026-12-24)
+
+180 pictures of 1920 x 1200 each, along three directions, until the graphics card is done. Target: under 16.7 ms, which is 60 pictures a second. The exact lines of the cut are not in these times, because they are only worked out when the plane rests.
+
+| Model | Bodies cut, at most | No section | Section | Section, with the rest see-through |
+|---|---|---|---|---|
+| KR600_R2830-4.stp | 24 | 2.4 / 3.0 | 3.3 / 4.2 | 3.8 / 5.1 |
+| RC_Buggy_2_front_suspension.stp | 72 | 3.3 / 5.1 | 4.2 / 5.7 | 5.2 / 6.1 |
+| bodies_1000_unique.step | 1,000 | 2.7 / 3.3 | 3.3 / 5.5 | 3.5 / 6.5 |
+| screws_10000.step | 10,000 | 10.2 / 12.3 | 9.4 / 20.1 | 11.2 / 25.7 |
+
+Met, except that with 10,000 bodies some pictures take longer than the target. The very first picture of a model takes 26 to 58 ms, and the first one after the section is switched on 16 to 42 ms. Each time includes one click test, which is how the program waits for the graphics card.
+
+**The exact lines of the cut**, which the kernel works out when the plane rests. "Panels" is what everything outside the 3D picture takes for each picture, with the lines. Without them it is 0.2 ms.
+
+| Model | Bodies cut | Lines | First lines | All lines | Panels |
+|---|---|---|---|---|---|
+| KR600_R2830-4.stp | 3 | 25 | 528 | 546 | 0.2 |
+| RC_Buggy_2_front_suspension.stp | 29 | 284 | 310 | 806 | 0.4 |
+| bodies_1000_unique.step | 1,000 | 5,000 | 267 | 2,346 | 3.7 |
+| screws_10000.step | 10,000 | 10,000 | 423 | 424 | 23 |
+
+- **Leaving out points closer than 2 pixels: adopted.** 640,000 points became 80,000 for the screws, and the panels went from 78 to 23 ms. With 1,000 bodies from 8.9 to 3.7 ms
+- **Leaving out the lines of bodies under 8 pixels, and those outside the window: no gain here** (78 instead of 72 ms, which is noise), because the screws are larger than that. Kept anyway, so that lines do not cover tiny bodies completely. The edges of the model follow the same rule
+- With 10,000 cut bodies, moving the camera is still slower than 60 pictures a second. Accepted
+
 ## Step 4: measuring (2026-12-24)
 
 **Areas.** OCCT can work out an area in a quick and in a careful way, and neither says how good the answer is. Compared on 11,190 faces of four real files, with the careful way at 1e-9 as the reference:

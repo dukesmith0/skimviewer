@@ -4,7 +4,7 @@ mod common;
 
 use common::{model, placed};
 use glam::{DAffine3, DQuat, DVec3, dvec3};
-use skimview_core::measure::{Basis, Filter, Item, Spot, Value, describe, faces, one, two};
+use skimview_core::measure::{Basis, Filter, Item, Spot, Value, along, describe, faces, one, two};
 use skimview_core::model::{Id, Model};
 use skimview_core::render::Scene;
 
@@ -242,6 +242,33 @@ fn what_cannot_be_measured_is_said_in_words() {
     // Still loading.
     let coarse = Model::new(block.structure.clone());
     assert!(one(&coarse, &Scene::of(&coarse), item("b1.f1")).unwrap_err().contains("still loading"));
+}
+
+#[test]
+fn planes_along_faces() {
+    // 10 x 20 x 30 mm around the origin: as it is, turned a quarter and moved, and mirrored.
+    let places = [DAffine3::IDENTITY, DAffine3::from_rotation_translation(DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), dvec3(100., 0., 0.)), DAffine3::from_scale(dvec3(1., 1., -1.))];
+    let block = placed("block", &places);
+    let scene = Scene::of(&block);
+    for body in 0..3 {
+        let (low, high, _) = scene.envelope(body).unwrap();
+        let middle = (low + high) / 2.;
+        for (id, _) in faces(&scene, Filter { body: Some(body), ..Default::default() }) {
+            let plane = along(&block, &scene, id, DVec3::Z).unwrap();
+            // The body is on the side that stays, and the plane touches its box.
+            let half = plane.normal().abs().dot(high - low) / 2.;
+            assert!((plane.above(middle) + half).abs() < 1e-9, "{id}: {plane:?}");
+        }
+    }
+    let cylinder = model("cylinder");
+    let scene = Scene::of(&cylinder);
+    let of = |kind| faces(&scene, Filter { kind: Some(kind), ..Default::default() })[0].0;
+    let plane = along(&cylinder, &scene, of("cylinder"), dvec3(3., 0., 7.)).unwrap();
+    assert!(plane.normal().distance(DVec3::X) < 1e-12 && plane.above(DVec3::ZERO).abs() < 1e-9, "{plane:?}");
+    let plane = along(&cylinder, &scene, of("cylinder"), DVec3::Z).unwrap();
+    assert!(plane.normal().z.abs() < 1e-12, "seen along its axis, any plane through it will do: {plane:?}");
+    let sphere = model("sphere");
+    assert!(along(&sphere, &Scene::of(&sphere), Id::Face(0, 0), DVec3::Z).unwrap_err().contains("neither flat"));
 }
 
 #[test]

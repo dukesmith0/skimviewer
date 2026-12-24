@@ -4,10 +4,11 @@ mod common;
 
 use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::cache::{Cache, LIMIT};
-use skimview_core::load::{Event, Kernel, open_with};
+use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::measure::{self, Basis, Filter, Item, Spot};
 use skimview_core::model::{FACE_FAILED, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
+use skimview_core::section::Section;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +19,7 @@ const STRUCTURE: &[u8] = br#"{"bodies":[{"name":"a","color":0,"part_id":"","desc
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
-    if command == "measure" {
+    if command == "measure" || command == "section" {
         std::thread::sleep(Duration::from_secs(60)); // until it is stopped
     }
     if command == "load" {
@@ -29,6 +30,7 @@ fn main() {
     pretend(&folder);
     two_at_once(&folder);
     distances(&folder);
+    outlines(&folder);
     awkward_shapes(&folder);
     damaged_and_missing(&folder);
     changed_while_reading(&folder);
@@ -40,7 +42,13 @@ fn main() {
     println!("all kernel tests passed");
 }
 
+unsafe extern "system" {
+    fn SetErrorMode(mode: u32) -> u32;
+}
+
 fn misbehave(how: &str) -> ! {
+    // As the real kernel does it. Otherwise Windows holds on to a crashed program for seconds, to report it.
+    unsafe { SetErrorMode(3) };
     let mut out = std::io::stdout();
     let mut send = |kind: u32, length: usize, data: &[u8]| {
         out.write_all(&[&kind.to_le_bytes()[..], &(length as u32).to_le_bytes(), data].concat()).unwrap();
@@ -188,6 +196,119 @@ fn distances(folder: &Path) {
     std::fs::remove_file(&exact).unwrap();
     assert_eq!(open("trimmed_distance.step").exact, Some(exact.clone()));
     assert!(exact.is_file());
+}
+
+/// Where planes cut bodies, and what one can measure there.
+fn outlines(folder: &Path) {
+    let kernel = common::kernel();
+    let cache = Cache::new(folder.join("outlines"), LIMIT);
+    let open = |name: &str| open_with(&kernel, &cache, &generated(name), false, &mut |_| true).unwrap();
+    // As the app does it: each placed body is cut in its own coordinates.
+    let cut = |model: &Model, section: Section| {
+        let mut scene = Scene::of(model);
+        let planes: Vec<Section> = scene.instances.iter().map(|i| section.seen_from(&i.world)).collect();
+        let cuts: Vec<_> = scene.instances.iter().zip(&planes).map(|(i, plane)| (i.body, *plane)).collect();
+        load::outlines(&kernel, model.exact.as_ref().unwrap(), &cuts, &mut |found| {
+            if let Some((i, outline)) = found {
+                scene.outline.insert(i as u32, (planes[i], outline));
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(scene.outline.len(), cuts.len(), "an answer for every question");
+        scene
+    };
+    let edges = |scene: &Scene, body: u32| (0..scene.outline[&body].1.edges().len() as u32).map(|i| Item::Whole(Id::Cut(body, i))).collect::<Vec<_>>();
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
+    let length = |model: &Model, scene: &Scene, body: u32| {
+        edges(scene, body).iter().map(|e| measure::one(model, scene, *e).unwrap()[0]).inspect(|v| assert_eq!((v.name, v.basis), ("length", Basis::Exact))).map(|v| v.amount).sum::<f64>()
+    };
+    let pi = std::f64::consts::PI;
+
+    let boxes = open("nested_boxes.step");
+    let scene = cut(&boxes, Section::new([0., 0., 1.], 0.).unwrap());
+    for (body, count, want) in [(0, 8, 440.), (1, 8, 280.), (2, 4, 80.)] {
+        assert_eq!(edges(&scene, body).len(), count);
+        near(length(&boxes, &scene, body), want);
+    }
+    // From the wall of the outer box to the core: 30 - 10 - 5 mm of air and wall.
+    let gaps = edges(&scene, 0).into_iter().flat_map(|a| edges(&scene, 2).into_iter().map(move |b| (a, b)));
+    let nearest = gaps.map(|(a, b)| measure::two(&boxes, &scene, a, b).unwrap().closest.map(|[p, q]| p.distance(q)).unwrap()).fold(f64::INFINITY, f64::min);
+    near(nearest, 15.);
+    // A plane beside a body gives an empty outline, and one that lies on a face gives the outline of that face.
+    let scene = cut(&boxes, Section::new([0., 0., 1.], 22.).unwrap());
+    assert_eq!([0, 1, 2].map(|b| edges(&scene, b).len()), [8, 0, 0]);
+    let block = open("block.step");
+    let scene = cut(&block, Section::new([0., 0., 1.], 15.).unwrap());
+    near(length(&block, &scene, 0), 60.);
+
+    // Radius 5, from z = 0 to 20: a circle, an ellipse, and a rectangle.
+    let cylinder = open("cylinder.step");
+    let half = Section::new([0., 0., 1.], 10.).unwrap();
+    let scene = cut(&cylinder, half);
+    let [circle] = edges(&scene, 0)[..] else { panic!("{:?}", edges(&scene, 0)) };
+    let values = measure::one(&cylinder, &scene, circle).unwrap();
+    [10. * pi, 5., 10.].iter().zip(&values).for_each(|(want, v)| near(v.amount, *want));
+    let center = measure::point(&cylinder, &scene, Item::Spot(circle.id().unwrap(), Spot::Center)).unwrap().unwrap();
+    assert!(center.0.distance(dvec3(0., 0., 10.)) < 1e-9 && center.1 == Basis::Exact, "{center:?}");
+    near(length(&cylinder, &cut(&cylinder, Section::at(dvec3(1., 0., 1.), dvec3(0., 0., 10.)).unwrap()), 0), 38.201977666);
+    near(length(&cylinder, &cut(&cylinder, Section::new([1., 0., 0.], 0.).unwrap()), 0), 60.);
+    // The kernel measures from an outline too. The plane is in the question.
+    let question = measure::question(&cylinder, &scene, circle, "20,0,13".parse().unwrap()).unwrap();
+    let [p, q] = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+    near(p.distance(q), 15f64.hypot(3.));
+
+    // A cylinder written as a spline: a circle again, but never called exact.
+    let spline = open("spline_cylinder.step");
+    let scene = cut(&spline, half);
+    let total: f64 = edges(&scene, 0).iter().map(|e| measure::one(&spline, &scene, *e).unwrap()[0].amount).sum();
+    assert!((total - 10. * pi).abs() < 1e-3, "{total}");
+
+    // Neither line nor circle: OCCT follows it from point to point.
+    let torus = open("torus.step");
+    let scene = cut(&torus, Section::new([1., 0., 0.], 3.).unwrap());
+    let problem = measure::question(&torus, &scene, edges(&scene, 0)[0], "20,0,13".parse().unwrap()).err().unwrap();
+    assert!(problem.contains("b1.c1") && problem.contains("point to point"), "{problem}");
+
+    // Copies: moved, turned, mirrored, and twice as large. The cut is where it is in the assembly.
+    let mut copies = open("cylinder.step");
+    copies.structure.nodes = common::nodes(&[
+        DAffine3::from_translation(dvec3(100., 0., -5.)),
+        DAffine3::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DAffine3 { translation: dvec3(0., 200., 20.), ..DAffine3::from_scale(dvec3(1., 1., -1.)) },
+        DAffine3 { translation: dvec3(0., 300., 0.), ..DAffine3::from_scale(DVec3::splat(2.)) },
+    ]);
+    let scene = cut(&copies, Section::new([0., 0., 1.], 4.).unwrap());
+    [10. * pi, 40. + 12., 10. * pi, 20. * pi].iter().zip(0..).for_each(|(want, body)| near(length(&copies, &scene, body), *want));
+    for body in [0, 1, 2, 3] {
+        for point in scene.points(&edges(&scene, body).iter().filter_map(|e| e.id()).collect::<Vec<_>>()) {
+            assert!((point.z - 4.).abs() < 1e-4, "b{}: {point}", body + 1);
+        }
+    }
+
+    // More than fit in one command line, and what does not exist.
+    let exact = block.exact.as_ref().unwrap();
+    let many: Vec<_> = (0..450).map(|i| (if i == 333 { 7 } else { 0 }, Section::new([0., 0., 1.], f64::from(i) / 20. - 11.25).unwrap())).collect();
+    let mut found = vec![None; many.len()];
+    let problem = load::outlines(&kernel, exact, &many, &mut |one| {
+        if let Some((i, outline)) = one {
+            assert!(found[i].replace(outline.edges().iter().map(|e| e.start[2]).collect::<Vec<_>>()).is_none(), "{i} came twice");
+        }
+        true
+    });
+    assert!(problem.unwrap_err().contains("lines of 1 cut could not"), "a missing line must not look like a plane that misses");
+    assert!(found[333].is_none());
+    for (i, heights) in found.iter().enumerate().filter(|(i, _)| *i != 333) {
+        let heights = heights.as_ref().unwrap();
+        assert_eq!(heights.len(), 4, "cut {i}");
+        heights.iter().for_each(|z| near(*z, i as f64 / 20. - 11.25));
+    }
+
+    // The section has moved on, and nobody wants this any more.
+    let began = Instant::now();
+    let error = load::outlines(&Kernel::at(std::env::current_exe().unwrap()), exact, &many[..1], &mut |_| false).err().unwrap();
+    assert!(error == "stopped" && began.elapsed() < Duration::from_secs(2), "{error} after {:?}", began.elapsed());
+    assert!(load::outlines(&kernel, Path::new("no such file"), &many[..1], &mut |_| true).err().unwrap().contains("Open the file again"));
 }
 
 /// Files with a few lines changed, so that they hold what is rare in generated ones.

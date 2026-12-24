@@ -27,13 +27,17 @@ impl Section {
         let normal = normal.into();
         let largest = normal.abs().max_element();
         let normal = (normal / largest).try_normalize().filter(|_| largest.is_finite() && offset.is_finite())?;
-        Some(Self { normal, offset, ghost: false })
+        Some(Self { normal: straight(normal), offset, ghost: false })
     }
 
     /// Through this point.
     pub fn at(normal: DVec3, point: DVec3) -> Option<Self> {
         let section = Self::new(normal, 0.)?;
         Self::new(normal, point.dot(section.normal))
+    }
+
+    pub fn with_ghost(self, ghost: bool) -> Self {
+        Self { ghost, ..self }
     }
 
     pub fn normal(&self) -> DVec3 {
@@ -57,6 +61,16 @@ impl Section {
         }
     }
 
+    /// The point of the plane that is nearest to this one.
+    pub fn nearest(&self, point: DVec3) -> DVec3 {
+        point - self.normal * self.above(point)
+    }
+
+    /// Turned to another direction, around the point of the plane that is nearest to `middle`.
+    pub fn turned(self, normal: DVec3, middle: DVec3) -> Self {
+        Self::at(normal, self.nearest(middle)).map_or(self, |s| s.with_ghost(self.ghost))
+    }
+
     /// The other half stays.
     pub fn flipped(self) -> Self {
         Self { normal: -self.normal, offset: -self.offset, ..self }
@@ -66,9 +80,7 @@ impl Section {
     pub fn seen_from(&self, world: &DAffine3) -> Self {
         let normal = world.matrix3.transpose() * self.normal;
         let length = normal.length();
-        // Straight planes stay straight.
-        let normal = (normal / length).to_array().map(|v| if v.abs() < 1e-14 { 0. } else { v });
-        Self { normal: normal.into(), offset: (self.offset - self.normal.dot(world.translation)) / length, ..*self }
+        Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, ..*self }
     }
 
     /// Two directions in the plane, both of length 1.
@@ -76,6 +88,20 @@ impl Section {
         let (a, b) = self.normal.any_orthonormal_pair();
         [a, b]
     }
+}
+
+/// What people must know if this many cut bodies could not be filled.
+pub fn left_open(bodies: usize) -> Option<String> {
+    match bodies {
+        0 => None,
+        1 => Some("1 body has holes in its surface, so its cut is not filled".into()),
+        n => Some(format!("{n} bodies have holes in their surface, so their cuts are not filled")),
+    }
+}
+
+/// Without what rounding leaves over when a direction is along an axis.
+fn straight(normal: DVec3) -> DVec3 {
+    normal.to_array().map(|v| if v.abs() < 1e-14 { 0. } else { v }).into()
 }
 
 /// Whether every line that does not touch it crosses the body an even number of times, so that there is an inside.
@@ -148,6 +174,9 @@ mod tests {
         assert!((tiny.normal().length() - 1.).abs() < 1e-12);
         let s = Section::at(DVec3::new(1., 2., 3.), DVec3::new(7., 8., 9.)).unwrap();
         assert!(s.above(DVec3::new(7., 8., 9.)).abs() < 1e-12);
+        let turned = Section { ghost: true, ..s }.turned(DVec3::Y, DVec3::new(7., 8., 9.));
+        assert!(turned.ghost && turned.normal() == DVec3::Y && (turned.offset - 8.).abs() < 1e-12, "{turned:?}");
+        assert_eq!(s.turned(DVec3::ZERO, DVec3::ZERO), s, "not a direction");
         let [a, b] = s.axes();
         assert!((a.cross(b).dot(s.normal()).abs() - 1.).abs() < 1e-12);
         for (normal, offset) in [(DVec3::ZERO, 0.), (DVec3::NAN, 0.), (DVec3::X, f64::NAN), (DVec3::X, f64::INFINITY), (DVec3::new(f64::INFINITY, 0., 0.), 0.)] {

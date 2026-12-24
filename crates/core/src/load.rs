@@ -121,9 +121,10 @@ pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut 
 
 /// Lets the kernel work out where planes cut bodies. A cut is the body's number in the file, and the plane in the body's
 /// own coordinates. `take` gets the number of a cut and its outline, which has edges but no faces, and `None` in between.
-/// It returns whether to go on.
+/// It returns whether to go on. If some cannot be worked out, the error at the end says how many.
 pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: &mut dyn FnMut(Option<(usize, Geometry)>) -> bool) -> Result<(), String> {
     const MOST: usize = 200; // a command line has an end
+    let mut failed = 0;
     for (part, cuts) in cuts.chunks(MOST).enumerate() {
         let names: Vec<String> = cuts.iter().map(|(body, plane)| format!("{body}:{plane}")).collect();
         let mut arguments = vec!["section".as_ref(), exact.as_os_str()];
@@ -138,6 +139,10 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
                     if cut >= cuts.len() || !outline.faces().is_empty() {
                         return Err("an outline of nothing");
                     }
+                    if outline.header.stage != model::FINE {
+                        failed += 1;
+                        return Ok(None);
+                    }
                     Some((part * MOST + cut, outline))
                 }
                 Some(Record { kind: 3, .. }) => return Ok(Some(())),
@@ -147,7 +152,11 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
         };
         run(kernel, &arguments, &mut |record| next(record).map_err(str::to_string))?;
     }
-    Ok(())
+    match failed {
+        0 => Ok(()),
+        1 => Err("the lines of 1 cut could not be worked out".into()),
+        n => Err(format!("the lines of {n} cuts could not be worked out")),
+    }
 }
 
 /// Also returns whether another try would give the same. With more memory, faces that failed may work.

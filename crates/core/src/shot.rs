@@ -201,9 +201,11 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         if !solid {
             // One can see through everything, so whatever is inside the picture is visible.
             for (i, seen) in seen.iter_mut().enumerate().filter(|(i, _)| !scene.show().hidden[*i]) {
-                let on_screen = scene.points(&[Id::Body(i as u32)]).into_iter().map(|p| camera.axes.transpose() * (p - camera.target));
+                let points = scene.points(&[Id::Body(i as u32)]);
+                let kept = shot.section.is_none_or(|s| points.iter().any(|p| s.above(*p) < 0.));
+                let on_screen = points.into_iter().map(|p| camera.axes.transpose() * (p - camera.target));
                 let (half, aspect) = (camera.height / 2., view.aspect());
-                *seen = extent(on_screen).is_some_and(|(low, high)| low.x < half * aspect && high.x > -half * aspect && low.y < half && high.y > -half);
+                *seen = kept && extent(on_screen).is_some_and(|(low, high)| low.x < half * aspect && high.x > -half * aspect && low.y < half && high.y > -half);
             }
         } else {
             ids.iter().flat_map(Ids::iter).flatten().for_each(|(body, _)| seen[body as usize] = true);

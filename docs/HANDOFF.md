@@ -1,84 +1,75 @@
 # Handoff
 
-Written on 2026-12-24 for a session with no other context. Read in this order: `CLAUDE.md` (rules), this file, `DESIGN.md` (the approved spec), `docs/STATUS.md` (what works, decisions, measured numbers), `docs/perf.md` (timings).
+Written on 2026-12-24 for a session with no other context. Read in this order: `CLAUDE.md` (rules), this file, `DESIGN.md` (the approved spec), `docs/STATUS.md` (what works, decisions, measured numbers), `docs/perf.md` (timings), `docs/learnings.md` (traps, before touching OCCT, Windows or STL code).
 
 ## Where the work is
 
 | | |
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer` |
-| Branch to open | `step-5-section` |
-| `main` | Steps 0 to 4, complete, all checks passed. Pushed |
-| `step-5-section` | `main` plus the Step 5 drafts. Pushed |
-| Worktrees, stashes | none |
+| Branch to open | `main`, then a new branch `step-5b-speed` |
+| `main` | Steps 0 to 5, complete, all checks passed. Pushed |
+| Not committed yet | `crates/core/src/stl.rs`, a start on Step 6: reads STL files, counts their defects and makes a body from them. All 12 real files match `expected.json`. Not used by anything yet. The plan for Step 6 is in `docs/superpowers/plans` |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
-| Running in the background | nothing |
+| Running in the background | Nothing. The research agents are done, see "Experiments" below. Three worktrees in `.claude/worktrees` can go after Step 5b, whose plan is `docs/superpowers/plans/2026-12-24-step-5b-speed.md` |
 
-**Current step: 5, the section view.** Steps 6 (STL, export, preferences), 6b (Explorer thumbnails), 6c (icons and themes) and 7 (installer, README, draft release) have not been started.
+**Current step: 5b, speed experiments.** Then 6 (STL, export, preferences), 6a (analysis in the CLI and MCP), 6b (Explorer thumbnails), 6c (icons and themes) and 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo. The owner decided on 2026-12-24 that our own work comes first.
 
 ## The brief, in short
 
-The owner approved `DESIGN.md` and asked for all of it, Step 0 to Step 7, in order, without stopping for approval. Steps that ask for a choice take the sensible option and log it in `docs/STATUS.md`.
+The owner approved `DESIGN.md`, and on 2026-12-24 its changes for speed and analysis. They asked for all of it, Step 0 to Step 7, in order, without stopping for approval. Steps that ask for a choice take the sensible option and log it in `docs/STATUS.md`.
 
-- **After each step:** full tests, code review, Ponytail review, merge to `main`, push, update `docs/STATUS.md` with measured numbers against the targets, then start the next step
+- **After each step:** full tests, code review, Ponytail review, merge to `main`, push, update `docs/STATUS.md` with measured numbers against the targets, and all other information files as listed in `CLAUDE.md`, then start the next step
 - **Stop and ask only for** what DESIGN.md lists under "Working without the owner": money, admin rights or a credential; deleting work that is not yours; making the repository or a release public; a finding that breaks the architecture in section 2
 - **A missed speed target does not stop the work:** record it, try at most two more ideas, move on
 - **At the end, show the owner:** the results table, sample renders, what missed its target, how to install it, and a table of time, triangles and defects for the STL files against `expected.json`
 
-## Step 5: what is done, half done and next
+## Next action
 
-Plan with the decisions and interfaces: `docs/superpowers/plans/2026-12-24-step-5-section.md`. Its interface block is older than the code: the type is `skimview_core::section::Section`, and the outlines come from `load::outlines`.
+Task 1 of `docs/superpowers/plans/2026-12-24-step-5b-speed.md`: find out whether the unsigned DLL that comes with mimalloc can be trusted. Nothing of Step 5b is in the code yet.
 
-| Part | State |
+**Settled in Step 5, in case somebody asks:** pictures without a section are the same to the byte as before. 8 bodies in `KR600` really are open: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and one only sees it in a section, because `b12` is open and its cut is not filled.
+
+## Experiments
+
+The owner asked for these on 2026-12-24, and to check the agents' work. An idea is only adopted if it wins by more than runs differ from each other, with the same faces, triangles, IDs and values. Repeat the main claims before adopting anything.
+
+| Question | Report |
 |---|---|
-| `crates/core/src/section.rs`: the plane, "is this body closed", grouping of bodies, with unit tests | written |
-| Shaders and `render.rs`: clipping, filled and hatched cuts, ghost, picking on a cut | written |
-| `--section NX,NY,NZ,OFFSET` in the CLI, `section` in MCP `render`, facts about the cut in the JSON | written |
-| Kernel command `section EXACT CUT...`, `load::outlines`, `Id::Cut` (`b3.c5`), measuring on `scene.outline` | written |
-| Tests for all of the above, apart from the unit tests in `section.rs` | **missing** |
-| The app: button, panel, handles, aligning, outlines | **not started**, design below |
+| Ottogeo: which features of this MCP server are worth having? | `docs/ottogeo-report.md`, done. Confirmed in its source so far: volume and area without a precision, boxes too large around curved faces, thickness measured in the wrong direction. Still to repeat before Step 6a: the answers and times. It does not finish `plate_5000_holes` within 2 minutes either. Its server and scripts are in `ottogeo` in the temporary folder below, and the 20-question tests need them |
+| mimalloc in the kernel, and the first body in under 1 s | `mimalloc/report.md`, done. Says: adopt. Not checked yet |
+| Several kernel processes, and visible bodies first | `workers/report.md`, done. Says: skip the processes, adopt hidden bodies last (`order.patch`). Not checked yet. First try `--threads 16` with today's kernel |
+| meshoptimizer for STEP and STL meshes | `meshopt/report.md`, done. Skipped, and recorded in `docs/perf.md` |
 
-Checked once on 2026-12-24: the kernel and all of the Rust code compile, clippy is clean, the fast tier passes, and all 22 reference pictures are unchanged. `nested_boxes` cut at `0,0,1,0` is filled and hatched correctly in all three colors. `KR600` cut at `0,-1,0,0` works too, with two open questions:
+The last three, and Ottogeo itself, are in `C:\Users\craigs\AppData\Local\Temp\claude\s\643215637585\scratchpad`, a temporary folder. Copy the results into `docs/perf.md` before it is cleaned.
 
-- 5 of its 22 cut bodies stay open: b2, b4, b12, b17 and b19. One is a large green casting. Find out whether these are the bodies with the 8 failed faces. If a face under 1.6 mm keeps a whole casting open, or if `closed` is wrong about a good body, that needs a better answer
-- A white and green star shows on top of the base. It looks like two faces in the same plane. Not checked whether it is there without a section
+For the comparison at the end, F3D 4.0.1 (`f3d-download`), Foxtrot's source (`foxtrot`, not built) and Papa's viewer (`papa`) are in the same folder. `benchmarks/viewers.py` times them all in the same way, but has not run yet.
 
-**Never run:** the kernel command `section`, `load::outlines`, measuring on an outline, the ghost, and MCP with a section. No review has been done.
-
-**Exact next action:** on `step-5-section`, run `just build`, then `target/release/skimview.exe render benchmarks/generated/nested_boxes.step -o target/visual/cut.png --section 0,0,1,0` and look at it. Then write the tests of task 1 in the plan (areas of the cut through `nested_boxes`: 1100, 700 and 400 mm², an open shell stays open, a plane beside the model changes nothing, mirrored copies, overlapping bodies), look at the pictures, and go on with tasks 2 to 4.
-
-**Design for the app** (thought through, not written):
-
-- `App.section: Option<Section>`, passed on in `view()`, cleared in `show()`. The button `Section` sits beside `Views` and `Display`. A new section goes through the middle of the model, with the X, Y or Z direction that points most toward the viewer
-- Panel: offset, two angles of the normal, X, Y, Z, Flip, Reset, Ghost, and "Align to a face". Changing an angle turns the plane around the model's middle, projected onto the plane
-- Align is a new `Tool`: the next click on a flat face gives `Section::at(outward normal, a point of the face)`, on a cylinder a plane through its axis that faces the viewer. `measure::describe` shows how to get the outward normal. Then back to `Select`
-- Handles are drawn with the egui painter at a fixed size on screen: one arrow along the normal, and two rings around `Section::axes()`. They are checked before the other tools when a drag starts. Movement is the mouse path projected onto the arrow, or onto the ring's tangent where it was grabbed. If the arrow points at the viewer, use up and down instead
-- Outlines: when the mouse button is up and the plane or the visible bodies have changed, a thread calls `load::exact`, then `load::outlines` for the bodies in `Scene::cuts()`. Same body and same plane in the body's own coordinates are asked once. The answers go into `scene.outline`. Moving the plane clears them, and drops every `Id::Cut` from the selection and the measurement
-- Draw and pick outlines only if the cut faces the viewer, because then nothing can be in front of it. Pick them in 2D, before asking the renderer
-- `Id::Cut` is never read from text, so the CLI and MCP cannot name one. They also have no ghost
-
-**Check before calling Step 5 done:** a plane exactly on a face; looking along the plane; a cut while the file is loading; opening another file with a section on; far from the origin and 0.1 mm parts; the time for a picture with 10,000 cut bodies; outlines of a mirrored part. Pictures without a section must stay the same to the byte.
+Every build and every timing takes the lock `benchmarks/results/.lock` first, so that they never overlap. `benchmarks/bench.py` does that by itself. For everything else there is `locked.py` in the same folder: `python locked.py LOCKFILE PROGRAM ARGS...`. It stops a program that keeps the lock for more than 20 minutes (`LOCK_LIMIT`, in seconds)
 
 ## Decisions from the chat that are not in DESIGN.md or CLAUDE.md
 
-- **Run every test, build check and timing in the background**, also the fast ones. The owner asked for this. Never run anything else during a timing
+- **Run every test, build check, timing, multi-line command and wait loop in the background**, also the fast ones. The owner asked for this. Never run anything else during a timing
 - **Commits:** no Co-Authored-By line and no AI as author or contributor (the owner's global CLAUDE.md). One commit per milestone. The author address is the GitHub no-reply one, already set in this repository
 - **Ponytail level is `lite`:** build what was asked, name the smaller option in one line. Final answers end with one or two lines on what was skipped or not checked, and any risk
 - Superpowers for the workflow, but skip brainstorming. A plan per step goes into `docs/superpowers/plans`
 - Subagents and worktrees are allowed for work that shares no files, and for the code reviews
 - The release on GitHub stays a draft
 - Look up a library in Context7 or in its unpacked sources before writing code against it
-- STL benchmarks, Explorer thumbnails, icons and themes came later in the chat. All three are written into DESIGN.md (sections 5, 10, 12 and Steps 6, 6b, 6c). The owner marked icons and themes as "for later", so they come after 6b
+- STL benchmarks, Explorer thumbnails, icons, themes, speed experiments and analysis came later in the chat. All are written into DESIGN.md (sections 3, 5, 9, 10, 12 and Steps 5b, 6, 6a, 6b, 6c)
+- Try to meet the speed targets, but quality comes first
+- Geometry code taken from Ottogeo goes into our kernel program and is credited in `THIRD_PARTY_NOTICES.md`. Its Node server stays out
 - From the reference page for the thumbnails (Papa's Best STL Viewer): Left and Right for the next file, Esc to close, and remembering the window's place are built
 
 All decisions about the product itself are in the table in `docs/STATUS.md`.
 
 ## Needed from the owner
 
-**The icon set is incomplete.** `assets/skimviewer-icons` only holds `preview/`, twice (the second copy is in a nested `skimviewer-icons` folder). The `.ico` files, `installer/`, `svg/` and README.md are missing, and no other copy was found in the user's Downloads, Desktop, Documents or `source` folders. `preview/` must never be shipped. Step 6c can build the themes without them, but not the icons. Do not draw or rescale replacements.
+Nothing now. The icon set is complete since 2026-12-24. Making the repository or a release public is the owner's decision, and so is code signing.
 
 ## Known misses and open points
 
+- Step 6a: a volume good to 1e-6 needs OCCT's precision at 1e-9, not 1e-6. On `Ventilator` even that does not settle (3.8e-5 between three settings, while OCCT reports less than 1e-7). From the Ottogeo report, not repeated yet. So `inspect` must not promise 1e-6 for every file
 - First body of a new large file: 1.05 s (`KR600`) and 1.28 s (`RC_Buggy`), target 1 s. The numbers came from a throwaway script that read the kernel's output and noted when the first body record arrived
 - MCP picture of 10,000 bodies with face labels: 60 ms median, target 50 ms. Both extra ideas are used
 - `plate_5000_holes` never finishes. The time limit stops it, as DESIGN.md expects
@@ -120,7 +111,3 @@ export PATH="$HOME/miniforge3/envs/skimviewer/Library/bin:$HOME/miniforge3/envs/
 - OCCT's area of a face can be 2 % off without saying so. See `measure_area` in `kernel/src/send.cpp` and `docs/perf.md` before touching it
 - `SKIMVIEW_CACHE` moves the cache, `SKIMVIEW_SOFTWARE=1` draws without the graphics card. The tests use both
 - Registry changes under HKCU, and new folders in `%LOCALAPPDATA%`, are private copies when made from inside the Claude desktop app. Test the thumbnails and the installer from a normal terminal
-
-## Ottogeo
-
-No Ottogeo work was started. The name first came up in the request for this handoff, and nothing in this repository belongs to it.

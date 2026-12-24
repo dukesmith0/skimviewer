@@ -86,3 +86,20 @@ fn render_writes_a_png_and_describes_it() {
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!((json["visible"][0].as_str(), json["camera"]["azimuth_degrees"].as_f64()), (Some("b1"), Some(330.)));
 }
+
+#[test]
+fn a_section_is_drawn_and_described() {
+    let path = std::env::temp_dir().join(format!("skimview section {}.png", std::process::id()));
+    let boxes = fixture("nested_boxes");
+    let mut args = vec!["render", boxes.to_str().unwrap(), "-o", path.to_str().unwrap(), "--size", "64x64", "--json", "--section"];
+    args.push("0,0,2,-22"); // the length of the direction does not matter, and the offset is in mm
+    let out = run(&args);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::remove_file(&path).unwrap();
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["section"], serde_json::json!({"normal": [0., 0., 1.], "offset": -22., "cut": ["b1"], "left_open": []}));
+    *args.last_mut().unwrap() = "0,0,1,-30";
+    let out = run(&args);
+    assert!(out.status.code() == Some(1) && text(&out.stderr).contains("from -30 to 30 mm"), "{}", text(&out.stderr));
+    assert!(!path.exists());
+}

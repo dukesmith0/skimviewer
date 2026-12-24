@@ -29,19 +29,27 @@
 
 ## Interfaces
 
-```rust
-// render.rs
-pub struct Section { pub normal: DVec3 /* length 1 */, pub offset: f64, pub ghost: bool }   // View.section: Option<Section>
-impl Section { pub fn new(normal: DVec3, offset: f64) -> Option<Self>; pub fn flipped(self) -> Self }
-pub const CAP: u32 = u32::MAX - 1;       // the face number of a cut in `Ids`
-impl Geometry { pub fn closed(&self) -> bool }
+As built. The plan had these partly in other files and under other names.
 
-// load.rs, measure.rs
-pub fn outline(kernel, exact, section, bodies: &[(usize, DAffine3)], wanted) -> Result<Vec<Geometry>, String>   // edges only
-// Id::Cut(body, edge), written b3.c5: an edge of the outline
+```rust
+// section.rs. View.section: Option<Section>
+pub struct Section { normal: DVec3 /* length 1, read with normal() */, pub offset: f64, pub ghost: bool }
+impl Section { new, at, with_ghost, normal, above, kept, nearest, turned, flipped, seen_from, axes }
+pub fn closed(g: &Geometry) -> bool
+pub fn groups(rectangles: &[[DVec2; 2]]) -> Vec<usize>      // which cuts can share a stencil pass
+
+// render.rs
+pub const CAP: u32 = u32::MAX - 1;                          // the face number of a cut in `Ids`
+Scene.outline: BTreeMap<u32, (Section, Geometry)>           // for each cut body, in its own coordinates
+
+// load.rs. Each plane is in the coordinates of its body. Lines arrive one by one, and `take` can stop it
+pub fn outlines(kernel, exact, cuts: &[(usize, Section)], take: &mut dyn FnMut(Option<(usize, Geometry)>) -> bool) -> Result<(), String>
+
+// measure.rs. Id::Cut(body, edge) is written b3.c5: a line of the cut
+pub fn along(model, scene, id, toward_viewer: DVec3) -> Result<Section, String>
 ```
 
-Kernel: `skimview-kernel section EXACT NX,NY,NZ,OFFSET BODY:PLACE...` sends one body record (kind 2) per item, with edges and no faces.
+Kernel: `skimview-kernel section EXACT BODY:NX,NY,NZ,OFFSET...` sends one body record per item, with edges and no faces.
 
 ## Tasks
 

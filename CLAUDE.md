@@ -1,7 +1,21 @@
 # SkimViewer
 
 Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one engine.
-`DESIGN.md` is the approved spec. `docs/STATUS.md` says where the work is.
+`DESIGN.md` is the approved spec. `docs/STATUS.md` says what works and what was decided, and
+`docs/HANDOFF.md` what comes next. `docs/perf.md` has every timing,
+`docs/benchmarks.md` how we compare with other programs, and `docs/learnings.md` the traps we fell into.
+
+**Keep all of these files current.** Update them in the same commit as the change, and before every handoff:
+
+| When | Update |
+|---|---|
+| A step or a part of it is done, or the next action changes | `docs/HANDOFF.md`, `docs/STATUS.md` |
+| Something was decided, missed or left open | `docs/STATUS.md` |
+| Something was timed, also when the idea lost | `docs/perf.md` |
+| We were compared with another program, or a limitation came or went | `docs/benchmarks.md`. Only measured claims, and the limitations next to them |
+| Something surprised us or cost time | `docs/learnings.md`, one line with the number or file that shows it |
+| The owner changed what is to be built | `DESIGN.md` |
+| A command or a rule changed | this file |
 
 ## Commands
 
@@ -12,9 +26,16 @@ Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one en
 | `just build` | Release build of everything |
 | `just test` | Fast tier, under 5 s. Run on every change |
 | `just test-visual` | Render tests, under 20 s. Run after rendering or UI changes, then look at the images |
+| `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format |
+| `just accept` | Saves the pictures as references. Only after looking at every one |
+| `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses. 1 to 2 minutes, in the background |
+| `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. In the background |
 | `just bench` | Heavy tier. Background only, never wait on it. Results: `benchmarks/results/latest.json` |
 
-Cargo is at `~/.cargo/bin`. After the first fetch, everything must build and test with `--offline`.
+The tools are not on the PATH. In Git Bash:
+`export PATH="$HOME/miniforge3/envs/skimviewer/Library/bin:$HOME/miniforge3/envs/skimviewer/bin:$HOME/.cargo/bin:$PATH"`
+
+After the first fetch, everything must build and test with `--offline`.
 
 ## Rules (DESIGN.md section 13)
 
@@ -29,6 +50,13 @@ Cargo is at `~/.cargo/bin`. After the first fetch, everything must build and tes
 - If a target cannot be met, say so with numbers. Do not lower it quietly
 - Never loosen a test, budget or reference image to get a pass. Faster with missing faces is a failure
 - No network connections of any kind in shipped code, not even localhost. MCP is stdio only
+- At most seven MCP tools: inspect, find, measure, section, check, render, diff. Each has a CLI command
+  that calls the same code and returns the same JSON
+- Quality before speed: drop an experiment that loses a face, moves an ID or changes a measured value, or that makes
+  answers longer or harder for an AI to read. Speed targets are goals. Being slower than another program that is at
+  least as good is the failure to avoid
+- Nothing else may run during a timing. Whoever times or builds takes `benchmarks/results/.lock` first
+- Never redraw or rescale the files in `assets/skimviewer-icons`, and never ship its `index.html` or `preview/`
 
 ## OCCT trap
 

@@ -128,16 +128,14 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
 void outlines(const std::filesystem::path& exact, const std::vector<std::wstring>& cuts) {
   const std::vector<TopoDS_Shape> bodies = read(exact);
   for (size_t i = 0; i < cuts.size(); i++) {
-    std::vector<TopoDS_Edge> lines;
-    double allowed_error = 1;
-    attempt([&] {
+    std::vector<char> outline;
+    const bool good = attempt([&] {
       const size_t body = std::stoul(cuts[i]), plane = cuts[i].find(L':');
-      if (body >= bodies.size() || plane == std::wstring::npos) return;
+      if (body >= bodies.size() || plane == std::wstring::npos) throw std::runtime_error("there is no such body");
       Bnd_Box box;
       BRepBndLib::Add(bodies[body], box, false);
-      allowed_error = std::sqrt(box.SquareExtent()) * 0.0002;
-      lines = cut(bodies[body], cuts[i].c_str() + plane + 1);
+      outline = pack(int(i), cut(bodies[body], cuts[i].c_str() + plane + 1), std::sqrt(box.SquareExtent()) * 0.0002, Stage::fine);
     });
-    send(Record::body, pack(int(i), lines, allowed_error)); // without lines, if there are none
+    send(Record::body, good ? outline : pack(int(i), {}, 1, Stage::preview));
   }
 }

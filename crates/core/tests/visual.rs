@@ -4,11 +4,12 @@
 
 mod common;
 
-use common::{model, placed};
-use glam::{DAffine3, DVec2, DVec3};
+use common::{model, placed, without_face};
+use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
-use skimview_core::render::{self, Colors, Floor, Image, Renderer, Scene, Show, Style, View};
+use skimview_core::render::{self, CAP, Colors, Floor, Image, Renderer, Scene, Show, Style, View};
+use skimview_core::section::Section;
 use skimview_core::shot::{Labels, Shot, sheet, take};
 use std::path::{Path, PathBuf};
 
@@ -348,6 +349,210 @@ fn a_sheet_has_four_views_and_the_size_asked_for() {
     assert!(facts["views"][1]["camera"]["elevation_degrees"] == 0. && facts["views"][1]["visible"].is_array());
 }
 
+fn cut(normal: [f64; 3], offset: f64) -> Option<Section> {
+    Some(Section::new(normal, offset).unwrap())
+}
+
+/// The filled area of each body's cut in mm², counted in pixels, looking straight at the plane.
+fn cut_areas(model: &Model, section: Section) -> Vec<f64> {
+    let toward = section.normal();
+    let mut view = view("top", model);
+    view.camera = Camera::angles(toward.x.atan2(-toward.y).to_degrees(), toward.z.asin().to_degrees());
+    view.camera.fit(Scene::of(model).points(&[]), 1.);
+    (view.section, view.width, view.height) = (Some(section), 1600, 1600);
+    let mut scene = Scene::of(model);
+    let ids = Renderer::new(true).unwrap().ids(&mut scene, &view).unwrap();
+    let mut out = vec![0.; scene.instances.len()];
+    ids.iter().flatten().filter(|(_, face)| *face == CAP).for_each(|(body, _)| out[body as usize] += (view.camera.height / 1600.).powi(2));
+    out
+}
+
+fn assert_areas(found: &[f64], expected: &[f64]) {
+    assert_eq!(found.len(), expected.len());
+    assert!(found.iter().zip(expected).all(|(f, e)| (f - e).abs() <= e * 0.01), "{found:?} instead of {expected:?}");
+}
+
+#[test]
+fn a_cut_is_filled_where_there_is_material() {
+    let pi = std::f64::consts::PI;
+    let boxes = model("nested_boxes"); // outer 60 and 50 mm, middle 40 and 30, core 20
+    for normal in [DVec3::X, DVec3::NEG_X, DVec3::Y, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z] {
+        assert_areas(&cut_areas(&boxes, Section::new(normal, 0.).unwrap()), &[1100., 700., 400.]);
+    }
+    assert_areas(&cut_areas(&boxes, Section::new([0., 0., 1.], -22.).unwrap()), &[1100., 0., 0.]);
+    // A slanted plane through a box of 20 mm cuts out a regular hexagon.
+    let slanted = cut_areas(&boxes, Section::new([1., 1., 1.], 0.).unwrap());
+    let hexagon = |size: f64| size * size * 3f64.sqrt() * 0.75;
+    assert_areas(&slanted, &[hexagon(60.) - hexagon(50.), hexagon(40.) - hexagon(30.), hexagon(20.)]);
+
+    assert_areas(&cut_areas(&model("sphere"), Section::new([0.3, -0.5, 0.8], 0.).unwrap()), &[144. * pi]);
+    assert_areas(&cut_areas(&model("torus"), Section::new([0., 0., 1.], 0.).unwrap()), &[pi * (25. * 25. - 15. * 15.)]);
+    // A kilometer away, and a tenth of a millimeter large.
+    assert_areas(&cut_areas(&model("far_from_origin"), Section::at(DVec3::Z, middle(&model("far_from_origin"))).unwrap()), &[25. * pi]);
+    assert_areas(&cut_areas(&model("tiny"), Section::at(DVec3::Z, middle(&model("tiny"))).unwrap()), &[0.01 - 0.0004 * pi]);
+}
+
+fn middle(model: &Model) -> DVec3 {
+    let [low, high] = model.summary.envelope.unwrap().map(DVec3::from);
+    (low + high) / 2.
+}
+
+#[test]
+fn a_cut_has_the_color_of_its_body_and_is_hatched() {
+    let (model, middle_of) = (model("nested_boxes"), |at: f64| ((200. + at * 6.) as u32, 200)); // 6 pixels per mm
+    let image = picture_of(&model, &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") }).0;
+    let around = |(x, y): (u32, u32)| pixels(&image).filter(|p| p.0.abs_diff(x) < 10 && p.1.abs_diff(y) < 10).map(|p| p.2.map(f64::from)).collect::<Vec<_>>();
+    for (at, strongest) in [(27.5, 2), (17.5, 0), (5., 1)] {
+        let colors = around(middle_of(at));
+        let mean: [f64; 3] = std::array::from_fn(|c| colors.iter().map(|p| p[c]).sum::<f64>() / colors.len() as f64);
+        assert!((0..3).all(|c| c == strongest || mean[c] < mean[strongest] - 20.), "{at} mm: {mean:?}");
+        let (light, dark) = colors.iter().map(|p| p[strongest]).fold((0., 255.), |(l, d): (f64, f64), v| (l.max(v), d.min(v)));
+        assert!(dark < light * 0.85, "no hatching at {at} mm: {dark} to {light}");
+    }
+}
+
+#[test]
+fn placed_copies_are_filled_as_they_are_placed() {
+    let at = |x: f64, y: f64| DVec3::new(x, y, 0.);
+    let places = [
+        DAffine3::IDENTITY,
+        DAffine3 { translation: at(100., 0.), ..DAffine3::from_scale(DVec3::new(-1., 1., 1.)) }, // mirrored
+        DAffine3 { translation: at(200., 0.), ..DAffine3::from_scale(DVec3::new(1., 1., -1.)) }, // mirrored at the plane itself
+        DAffine3::from_rotation_translation(DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), at(0., 100.)),
+        DAffine3::from_rotation_translation(DQuat::from_rotation_z(0.5), at(100., 100.)),
+        DAffine3::from_scale_rotation_translation(DVec3::splat(1.5), DQuat::IDENTITY, at(230., 120.)),
+    ];
+    let model = placed("nested_boxes", &places);
+    assert_areas(&cut_areas(&model, Section::new([0., 0., 1.], 0.).unwrap()), &[1100., 1100., 1100., 1100., 1100., 2475.]);
+}
+
+#[test]
+fn bodies_that_overlap_are_both_filled() {
+    // Two blocks of 10 x 20 mm that share 5 x 15.
+    let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::new(5., 5., 2.))]);
+    let found = cut_areas(&model, Section::new([0., 0., 1.], 0.).unwrap());
+    assert!((found.iter().sum::<f64>() - 325.).abs() < 4. && found.iter().all(|&a| a >= 124.), "{found:?}");
+    // The same place twice: which one is on top does not matter, but there must be no holes.
+    let found = cut_areas(&placed("block", &[DAffine3::IDENTITY; 2]), Section::new([0., 0., 1.], 0.).unwrap());
+    assert!((found.iter().sum::<f64>() - 200.).abs() < 2., "{found:?}");
+}
+
+#[test]
+fn a_body_with_a_hole_in_its_skin_stays_open() {
+    for face in 0..6 {
+        let (_, facts) = picture_of(&without_face("block", face), &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
+        assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&serde_json::json!(["b1"]), &serde_json::json!(["b1"])));
+        assert_eq!(cut_areas(&without_face("block", face), Section::new([0., 0., 1.], 0.).unwrap()), [0.]);
+    }
+    let (_, facts) = picture("block", &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
+    assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&serde_json::json!(["b1"]), &serde_json::json!([])));
+}
+
+#[test]
+fn bodies_that_arrive_later_are_cut_too() {
+    let model = model("nested_boxes");
+    let view = View { section: cut([0., 0., 1.], 0.), ..view("top", &model) };
+    let (mut scene, mut renderer) = (Scene::new(&model.structure), Renderer::new(true).unwrap());
+    renderer.draw(&mut scene, &view).unwrap();
+    assert_eq!(scene.cuts().0, [], "nothing has arrived");
+    for (count, geometry) in (1..).zip(model.geometry.iter().flatten()) {
+        scene.add(geometry.clone());
+        renderer.draw(&mut scene, &view).unwrap();
+        assert_eq!(scene.cuts(), ((0..count).map(Id::Body).collect(), vec![]));
+    }
+    let loaded = renderer.image().unwrap();
+    renderer.draw(&mut Scene::of(&model), &view).unwrap();
+    assert!(loaded.rgba == renderer.image().unwrap().rgba, "the same picture as if it had been there at once");
+}
+
+#[test]
+fn a_plane_beside_the_model_changes_nothing() {
+    for style in [Style::Solid, Style::Transparent] {
+        let plain = Shot { style, ..shot("iso") };
+        let (whole, _) = picture("nested_assembly_colors", &plain);
+        let (image, facts) = picture("nested_assembly_colors", &Shot { section: cut([0., 0., 1.], 500.), ..plain.clone() });
+        assert!(whole.rgba == image.rgba, "{style:?}");
+        assert_eq!(facts["section"]["cut"], serde_json::json!([]));
+    }
+    // Everything on the other side is cut away, and somebody who asks for that has made a mistake.
+    let model = model("block"); // 30 mm high around the origin
+    for offset in [-500., -15.] {
+        let error = take(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), &Shot { section: cut([0., 0., 1.], offset), ..shot("iso") }, true).err().unwrap();
+        assert!(error.contains("from -15 to 15 mm"), "{error}");
+    }
+}
+
+#[test]
+fn a_plane_on_a_face_cuts_the_face_away_and_fills_it() {
+    // The top of the block, where the plane touches it.
+    assert_areas(&cut_areas(&model("block"), Section::new([0., 0., 1.], 15.).unwrap()), &[200.]);
+    // The bottom of the hollow in the outer box, from both sides.
+    let boxes = model("nested_boxes");
+    assert_areas(&cut_areas(&boxes, Section::new([0., 0., 1.], -25.).unwrap()), &[3600., 0., 0.]);
+    assert_areas(&cut_areas(&boxes, Section::new([0., 0., -1.], 25.).unwrap()), &[1100., 0., 0.]);
+}
+
+#[test]
+fn a_cut_seen_from_its_edge_is_only_a_line() {
+    let model = model("nested_boxes");
+    let view = View { section: cut([0., 0., 1.], 0.), ..view("front", &model) };
+    let (mut scene, mut renderer) = (Scene::of(&model), Renderer::new(true).unwrap());
+    let ids = renderer.ids(&mut scene, &view).unwrap();
+    let rows: std::collections::BTreeSet<usize> = ids.iter().enumerate().filter(|(_, id)| id.is_some_and(|(_, face)| face == CAP)).map(|(i, _)| i / 400).collect();
+    assert!(rows.len() <= 1, "{rows:?}");
+    assert_eq!(silhouette(&drawn(&model, &view, |_| ())).1.abs_diff(180), 1, "half of 60 mm is left, and the edge lines add a little");
+}
+
+#[test]
+fn the_ghost_shows_what_was_cut_away() {
+    let model = model("nested_boxes");
+    let plain = View { section: cut([0., 0., 1.], 0.), ..view("front", &model) };
+    let ghost = View { section: plain.section.map(|s| s.with_ghost(true)), ..plain };
+    let (without, with, whole) = (drawn(&model, &plain, |_| ()), drawn(&model, &ghost, |_| ()), drawn(&model, &View { section: None, ..plain }, |_| ()));
+    let mean = |image: &Image, rows: std::ops::Range<u32>| {
+        let darkness: Vec<f64> = pixels(image).filter(|(x, y, _)| (50..350).contains(x) && rows.contains(y)).map(|p| f64::from(255 - p.2[0])).collect();
+        darkness.iter().sum::<f64>() / darkness.len() as f64
+    };
+    assert_eq!(mean(&without, 30..190), 0., "nothing is left there");
+    let (faint, solid) = (mean(&with, 30..190), mean(&whole, 30..190));
+    assert!(faint > 5. && faint < solid / 2., "{faint} and {solid}");
+    assert_eq!(mean(&without, 210..370), mean(&with, 210..370), "the rest is as solid as before");
+}
+
+#[test]
+fn a_click_on_a_cut_chooses_the_body_and_not_what_was_there() {
+    let model = model("nested_boxes");
+    let view = View { section: cut([0., 0., 1.], 3.), ..view("top", &model) };
+    let (mut scene, mut renderer) = (Scene::of(&model), Renderer::new(true).unwrap());
+    let mut pick = |x: f64, y: f64| renderer.pick(&mut scene, &view, view.camera.pixel(DVec3::new(x, y, 0.), 400, 400), 4).unwrap().unwrap();
+    for (x, body) in [(27.5, 0), (17.5, 1), (0., 2)] {
+        let found = pick(x, 0.);
+        assert_eq!(found.id, Id::Body(body));
+        assert!(found.point.distance(DVec3::new(x, 0., 3.)) < 1e-3, "{found:?}");
+    }
+    // In between one sees the bottom of the outer box. The roof is gone, and so are its edges.
+    let found = pick(22.5, 0.);
+    assert!(matches!(found.id, Id::Face(0, _)) && (found.point.z + 25.).abs() < 1e-3, "{found:?}");
+}
+
+#[test]
+fn labels_do_not_name_what_a_cut_covers() {
+    let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Faces, section: cut([0., 0., 1.], 0.), ..shot("top") });
+    let drawn = strings(&facts["labels"]["drawn"]);
+    assert_eq!(drawn.len(), 2, "from above, only the bottoms of the two hollows can be seen: {drawn:?}");
+    let (_, facts) = picture("nested_boxes", &Shot { labels: Labels::Bodies, section: cut([0., 0., 1.], 0.), ..shot("top") });
+    assert_eq!(strings(&facts["labels"]["drawn"]), ["b1", "b2", "b3"]);
+}
+
+#[test]
+fn what_is_cut_away_is_not_visible() {
+    let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::X * 100.)]);
+    for shot in [shot("iso"), Shot { style: Style::Transparent, ..shot("iso") }] {
+        let (_, facts) = picture_of(&model, &Shot { labels: Labels::Bodies, section: cut([1., 0., 0.], 50.), ..shot });
+        assert_eq!((strings(&facts["visible"]), strings(&facts["labels"]["drawn"])), (vec!["b1"], vec!["b1"]));
+    }
+}
+
 fn difference(a: &Image, b: &Image) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     a.rgba.iter().zip(&b.rgba).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.rgba.len() as f64
@@ -365,6 +570,8 @@ fn pictures_match_their_references() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/reference");
     let accept = std::env::var_os("SKIMVIEW_ACCEPT").is_some();
     let clear = |view| Shot { style: Style::Transparent, ..shot(view) };
+    let slanted = cut([1., -2., 3.], 4.);
+    let ghost = slanted.map(|s| s.with_ghost(true));
     let mut wrong = Vec::new();
     for (model, name, shot) in [
         ("nested_assembly_colors", "assembly", shot("iso")),
@@ -372,6 +579,9 @@ fn pictures_match_their_references() {
         ("nested_boxes", "boxes-transparent", clear("iso")),
         ("torus", "torus", shot("iso")),
         ("cone", "cone-highlight", Shot { highlight: vec![Id::Face(0, 0)], ..shot("iso") }),
+        ("nested_boxes", "section", Shot { section: slanted, ..shot("iso") }),
+        ("nested_boxes", "section-transparent", Shot { section: slanted, ..clear("iso") }),
+        ("nested_boxes", "section-ghost", Shot { section: ghost, highlight: vec![Id::Body(1)], ..shot("iso") }),
     ] {
         let (image, _) = picture(model, &shot);
         let path = folder.join(name).with_extension("png");

@@ -32,4 +32,4 @@ Numbered number(const TopoDS_Shape& body);
 std::vector<char> pack(int index, const Body& body, Stage stage);
 
 // The same for lines without faces, such as the outline of a cut.
-std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error);
+std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error, Stage stage);

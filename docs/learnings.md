@@ -1,0 +1,63 @@
+# Learnings
+
+What surprised us in this project, and would cost time to find out again. Measured on the owner's PC unless it says otherwise. Decisions are in `STATUS.md`, timings in `perf.md`.
+
+**Adding to it:** one line for each, with the number or the file that shows it. Leave out what the documentation of a library already says clearly.
+
+## OpenCASCADE 8.0.2
+
+- **`SetShapeProcessFlags()` before `ReadFile()` is silently ignored.** Call it after `ReadFile()` and before `Transfer()`, then check that both the failed faces and the time changed
+- **OCCT's assembly reader looks through every relationship again for each placed part.** One part placed 10,000 times took 22 s. Reading the structure ourselves in one pass takes 0.45 s in total. That reader also opens other files named inside the STEP file
+- **Most lost faces are lost by meshing, not by repair.** A face not much larger than the allowed error collapses to nothing. Meshing it again with a smaller error took `RC_Buggy` from 8 lost faces to 2, and `KR600` from 11 to 8. Stronger repair did not bring them back
+- **Skipping repair loses 47 to 97 % of the faces** (measured on Linux). The result looks fast and is useless
+- **Threads help if no two of them work on bodies that share geometry.** `KR600` went from 5.2 to 1.8 s with 8 threads. On Linux, threads were no faster on 2 cores, and about 2x slower in another test. The Windows segment heap is on too, and how much it adds is not measured yet
+- **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
+- **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces
+- **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
+- **The smallest distance misses shapes that cross with no edge nearby**, such as two balls. Check for crossing separately (`exact.cpp`)
+- **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
+- **It writes to stdout in two different ways**, which corrupts a pipe. Clear the message printers and disconnect `std::cout`
+
+## Windows
+
+- **After running out of memory, cleaning up can hang forever**, because Windows' heap waits for itself. End the process at once instead. `malloc` needs `_set_new_mode(1)` to get there
+- **A Job Object does not say that its memory limit was hit.** Compare the peak with the limit: 90 % or more counts as hit
+- **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is gone after 0.14 s. The kernel had that, its stand-in in the tests did not, and a safety test failed
+- **Only looking at `\\server\share` sends the user's sign-in details to that server.** Check a path as text before touching the disk
+- **A memory-mapped file on a stick or network drive ends the program when the drive goes away.** Map only our own cache, and copy everything else
+- **The first start of a new program file is slow**, because Windows scans it: about half a second in tests. Start it once before timing
+- **About 140 ms of each `skimview render` is the AMD driver starting**, out of 158 to 250 ms for a cached model
+- **From inside the Claude desktop app, changes under HKCU and new folders in `%LOCALAPPDATA%` are private copies.** Test the installer and thumbnails from a normal terminal
+
+## Drawing and sections
+
+- **The inside of a cut can be found by counting.** Every surface behind the plane flips one stencil bit, without a depth test. An odd count is inside. No geometry has to be calculated while dragging
+- **That only works for closed bodies, and a hash finds those in one pass.** XOR the hash of every triangle side: zero means closed
+- **Real CAD bodies are often open.** 8 of the 60 shapes in `KR600` are. Three of them have slits of only 0.03 mm, where a tiny face failed
+- **A plane exactly on a face flickers.** Moving it by a millionth of the model's size into the part that stays fixes that
+- **-0 is a trap.** `atan2` turns by 180° for -0, and equal points get different hashes. Adding 0 removes it
+
+- **A better order for the graphics card's vertex cache can be slower.** meshoptimizer halved the vertex work for `nasa_moon_tycho`, and the picture took 20 % longer, because of its step against overdraw. Measured by a research agent on one STL
+
+## App window (egui 0.38.1)
+
+- **A floating `Area` takes every click in its box, also where it shows nothing.** It starts 600 points wide and only shrinks to its contents if they are left-aligned. Our right-aligned buttons left an invisible strip that reached the middle of the model. Give each panel an area of its own (`view_buttons` in `ui.rs`)
+
+## STL
+
+- **"solid" at the start says nothing.** `3dbenchy` and `nasa_cubesat_bottom` are binary and start with it. The size decides: 84 + 50 bytes for each triangle. Text cannot match by accident, because four letters read as a count mean more than 7 GB
+- **Two kinds of triangles without area need opposite treatment.** With two equal corners: ignore its sides, or `3dbenchy` gets 493 false defects. With three different corners in a line: keep it, or the same file gets 29 false holes
+
+## AI and MCP
+
+- **Numbers with 15 digits are expensive.** Rounding to four places alone makes our `inspect` and `find_faces` answers 16 to 35 % shorter in tokens
+- **A list of bodies does not scale.** 50 bodies cost 6,700 to 12,000 tokens. An AI needs counts and key sizes first, and the list only on request
+- **JSON errors from serde quote the text that did not fit.** Text from a stranger's file would then reach the AI as part of our message. Give the line and column only
+- **Networking comes in through default features.** The transports of `rmcp` bring it, and `links` in `egui-winit` brings a browser launcher. `cargo deny` stops both
+
+## Testing and measuring
+
+- **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
+- **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
+- **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
+- **A lock that is taken back at once starves everyone who polls for it.** One timing run kept three agents waiting for 17 minutes, although it released the lock after each file. Whoever arrives has to wait longer than one polling interval before the first try

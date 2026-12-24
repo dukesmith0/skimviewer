@@ -336,24 +336,22 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   return assemble(index, stage, faces, edges, points, normals, edge_points, indices, face_edges, body.box);
 }
 
-std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error) {
+std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error, Stage stage) {
   std::vector<EdgeRecord> edges;
   std::vector<gp_Pnt> points;
   for (const TopoDS_Edge& line : lines) {
     EdgeRecord record{};
     record.first_point = uint32_t(points.size());
     const BRepAdaptor_Curve curve(line);
-    attempt([&] {
-      const GCPnts_TangentialDeflection walk(curve, 0.1, allowed_error);
-      for (int i = 1; i <= walk.NbPoints(); i++) points.push_back(walk.Value(i));
-    });
+    const GCPnts_TangentialDeflection walk(curve, 0.1, allowed_error);
+    for (int i = 1; i <= walk.NbPoints(); i++) points.push_back(walk.Value(i));
     record.point_count = uint32_t(points.size()) - record.first_point;
     describe_or_guess(line, points, record);
     // Where two curved surfaces meet, OCCT can only follow the line from point to point.
     if (curve.GetType() >= GeomAbs_BezierCurve && !(record.flags & recognized)) record.flags |= approximate;
     edges.push_back(record);
   }
-  return assemble(index, Stage::fine, {}, edges, {}, {}, points, {}, {}, {});
+  return assemble(index, stage, {}, edges, {}, {}, points, {}, {}, {});
 }
 
 static std::string quoted(const std::string& s) {

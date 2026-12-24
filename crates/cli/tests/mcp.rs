@@ -109,6 +109,17 @@ fn an_assistant_can_look_at_a_model() {
     assert_eq!((&png[..4], &png[16..24]), (&b"\x89PNG"[..], &[0, 0, 0, 200, 0, 0, 0, 100][..]));
     let facts: Value = serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
     assert_eq!((facts["visible"][0].as_str(), facts["sizes"].as_array().unwrap().len()), (Some("b1"), 3));
+
+    // Cut open, the inner boxes can be seen.
+    let look = |session: &mut Session, more: Value| {
+        let mut arguments = json!({"file": "nested_boxes.skim", "width": 100, "height": 100});
+        arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        session.facts("render", arguments)
+    };
+    assert_eq!(look(&mut session, json!({}))["visible"], json!(["b1"]));
+    let facts = look(&mut session, json!({"section": [0, 0, 1, 0]}));
+    assert_eq!((&facts["visible"], &facts["section"]["cut"], &facts["section"]["left_open"]), (&json!(["b1", "b2", "b3"]), &json!(["b1", "b2", "b3"]), &json!([])));
+    assert_eq!(look(&mut session, json!({}))["section"], Value::Null, "the next picture is whole again");
     session.end();
 }
 
@@ -126,6 +137,8 @@ fn mistakes_are_explained_and_do_not_end_the_conversation() {
         (json!({"file": "block.skim", "view": "top", "azimuth": 3}), "either view"),
         (json!({"file": "block.skim", "labels": "edges"}), "none, bodies or faces"),
         (json!({"file": "block.skim", "width": 1_000_000}), "from 16 to 8192"),
+        (json!({"file": "block.skim", "section": [0, 0, 0, 5]}), "cannot all be 0"),
+        (json!({"file": "block.skim", "section": [0, 0, 1, -15]}), "from -15 to 15 mm"),
     ] {
         let error = session.error("render", arguments.clone());
         assert!(error.contains(message), "{arguments}: {error}");

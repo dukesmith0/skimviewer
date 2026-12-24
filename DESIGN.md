@@ -8,13 +8,20 @@ A very fast, very simple STEP and STL viewer for Windows, with three front ends 
 
 1. **App**: a desktop window. Double-click a `.step` file and see it.
 2. **CLI**: `skimview render part.step -o out.png`
-3. **MCP server**: an AI sends a tool call and gets an image back.
+3. **MCP server**: an AI sends a tool call and gets an image or a short, checked answer back.
+
+Analysis uses ordinary geometry code only: no language models and no trained models, in any of the three.
 
 **Name:** the product is named after the repository's root folder. The product is SkimViewer, the repository is `skimviewer`, the CLI command is `skimview`. Keep the name in one constant and one build variable.
 
 Open source, on GitHub. The owner does not write C++ and will not hand-review it, so prefer designs where the compiler, the tests or process isolation catch mistakes.
 
 ### Targets
+
+These are goals to try for, not limits (the owner, 2026-12-24). Two things would be a real failure:
+
+- Another program does the same faster, with the same or better quality
+- Our answers get worse to gain speed: less accurate, more tokens, or harder for an AI to read
 
 | Event | Target |
 |---|---|
@@ -102,7 +109,7 @@ Same slow server, from the generated set:
 
 1. **Repair cannot be skipped.** Without it, 47% to 97% of faces vanished in the four files above. OCCT's "ShapeFix" step adds the 2D edge curves that meshing depends on.
 2. **Repair is most of the wait.** "Light" repair turns off the self-intersection searches. It nearly halved the total on the largest assembly, saved about 15% on single parts, gave no clear gain on the 61-body file, and lost no extra faces.
-3. **Simply threading repair per body did not help** in a quick test on 2 cores, and was slower on one file. Do not assume it scales. Test on a real desktop CPU.
+3. **Threads: the Linux and Windows results are opposite.** On Linux, repair on several threads of one process was no faster on 2 cores, and about 2x slower in another test. On the owner's PC (8 cores), 8 threads took `KR600` from 5.2 s to 1.8 s and `RC_Buggy` from 7.6 s to 2.6 s, with the same failed faces. Each thread gets bodies that share no geometry, and the kernel uses the Windows segment heap. Several processes took 2.6 s and 3.5 s, even without handing results back. Threads stay until speed experiment 1 beats them on Windows.
 4. **Under 1 s looks realistic for parts, not for finishing large assemblies.** Those must stream in.
 5. **The cache easily meets the 200 ms reopen target.**
 
@@ -117,19 +124,34 @@ Light repair means setting these to `NotFix` in `DE_ShapeFixParameters`: `FixSel
 1. App shows its window immediately. In parallel, hash the file and look in the cache.
 2. **Cache hit:** map the file, upload, draw. Do not start the kernel.
 3. **Cache miss:** start the kernel process.
-   1. Parse, then build with repair off.
+   1. Parse, and send the assembly tree as soon as it is known. The sidebar shows it before there is any geometry. Then build with repair off.
    2. Mesh whatever faces work and send them as a preview.
-   3. Run light repair body by body, largest first. Each finished body replaces its preview.
+   3. Run light repair body by body: visible bodies first, the largest of them first, and bodies that the file hides last. Each finished body replaces its preview.
    4. If faces still fail, run full repair on that body only.
    5. Re-mesh at fine quality and swap it in.
    6. Write the cache.
 4. While incomplete, show a small "Loading 34 of 91 bodies" status. Picking and measuring work only on finished bodies.
    The view stays fully usable throughout: orbit, section and display modes work on whatever has arrived. Never move the camera when a body arrives, unless the user has not touched it yet.
-5. If faces still fail, say so: "10 faces could not be displayed". **Never drop geometry silently.**
+5. If faces still fail, say so: "10 faces could not be displayed". The count is in the app and in every CLI and MCP reply about a file or body that has such faces, not only in pictures. **Never drop geometry silently.**
 
 Mesh each unique body once and draw repeats as instances. Assign body and face IDs only after repair, because repair can change counts.
 
 Start mesh quality at 0.5% of the model diagonal for coarse, and 0.05% for fine.
+
+### Speed experiments
+
+Each one is a prototype, compared with the current version on the owner's PC by the rules in section 12. Keep it only if it wins by more than runs differ from each other, with the same failed faces, triangles and IDs. If not, remove the code. The numbers go into `docs/perf.md` either way.
+
+| | Prototype | Compare | Keep if |
+|---|---|---|---|
+| 1 | Several kernel worker processes for large assemblies. Every worker reads the file again and hands its bodies back: count both | Today's threads, on `KR600`, `RC_Buggy` and `bodies_1000_unique` | Everything is there sooner. Small files keep one process, and the measurement sets the limit |
+| 2 | mimalloc in the kernel process | The segment heap, on all speed files | It is faster, and stopping at the memory limit still works |
+| 3 | Visible bodies first, hidden ones last | Largest first, on files with hidden bodies | What can be seen is complete sooner |
+| 4 | meshoptimizer on STL and cached meshes, in the background after the first image | The same meshes as they are: time per picture, and reopening from the cache | Pictures get faster and nothing gets slower. Triangles stay within their face, so IDs and picking do not change |
+
+meshoptimizer is C++, and C++ stays in the kernel program. So try a port in pure Rust first. If none is good enough, STEP meshes can be done in the kernel, and STL goes without.
+
+**Results so far (2026-12-24, `docs/perf.md`):** 1 and 4 lost and are not built. 2 and 3 won in the prototypes, and go in once the main claims are confirmed in Step 5b.
 
 ### Kernel process rules
 
@@ -161,7 +183,8 @@ One flat, memory-mappable file per model:
 - Edge polylines
 - Triangle range per face, so a click maps to a face ID
 - **Face table (64-bit):** type, radius, axis, origin, normal, area
-- **Edge table (64-bit):** type, length, radius, centre, endpoints
+- **Edge table (64-bit):** type, length, radius, centre, endpoints, and how its two faces meet: convex, concave, tangent or unknown
+- **Body table (64-bit):** volume, surface area and center of mass, worked out once for each unique body, or why there are none
 - Body tree, instance transforms, names, colors, metadata
 
 Next to it, store the repaired exact geometry in OCCT's binary format. Freeform measurements on a reopened file can then load that rather than repeating parse and repair.
@@ -255,7 +278,7 @@ All STEP measurements use exact geometry, never triangles.
 
 Plane, cylinder, cone, sphere, torus, line and circle cases are calculated in Rust from the cached tables. Respect the trimmed boundaries: the minimum distance between two faces is not the distance between their infinite surfaces. Send freeform and difficult trimmed cases to the kernel and show a brief busy state.
 
-Some exporters write cylinders as splines. Try OCCT's shape recognition and label the result "recognized". STL radii are fits to triangles: label them "fitted". STL has no units, so assume mm, show that assumption and let the user change it.
+Some exporters write cylinders as splines. Try OCCT's shape recognition and label the result "recognized". An STL has no faces and no radii, and nothing is fitted to its triangles (the owner, 2026-12-24). What can be measured is its size, its area, and distances between its points and edges. STL has no units: the app assumes mm, shows that assumption and lets the user change it. The CLI and MCP never assume one (section 9).
 
 Store everything in mm at 64-bit. Convert only for display.
 
@@ -277,20 +300,26 @@ Exact cut outlines, needed to measure on the section, come from the kernel after
 
 ```
 skimview render FILE -o out.png [--view iso|front|back|left|right|top|bottom]
-                                [--camera AZ,EL] [--fit BODY|FACE] [--size 1024x1024]
+                                [--camera AZ,EL] [--fit BODY|FACE] [--zoom N] [--size 512x512]
                                 [--section NX,NY,NZ,OFFSET] [--style solid|transparent]
                                 [--hide ID,...] [--isolate ID,...] [--highlight ID,...]
                                 [--labels bodies|faces|none] [--envelope]
 skimview sheet   FILE -o out.png      # iso, front, top and right in one image
-skimview info    FILE                 # bodies, envelope, metadata
-skimview faces   FILE [--body ID] [--type cylinder]
+skimview inspect FILE [--expand GROUP] [--density KG/M3]  # was: info
+skimview find    FILE [--body ID] [--type cylinder] [--radius R] [--feature hole]
+                      [--next-to FACE [--edge convex|concave|tangent]]       # was: faces
 skimview measure FILE ID [ID]
+skimview section FILE NX,NY,NZ,OFFSET                     # length and size of the cut, per body
+skimview check   FILE ID [ID] --value diameter [--min N] [--max N]
+skimview diff    OLD NEW
 skimview export  FILE -o out.stl [--body ID] [--quality coarse|fine]
 skimview mcp
 ```
 
+`inspect`, `find`, `diff` and every other command that lists things take `--limit N` and `--from N`. `sheet` and `export` have no MCP tool.
+
 - `--json` on every command, with a versioned schema. Always include units
-- Data goes to stdout, messages to stderr. Exit codes are documented
+- Data goes to stdout, messages to stderr. Exit codes are documented: 0 done, 1 it could not be done, 2 wrong usage. For `check`, 0 is only a pass, 3 is a fail and 4 is not verified
 - Same input gives the same image on the same machine
 - IDs look like `b3` and `b3.f17`, are stable for a given file and version, and match across app, CLI and MCP
 - Headless renders always wait for the complete model and report any failed faces
@@ -301,22 +330,75 @@ skimview mcp
 
 | Tool | Returns |
 |---|---|
-| `render` | PNG + JSON: camera, visible IDs, failed faces |
-| `inspect` | Bodies, envelope, metadata |
-| `find_faces` | Faces filtered by body, type or radius |
-| `measure` | Exact value, unit, and exact/recognized/fitted |
-| `export` | Path of the written file |
+| `inspect` | A summary under 2 KB: counts by type, key sizes, volume, area, center of mass, face IDs. One group in full on request |
+| `find` | Faces and features by body, type, radius or feature name, or the neighbors of a face |
+| `measure` | The value, its unit, and how exact it is |
+| `section` | What a plane cuts: bodies, outline lengths, sizes |
+| `check` | Pass, fail or not verified, against a limit |
+| `render` | PNG + JSON: camera settings that repeat the picture, visible IDs, failed faces |
+| `diff` | What changed between two files |
 
 Design for how an AI works:
 
 - `labels: "faces"` draws IDs on the image, so the AI can see `b3.f17` and then measure it. This loop is the main value of the MCP server
-- Default image is 1024 px on a plain background, to limit token use
+- Default image is 512 px on a plain background, to limit token use. The largest is 2048 px
 - Errors say what to do next: "No body b9. This file has b1 to b6."
-- Keep to these five tools with clear descriptions
-- Read only from allowed folders given at startup. `export` refuses to overwrite unless told to
+- Never more than these seven tools, with clear descriptions
+- Read only from allowed folders given at startup. No tool writes a file: export is in the app and the CLI
+- The server's instructions tell the AI to run `check` or `measure` on the current file hash before it claims that a part is correct, and to do it again when the hash has changed
 - Text inside STEP files is untrusted. Return it as data fields, never mixed into instructions
 
 Version 1 is headless: the server does not control an open app window.
+
+### Analysis, the same in CLI and MCP
+
+A command and its tool call the same function in `skimview-core` and return the same JSON. The front ends only read the request and pass on the answer.
+
+**Every reply:**
+
+- Has the file hash, the units, the face IDs it is about, and the number of failed faces if there are any
+- Gives the answer, worked out in code, and not raw geometry to work it out from
+- Is brief by default and has a token limit. Lists say how many items were left out and how to get them
+- Marks each value as measured, inferred or not available. "This is a drilled hole" is inferred. Material, tolerances, threads and revision are "not available" unless the file states them
+- Marks each measured value as exact, sampled or fitted:
+
+| Mark | Means | In the app |
+|---|---|---|
+| exact | From the exact geometry | nothing |
+| sampled | Worked out numerically, or from triangles | "about" |
+| fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
+
+- Says "cannot be determined", with the reason, instead of guessing. That matters most for STL files with holes
+
+**`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group. `expand` lists one group.
+
+**Volume, surface area and center of mass** are part of `inspect`, for the whole file and for each body.
+
+- OCCT works them out with its adaptive precision. Its default was 0.9 % off on `spline_cylinder`. The volumes in `expected.json` have to match to 1e-6 relative
+- Worked out once for each unique body, and kept in the cache. The placement in the assembly is applied afterward
+- Mass only with a density from the caller, or a material with a density in the file. The reply says which one was used. Never guess a material
+- A body with failed faces, or one that is not closed, has no volume. The reply says why
+- STL: only if the mesh is closed and all its triangles face the same way, and marked as approximate. Otherwise only the area, with the reason
+
+**`render`** has a full camera: the standard views, any angle, zoom, and `fit`, which fills the picture with one body or face. The reply holds the camera settings, and passing them back gives the same picture. Transparent, hide, isolate and highlight work as in the app.
+
+**`find`** can start from a face and return the faces next to it, each with the shared edge and how they meet there: convex, concave or tangent. If that cannot be told, it is "unknown".
+
+**Features** are for STEP only. Rules on faces and edges name them, never a guess from the picture:
+
+| Name | Rule |
+|---|---|
+| Hole | Cylinder faces around one axis with the material outside, all the way round. Through or blind, by what closes the ends |
+| Fillet | A round face that is tangent to the faces on both long sides |
+| Chamfer | A narrow flat or cone face between two faces, at a convex edge with each of them, where these two would otherwise meet |
+| Pocket | A floor whose whole outline rises into walls at concave edges, or at fillets |
+| Unknown | No rule fits, or more than one does |
+
+Each has its face IDs, its sizes and the reason, such as "cylinder, material outside, full turn, both ends open". The name is marked "inferred" and the sizes are marked as in `measure`.
+
+**`check`** returns `pass`, `fail` or `not verified`, with the measured value, how exact it is, the limit, the face IDs and the file hash. It never passes if a face that matters failed to load: that is the face itself, or any face of the body or file that is checked. Nor does it pass if the value cannot be measured, or if its error could reach across the limit. All of these are `not verified`, with the reason.
+
+**STL** results are marked "mesh-based". Units are "not stated in the file", and a limit in mm gives `not verified` until the caller says what the unit is (`--units mm`). Whatever needs STEP data, such as features, face types, names or materials, returns "unsupported" with the reason.
 
 ## 10. Windows integration
 
@@ -363,6 +445,9 @@ Done when: known dimensions match to 1e-6 mm for plane, cylinder, circle and tri
 
 **Step 5. Section view** with free rotation, fill and hatching.
 
+**Step 5b. Speed experiments 1 to 3** (section 3). Heavy runs go in the background.
+Done when: `docs/perf.md` has a table for each, and only the winners are in the code.
+
 **Step 6. STL input, export, preferences.** 
 STL reader rules, from the owner:
 
@@ -372,7 +457,7 @@ STL reader rules, from the owner:
 - Show the raw triangles first. Merge vertices, find edges and check for holes in the background
 - Work out normals from the triangles, not the stored ones
 - Broken meshes still open, with a short note such as "333 open edges". Leave section cuts unfilled where the mesh isn't closed
-- STL has no units. Assume mm and say so. If the largest dimension is under 1, suggest meters or inches, but never convert automatically
+- STL has no units. The app assumes mm and says so. If the largest dimension is under 1, it suggests meters or inches, but never converts automatically. The CLI and MCP give numbers in "file units" until the caller names the unit
 - Accept the untidy text that real programs write: a missing `endsolid`, comma decimals, a byte order mark, several objects
 
 STL tests, written first:
@@ -392,6 +477,11 @@ STL speed targets, release build, not cached by the app:
 
 Done when: a table shows time, triangles and defects found against `expected.json`, with the renders. Never loosen a test or target to get a pass.
 
+Then speed experiment 4, which needs both STL and cached meshes.
+
+**Step 6a. Analysis** in the CLI and MCP, as described in section 9. In this order: same answers from both, `inspect` with volume, area and center of mass, `render` with the full camera, `find` with neighbors, features, `check`, `section`, `diff`. Each one gets its 20 questions (section 12) before the next is started.
+Done when: the tests in section 12 pass, and Claude Code finds the size of a hole and checks it against a limit without a picture.
+
 **Step 6b. Explorer thumbnails**, as described in section 10.
 Done when: real thumbnails appear for all three file types, a damaged or huge file falls back to its icon, and nothing is registered when the option is off.
 
@@ -402,6 +492,9 @@ Done when: real thumbnails appear for all three file types, a damaged or huge fi
 - With the installer (Step 7): build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
 
 **Step 7. Installer, file types, README, GitHub release build.** The release stays a draft.
+
+**After Step 7. Comparison with other programs**, asked for by the owner, who wants our own work finished first. F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture and by the picture itself, Ottogeo by right answers, tokens and time.
+Done when: `docs/benchmarks.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
 
 ### Working without the owner
 
@@ -444,8 +537,8 @@ The owner has already placed these in `benchmarks/speed`, `benchmarks/generated`
 | `as1-oc-214.stp`, 0.4 MB | Instancing. 18 bodies, 5 unique |
 | `11752.stp`, 1.5 MB | Typical dense part. 1 body, 1,018 faces |
 | `Ventilator.stp`, 2.2 MB | Freeform. 219 of 305 faces are freeform |
-| `KR600_R2830-4.stp`, 12 MB | Large bodies. 61 bodies, 4,123 faces; 10 failed to mesh in OCCT 8.0.2 |
-| `RC_Buggy_2_front_suspension.stp`, 14.6 MB | Real assembly. 211 bodies, 91 unique, 5,744 faces; 2 failed |
+| `KR600_R2830-4.stp`, 12 MB | Large bodies. 60 bodies, 4,123 faces; 8 cannot be displayed, all under 1.6 mm |
+| `RC_Buggy_2_front_suspension.stp`, 14.6 MB | Real assembly. 211 bodies, 91 unique, 5,744 faces; with full repair 2 fail, with light repair none |
 
 **`generated/`: exact answers in `expected.json`, made by `generate.py`.** Commit the script, `expected.json` and the 12 small models. The three large ones are ignored and can be regenerated.
 
@@ -485,6 +578,19 @@ Robustness sets and the owner's private files are out of scope for now.
 - Always report failed faces and triangle count next to time. **Faster with missing faces is a failure**
 - Append to `docs/perf.md` with commit, CPU, GPU and driver
 - Budgets fail the local benchmark on a miss. CI only flags a slowdown over 25%, because shared CI machines are noisy
+
+### Tests for analysis
+
+Written first, and in the fast tier unless it says otherwise.
+
+- The CLI and the MCP server return the same JSON for the same request, for every tool
+- `inspect` is under 2 KB for every small model, and for one made in memory with 10,000 bodies and names of 1,000 letters. What it leaves out adds up to the total
+- A new generated model, `features`, has a through hole, a blind hole, a stepped hole, a fillet, a chamfer, a pocket and a boss, plus a shape that no rule fits. `expected.json` says what each one is. The boss must not become a hole, and the odd shape must be "unknown"
+- Neighbors: a block has only convex edges, a pocket floor has only concave ones, and a fillet has tangent ones
+- `check` with a failed face in the body, with a value that is only fitted and close to the limit, and with an STL: never `pass`
+- Background: features on the speed and correctness files. Look at every kind of feature in pictures, and record the counts after the first review
+
+**Is a tool worth having?** After each tool, a background test asks 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results go into `docs/perf.md`.
 
 ### Other tests
 

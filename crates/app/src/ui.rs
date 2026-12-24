@@ -3,15 +3,17 @@
 use crate::app::{App, EXTENSIONS, Tool, name_of, short};
 use crate::cube;
 use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{Align, Align2, Area, Button, CentralPanel, Color32, CollapsingHeader, FontId, Frame, Grid, Id as Key, Key as K, Layout, Margin, MenuBar, Modifiers, Panel, PointerButton, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
-use glam::{DVec2, DVec3};
+use egui::{Align, Align2, Area, Button, CentralPanel, Color32, CollapsingHeader, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Layout, Margin, MenuBar, Modifiers, Panel, PointerButton, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use glam::{DQuat, DVec2, DVec3};
 use skimview_core::PRODUCT;
 use skimview_core::annotate::box_lines;
 use skimview_core::camera::Up;
 use skimview_core::measure::{self, Basis, Item, Spot};
 use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Id};
-use skimview_core::render::{Colors, Renderer, Style};
+use skimview_core::render::{Colors, Pick, Renderer, Style};
+use skimview_core::section::{self, Section};
 use std::cmp::Reverse;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// What only the window can do.
@@ -206,23 +208,35 @@ fn notes(ui: &mut Ui, app: &mut App, rect: Rect) {
     });
 }
 
+/// Each has an area of its own, because an area takes all clicks in its box, also beside what one sees of it.
 fn view_buttons(ui: &mut Ui, app: &mut App, rect: Rect) {
     let stay_open = || MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    Area::new(Key::unique("view buttons")).constrain_to(rect).anchor(Align2::RIGHT_TOP, vec2(-10., 10.)).show(ui.ctx(), |ui| {
-        ui.with_layout(Layout::top_down(Align::Max), |ui| {
-            Frame::popup(ui.style()).show(ui, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    MenuButton::new("Display").config(stay_open()).ui(ui, |ui| display(ui, app));
-                    MenuButton::new("Views").config(stay_open()).ui(ui, |ui| views(ui, app));
-                });
+    let mut top = 10.;
+    let mut area = |name: &str, add: &mut dyn FnMut(&mut Ui)| {
+        let shown = Area::new(Key::unique(name)).constrain_to(rect).anchor(Align2::RIGHT_TOP, vec2(-10., top)).show(ui.ctx(), add);
+        top += shown.response.rect.height() + ui.spacing().item_spacing.y;
+    };
+    area("view buttons", &mut |ui| {
+        Frame::popup(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                MenuButton::new("Views").config(stay_open()).ui(ui, |ui| views(ui, app));
+                if ui.add_enabled(app.document.is_some(), Button::selectable(app.section.is_some(), "Section")).clicked() {
+                    app.cut(if app.section.is_none() { app.new_section() } else { None });
+                }
+                MenuButton::new("Display").config(stay_open()).ui(ui, |ui| display(ui, app));
             });
-            if app.keep_cube
-                && let Some(from) = cube::show(ui, app.camera.axes, app.up)
-            {
+        });
+    });
+    if let Some(section) = app.section {
+        area("section", &mut |ui| _ = Frame::popup(ui.style()).show(ui, |ui| section_panel(ui, app, section)));
+    }
+    if app.keep_cube {
+        area("cube", &mut |ui| {
+            if let Some(from) = cube::show(ui, app.camera.axes, app.up) {
                 app.look(from);
             }
         });
-    });
+    }
 }
 
 fn views(ui: &mut Ui, app: &mut App) {
@@ -238,6 +252,71 @@ fn views(ui: &mut Ui, app: &mut App) {
         }
     });
     ui.checkbox(&mut app.keep_cube, "Keep cube");
+}
+
+fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
+    let mut now = Some(section);
+    let normal = section.normal();
+    let unit = if app.inches { 25.4 } else { 1. };
+    // About the picture: a pixel of movement and what can be seen of it.
+    let pixel = app.camera.height / f64::from(app.place[3]) / unit;
+    let decimals = (1. - pixel.log10()).clamp(2., 9.) as usize;
+    ui.set_max_width(190.);
+    Grid::new("section").num_columns(2).spacing([10., 4.]).show(ui, |ui| {
+        let mut offset = section.offset / unit;
+        // Adding 0 makes 0 of -0, which would be half a turn away.
+        let mut around = (normal.y + 0.).atan2(normal.x + 0.).to_degrees();
+        let mut up = normal.z.clamp(-1., 1.).asin().to_degrees(); // rounding can make it more than 1
+        ui.weak("Offset");
+        if ui.add(DragValue::new(&mut offset).speed(pixel).max_decimals(decimals).suffix(if app.inches { " in" } else { " mm" })).changed() {
+            now = Section::new(normal, offset * unit).map(|s| s.with_ghost(section.ghost)).or(now);
+        }
+        ui.end_row();
+        let angle = |ui: &mut Ui, name: &str, hint: &str, value: &mut f64| {
+            ui.weak(name).on_hover_text(hint);
+            let changed = ui.add(DragValue::new(value).speed(0.5).max_decimals(3).suffix("°")).on_hover_text(hint).changed();
+            ui.end_row();
+            changed
+        };
+        let turned = angle(ui, "Turn", "Around the Z axis. 0° looks along X, and 90° along Y", &mut around);
+        if angle(ui, "Tilt", "Up from level. 90° looks along Z", &mut up) || turned {
+            let ((sa, ca), (su, cu)) = (around.to_radians().sin_cos(), up.to_radians().sin_cos());
+            now = Some(section.turned(DVec3::new(cu * ca, cu * sa, su), app.middle()));
+        }
+    });
+    ui.horizontal(|ui| {
+        for (name, axis) in ["X", "Y", "Z"].into_iter().zip(DVec3::AXES) {
+            if ui.button(name).clicked() {
+                now = app.across(axis);
+            }
+        }
+        if ui.button("Flip").clicked() {
+            now = Some(section.flipped());
+        }
+        if ui.button("Reset").clicked() {
+            now = app.new_section();
+        }
+    });
+    let aligning = app.tool == Tool::Align;
+    if ui.add(Button::selectable(aligning, "Align to a face")).clicked() {
+        app.use_tool(if aligning { Tool::Select } else { Tool::Align });
+    }
+    if aligning {
+        ui.weak("Click a flat face, or a round one to cut through its axis");
+    }
+    let mut ghost = section.ghost;
+    if ui.checkbox(&mut ghost, "Ghost").on_hover_text("Shows faintly what is cut away").changed() {
+        now = Some(section.with_ghost(ghost));
+    }
+    if let Some(text) = app.document.as_ref().and_then(|d| section::left_open(d.scene.cuts().1.len())) {
+        ui.colored_label(ui.visuals().warn_fg_color, text);
+    }
+    if let Some(problem) = &app.untraced {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("Not all of the cut can be measured: {problem}"));
+    }
+    if now != Some(section) {
+        app.cut(now);
+    }
 }
 
 fn display(ui: &mut Ui, app: &mut App) {
@@ -332,14 +411,135 @@ fn capital(name: &str) -> String {
     first.to_uppercase() + rest
 }
 
+/// Where a pixel of the picture is in the window.
+fn place(app: &App, p: DVec2) -> egui::Pos2 {
+    egui::pos2((p.x as f32 + app.place[0] as f32) / app.scale, (p.y as f32 + app.place[1] as f32) / app.scale)
+}
+
+fn pixel_of(app: &App, p: DVec3) -> DVec2 {
+    app.camera.pixel(p, app.place[2], app.place[3])
+}
+
+/// How many pixels a line is away from this one, and its nearest point there.
+fn beside(app: &App, line: &[DVec3], pixel: DVec2) -> Option<(f64, DVec3)> {
+    let near = |pair: &[DVec3]| {
+        let [a, b] = [pair[0], pair[1]].map(|p| pixel_of(app, p));
+        let along = ((pixel - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
+        (a.lerp(b, along).distance(pixel), pair[0].lerp(pair[1], along))
+    };
+    line.windows(2).map(near).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// What moves the section when it is dragged: the arrow, or a ring that turns it around this axis.
+#[derive(Clone, Copy, PartialEq)]
+enum Grip {
+    Arrow,
+    Ring(DVec3),
+}
+
+/// The lines to drag, equally large on the screen however near the model is. While a ring is held, it stays where it is.
+fn grips(app: &App, section: &Section, held: Option<Grip>) -> [(Grip, Vec<DVec3>); 3] {
+    let size = 76. * f64::from(app.scale) * app.camera.height / f64::from(app.place[3]);
+    let (middle, normal) = (section.nearest(app.middle()), section.normal());
+    let ring = |axis: DVec3| {
+        let points = (0..=48).map(|i| middle + DQuat::from_axis_angle(axis, f64::from(i) / 48. * TAU) * normal * size * 0.7);
+        (Grip::Ring(axis), points.collect())
+    };
+    let [a, b] = if let Some(Grip::Ring(axis)) = held { [axis, axis.cross(normal)] } else { section.axes() };
+    [(Grip::Arrow, vec![middle, middle + normal * size]), ring(a), ring(b)]
+}
+
+/// The arrow comes first, because the rings cross it.
+fn grip_at(app: &App, section: &Section, pixel: DVec2) -> Option<(Grip, DVec3)> {
+    let near = |(grip, line): (Grip, Vec<DVec3>)| beside(app, &line, pixel).filter(|n| n.0 <= 7. * f64::from(app.scale)).map(|(_, point)| (grip, point));
+    grips(app, section, None).into_iter().find_map(near)
+}
+
+fn grab(app: &App, start: DVec2) -> Option<Drag> {
+    let from = app.section?;
+    let (grip, point) = grip_at(app, &from, start)?;
+    let arm = point - from.nearest(app.middle());
+    // The way that the point goes, for a millimeter or a radian.
+    let (way, turn) = match grip {
+        Grip::Arrow => (from.normal(), None),
+        Grip::Ring(axis) => (axis.cross(arm), Some(axis)),
+    };
+    let on_screen = pixel_of(app, point + way) - pixel_of(app, point);
+    let whole = way.length() * f64::from(app.place[3]) / app.camera.height;
+    // If it goes toward the viewer or away, up is forward.
+    let by = if on_screen.length() > 0.2 * whole { on_screen / on_screen.length_squared() } else { DVec2::NEG_Y / whole };
+    Some(Drag::Plane { from, start, by, turn })
+}
+
+/// How strongly to draw the edges of a body, from 0 to 1: the same as in shaders.hlsl. They would cover a body that is
+/// only a few pixels across completely. Also 0 outside the window.
+fn strength(app: &App, corners: &[DVec3]) -> f32 {
+    let [_, _, width, height] = app.place.map(f64::from);
+    let (mut low, mut high) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    corners.iter().map(|&p| pixel_of(app, p)).for_each(|p| (low, high) = (low.min(p), high.max(p)));
+    if corners.is_empty() || high.min_element() < 0. || low.x > width || low.y > height {
+        return 0.;
+    }
+    let size = corners[0].distance(corners[corners.len() - 1]) * height / app.camera.height;
+    ((size - 8.) / 40.).clamp(0., 1.) as f32
+}
+
+/// The exact lines of the cut that can be seen, and how strongly. All of them if the cut faces the viewer, as nothing is
+/// in front of it.
+fn cut_lines(app: &App) -> impl Iterator<Item = (Id, Vec<DVec3>, f32)> {
+    let faces_viewer = app.section.is_some_and(|s| s.normal().dot(app.camera.axes.z_axis) > 1e-6);
+    let scene = app.document.as_ref().filter(|_| faces_viewer).map(|d| &d.scene);
+    scene.into_iter().flat_map(|scene| {
+        let shown = scene.outline.iter().filter(|(b, _)| !scene.show().hidden[**b as usize]);
+        let strong = shown.map(|(&b, (_, lines))| (b, lines, strength(app, &scene.points(&[Id::Body(b)])))).filter(|b| b.2 > 0.);
+        strong.flat_map(move |(b, lines, strength)| (0..lines.edges().len() as u32).map(move |e| (Id::Cut(b, e), scene.points(&[Id::Cut(b, e)]), strength)))
+    })
+}
+
+/// Without points that are less than two pixels after the one before. Nobody would see them, and there can be a million.
+fn on_screen(app: &App, line: &[DVec3]) -> Vec<egui::Pos2> {
+    let mut last = DVec2::INFINITY;
+    let kept = |(i, &p): (usize, &DVec3)| {
+        let pixel = pixel_of(app, p);
+        let keep = i + 1 == line.len() || pixel.distance(last) >= 2.;
+        keep.then(|| {
+            last = pixel;
+            place(app, pixel)
+        })
+    };
+    line.iter().enumerate().filter_map(kept).collect()
+}
+
+fn paint_section(ui: &Ui, app: &App, section: &Section, rect: Rect, held: Option<Grip>) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let accent = ui.visuals().warn_fg_color;
+    // Not the bodies among them, which can be thousands.
+    let chosen: Vec<Id> = app.document.iter().flat_map(|d| &d.scene.show().highlighted).filter(|id| matches!(id, Id::Cut(..))).copied().collect();
+    let paint = |line: &[DVec3], stroke: Stroke| _ = painter.line(on_screen(app, line), stroke);
+    for (id, line, strength) in cut_lines(app) {
+        paint(&line, if chosen.contains(&id) { Stroke::new(3., accent) } else { Stroke::new(1., Color32::BLACK.gamma_multiply(strength)) });
+    }
+    for (grip, line) in grips(app, section, held).into_iter().rev() {
+        let width = if held == Some(grip) { 3.5 } else { 2. };
+        for stroke in [Stroke::new(width + 2., Color32::from_black_alpha(140)), Stroke::new(width, accent)] {
+            if let (Grip::Arrow, [from, to]) = (grip, [line[0], line[1]].map(|p| place(app, pixel_of(app, p)))) {
+                painter.arrow(from, to - from, stroke);
+                painter.circle_filled(from, stroke.width + 1., stroke.color);
+            } else {
+                paint(&line, stroke);
+            }
+        }
+    }
+}
+
 /// Points, the distance between them, or the box around everything, over the picture of the model.
 fn dimensions(ui: &Ui, app: &App, rect: Rect) {
     let Some(document) = &app.document else { return };
     let color = ui.visuals().warn_fg_color;
     let painter = ui.painter().with_clip_rect(rect);
-    let [left, top, width, height] = app.place;
-    let place = |p: DVec2| egui::pos2((p.x as f32 + left as f32) / app.scale, (p.y as f32 + top as f32) / app.scale);
-    let at = |p: DVec3| place(app.camera.pixel(p, width, height));
+    let [_, _, width, height] = app.place;
+    let place = |p: DVec2| place(app, p);
+    let at = |p: DVec3| place(pixel_of(app, p));
     let dot = |p: DVec3| _ = painter.circle(at(p), 4., color, Stroke::new(1.5, Color32::BLACK));
     let note = |middle: egui::Pos2, text: String| {
         let text = painter.layout_no_wrap(text, FontId::proportional(13.), Color32::WHITE);
@@ -382,6 +582,9 @@ enum Drag {
     Pan,
     /// From this pixel.
     Box(DVec2),
+    /// The section as it was, from this pixel. Each pixel in the direction of `by` moves it by that many mm, or turns it
+    /// by that many radians around an axis.
+    Plane { from: Section, start: DVec2, by: DVec2, turn: Option<DVec3> },
 }
 
 fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
@@ -400,11 +603,12 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
 
     if response.drag_started() {
         let start = ui.input(|i| i.pointer.press_origin()).map_or(DVec2::ZERO, |p| app.pixel(p.x, p.y));
-        let tool = if response.drag_started_by(PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) { app.tool } else { Tool::Pan };
-        let drag = match tool {
+        let plain = response.drag_started_by(PointerButton::Primary) && !ui.input(|i| i.modifiers.shift);
+        let drag = match if plain { app.tool } else { Tool::Pan } {
+            _ if plain && let Some(drag) = grab(app, start) => drag,
             Tool::Pan => Drag::Pan,
             Tool::ZoomBox => Drag::Box(start),
-            Tool::Select | Tool::Measure => Drag::Orbit(pick(app, renderer, start, 0).map_or_else(|| app.middle(), |p| p.point)),
+            Tool::Select | Tool::Measure | Tool::Align => Drag::Orbit(pick(app, renderer, start, 0).map_or_else(|| app.middle(), |p| p.point)),
         };
         ui.data_mut(|d| d.insert_temp(memory, drag));
     }
@@ -420,11 +624,19 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
                 app.touched = true;
                 app.camera.pan(DVec2::new(f64::from(by.x), f64::from(by.y)) * f64::from(scale), height);
             }
+            Drag::Plane { from, start, by, turn } if app.section.is_some() => {
+                let amount = (pointer.unwrap_or(start) - start).dot(by);
+                let mut plane = from;
+                match turn {
+                    Some(axis) => plane = from.turned(DQuat::from_axis_angle(axis, amount) * from.normal(), app.middle()),
+                    None => plane.offset += amount,
+                }
+                app.cut(Some(plane));
+            }
             Drag::Box(start) => {
                 let end = pointer.unwrap_or(start);
-                let point = |p: DVec2| egui::pos2((p.x as f32 + left as f32) / scale, (p.y as f32 + top as f32) / scale);
                 let color = ui.visuals().warn_fg_color;
-                ui.painter().rect(Rect::from_two_pos(point(start), point(end)), 0., color.gamma_multiply(0.12), Stroke::new(1., color), egui::StrokeKind::Middle);
+                ui.painter().rect(Rect::from_two_pos(place(app, start), place(app, end)), 0., color.gamma_multiply(0.12), Stroke::new(1., color), egui::StrokeKind::Middle);
                 // Esc also ends the drag, but has put the tool away before.
                 if response.drag_stopped() && app.tool == Tool::ZoomBox {
                     app.touched = true;
@@ -450,6 +662,10 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
         let item = snap(app, renderer, pixel, ui.input(|i| i.modifiers.shift));
         let before = Some(&app.measurement.items).filter(|items| items.len() == 1 && item.is_some());
         app.measure(before.into_iter().flatten().copied().chain(item).collect());
+    } else if let (Some(pixel), true, Tool::Align) = (pointer, response.clicked(), app.tool) {
+        if let Some(found) = pick(app, renderer, pixel, 0) {
+            app.align(found.id);
+        }
     } else if let (Some(pixel), true) = (pointer, response.clicked()) {
         let id = pick(app, renderer, pixel, (4. * scale) as u32).map(|p| p.id);
         match id {
@@ -466,6 +682,17 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
             app.select(id.into_iter().collect());
         }
     }
+    if let Some(section) = app.section {
+        let held = match drag.filter(|_| response.dragged()) {
+            Some(Drag::Plane { turn, .. }) => Some(turn.map_or(Grip::Arrow, Grip::Ring)),
+            Some(_) => None,
+            None => pointer.filter(|_| response.hovered()).and_then(|p| grip_at(app, &section, p)).map(|g| g.0),
+        };
+        if held.is_some() {
+            ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        }
+        paint_section(ui, app, &section, rect, held);
+    }
     if app.tool == Tool::Measure {
         dimensions(ui, app, rect);
     }
@@ -477,7 +704,13 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
     });
 }
 
-fn pick(app: &mut App, renderer: &mut Renderer, pixel: DVec2, reach: u32) -> Option<skimview_core::render::Pick> {
+fn pick(app: &mut App, renderer: &mut Renderer, pixel: DVec2, reach: u32) -> Option<Pick> {
+    if reach > 0 {
+        let near = cut_lines(app).filter_map(|(id, line, _)| Some((id, beside(app, &line, pixel)?)));
+        if let Some((id, (_, point))) = near.filter(|(_, n)| n.0 <= f64::from(reach)).min_by(|a, b| a.1.0.total_cmp(&b.1.0)) {
+            return Some(Pick { id, point });
+        }
+    }
     let view = app.view();
     let scene = &mut app.document.as_mut()?.scene;
     // An error here also shows up in the next picture, which knows what to do about it.
@@ -505,13 +738,14 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     // How much it counts, how far away it is, what it is, and a point that must be visible for it.
     let mut near: Vec<(u8, f64, Item, DVec3)> = Vec::new();
     let away = |p: DVec3| view.camera.pixel(p, view.width, view.height).distance(pixel);
+    let kept = |p: DVec3| view.section.is_none_or(|s| s.above(p) * pixels_per_mm < 0.5);
     let edges: Vec<Id> = match found.map(|p| p.id) {
         Some(Id::Face(b, f)) => {
             let g = scene.geometry(b)?;
             let face = g.faces()[f as usize];
             g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(|&e| Id::Edge(b, e)).collect()
         }
-        Some(id @ Id::Edge(..)) => vec![id],
+        Some(id @ (Id::Edge(..) | Id::Cut(..))) => vec![id],
         _ => Vec::new(),
     };
     for id in &edges {
@@ -528,17 +762,20 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
         }
     }
     // The center of a hole is in the air, so it can belong to any circle that is in view.
-    for (b, instance) in (0..).zip(&scene.instances).filter(|(b, _)| !scene.show().hidden[*b as usize]) {
-        for (e, edge) in (0..).zip(scene.geometry(b).into_iter().flat_map(|g| g.edges())) {
+    let bodies = (0..scene.instances.len() as u32).filter_map(|b| Some((b, scene.geometry(b)?, Id::Edge as fn(u32, u32) -> Id)));
+    let cuts = scene.outline.iter().map(|(&b, (_, lines))| (b, lines, Id::Cut as fn(u32, u32) -> Id));
+    for (b, g, id) in bodies.chain(cuts).filter(|g| !scene.show().hidden[g.0 as usize]) {
+        let world = scene.instances[b as usize].world;
+        for (e, edge) in (0..).zip(g.edges()) {
             if edge.kind == 2 && edge.radius * pixels_per_mm > 2. * reach {
-                let center = instance.world.transform_point3(edge.center.into());
-                if away(center) <= reach {
-                    near.push((1, away(center), Item::Spot(Id::Edge(b, e), Spot::Center), instance.world.transform_point3(edge.start.into())));
+                let center = away(world.transform_point3(edge.center.into()));
+                if center <= reach && let Some(point) = scene.points(&[id(b, e)]).into_iter().find(|p| kept(*p)) {
+                    near.push((1, center, Item::Spot(id(b, e), Spot::Center), point));
                 }
             }
         }
     }
-    near.retain(|n| n.1 <= reach);
+    near.retain(|n| n.1 <= reach && kept(n.3));
     // Centers of a stepped hole lie behind each other. The one in front is meant, whatever rounding makes of the others.
     let order = |n: &(u8, f64, Item, DVec3)| (n.0, n.1.round() as i64, Reverse((n.3.dot(toward) * pixels_per_mm) as i64));
     near.sort_by(|a, b| order(a).cmp(&order(b)).then(a.1.total_cmp(&b.1)));
@@ -734,7 +971,7 @@ fn properties(ui: &mut Ui, app: &App) {
     });
     let mut facts = vec![("ID", id.to_string())];
     let geometry = document.scene.geometry(id.body());
-    match (id, geometry) {
+    match (id, if let Id::Cut(b, _) = id { document.scene.outline.get(&b).map(|o| &o.1) } else { geometry }) {
         (Id::Face(_, f), Some(g)) => {
             let face = &g.faces()[f as usize];
             facts.push(("Kind", FACE_KINDS.get(face.kind as usize).unwrap_or(&"").to_string()));
@@ -742,7 +979,7 @@ fn properties(ui: &mut Ui, app: &App) {
                 facts.push(("Problem", "could not be displayed correctly".into()));
             }
         }
-        (Id::Edge(_, e), Some(g)) => {
+        (Id::Edge(_, e) | Id::Cut(_, e), Some(g)) => {
             let edge = &g.edges()[e as usize];
             facts.push(("Kind", EDGE_KINDS.get(edge.kind as usize).unwrap_or(&"").to_string()));
         }
@@ -855,6 +1092,26 @@ mod tests {
             std::fs::write(folder.join(format!("app-{name}.png")), skimview_core::render::png(&image).unwrap()).unwrap();
         }
 
+        /// As the window does it after the panels.
+        fn draws(&mut self) {
+            let view = self.app.view();
+            self.renderer.draw(&mut self.app.document.as_mut().unwrap().scene, &view).unwrap();
+            self.app.trace();
+        }
+
+        /// What is written to the right of a name.
+        fn value(&self, name: &str) -> (String, Pos2) {
+            let name = self.find(name).unwrap_or_else(|| panic!("no {name} in {:?}", self.seen));
+            let right = self.seen.iter().filter(|(_, at)| (at.y - name.y).abs() < 3. && at.x > name.x);
+            right.min_by(|a, b| a.1.x.total_cmp(&b.1.x)).unwrap().clone()
+        }
+
+        fn types(&mut self, name: &str, text: &str) {
+            self.click(self.value(name).1, PointerButton::Primary);
+            self.sees(vec![Event::Text(text.into())]);
+            self.key(K::Enter, Modifiers::NONE);
+        }
+
         fn find(&self, text: &str) -> Option<Pos2> {
             self.seen.iter().find(|(t, _)| t == text).map(|t| t.1)
         }
@@ -900,7 +1157,9 @@ mod tests {
         let mut model = Person::new("nested_boxes");
         let mut measuring = Person::new("nested_boxes");
         measuring.key(K::M, Modifiers::NONE);
-        for (name, me) in [("empty", &mut empty), ("model", &mut model), ("measuring", &mut measuring)] {
+        let mut cut = Person::new("nested_boxes");
+        cut.choose("Section");
+        for (name, me) in [("empty", &mut empty), ("model", &mut model), ("measuring", &mut measuring), ("cut", &mut cut)] {
             (0..20).for_each(|_| me.sees(Vec::new()));
             assert_eq!(me.again, std::time::Duration::MAX, "{name}: {:?}", me.ctx.repaint_causes());
         }
@@ -987,6 +1246,166 @@ mod tests {
         assert!(me.find("X size").is_none());
     }
 
+    #[test]
+    fn small_bodies_are_not_covered_by_the_lines_of_their_cut() {
+        let mut me = Person::new("nested_boxes"); // 60 mm around the origin
+        let corners = me.app.document.as_ref().unwrap().scene.points(&[Id::Body(0)]);
+        assert!(corners[0].distance(corners[7]) > 100., "the first and the last are opposite: {corners:?}");
+        assert_eq!(strength(&me.app, &corners), 1.);
+        me.app.camera.height = 60. * 3f64.sqrt() * f64::from(me.app.place[3]) / 28.; // 28 pixels across
+        assert!((strength(&me.app, &corners) - 0.5).abs() < 1e-3);
+        me.app.camera.height *= 4.;
+        assert_eq!(strength(&me.app, &corners), 0., "too small");
+        me.app.home();
+        me.sees(Vec::new());
+        assert_eq!(strength(&me.app, &corners), 1.);
+        me.app.camera.target += me.app.camera.axes.x_axis * 1000.;
+        assert_eq!(strength(&me.app, &corners), 0., "outside the window");
+    }
+
+    #[test]
+    fn lines_keep_their_shape_without_the_points_nobody_sees() {
+        let me = Person::new("nested_boxes"); // 60 mm around the origin
+        let circle: Vec<DVec3> = (0..=1000).map(|i| DQuat::from_rotation_z(f64::from(i) / 1000. * TAU) * dvec3(5., 0., 0.)).collect();
+        let (all, some) = (circle.iter().map(|&p| at(&me, p)).collect::<Vec<_>>(), on_screen(&me.app, &circle));
+        assert!(some.len() < 200 && some[0] == all[0] && some.last() == all.last(), "{} points", some.len());
+        let near = |p: &Pos2| some.windows(2).map(|s| s[0].lerp(s[1], ((*p - s[0]).dot(s[1] - s[0]) / (s[1] - s[0]).length_sq().max(1e-9)).clamp(0., 1.)).distance(*p)).fold(f32::INFINITY, f32::min);
+        assert!(all.iter().map(near).fold(0., f32::max) < 0.2, "in pixels");
+        assert_eq!(on_screen(&me.app, &[DVec3::ZERO, DVec3::X * 1e-6]).len(), 2, "a short line is still a line");
+    }
+
+    #[test]
+    fn nothing_invisible_is_in_the_way() {
+        let mut me = Person::new("nested_boxes");
+        me.app.keep_cube = true;
+        me.choose("Section");
+        for name in ["Views", "Turn", "Front"] {
+            let camera = me.app.camera;
+            let beside = me.find(name).unwrap() - vec2(60., 0.);
+            me.drag(beside, beside - vec2(40., 0.), PointerButton::Primary);
+            assert!(me.app.camera != camera, "left of {name}, at {beside}");
+            me.app.look(camera);
+            me.sees(Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_section_is_moved_and_turned_by_its_handles() {
+        let mut me = Person::new("nested_boxes"); // 60 mm around the origin
+        let plane = |me: &Person| { let s = me.app.section.unwrap(); (s.normal(), s.offset) };
+        me.choose("Section");
+        assert_eq!(plane(&me), (DVec3::Z, 0.));
+        assert!(me.app.section.unwrap().ghost && me.find("Offset").is_some(), "{:?}", me.seen);
+        let handles = |me: &Person| grips(&me.app, &me.app.section.unwrap(), None).map(|(_, line)| line);
+
+        // The arrow follows the pointer, whatever is behind it, and the camera stays.
+        let camera = me.app.camera;
+        let tip = at(&me, handles(&me)[0][1]);
+        let goal = at(&me, handles(&me)[0][1] + DVec3::Z * 12.);
+        me.drag(tip, goal, PointerButton::Primary);
+        let (normal, offset) = plane(&me);
+        assert!(normal == DVec3::Z && (offset - 12.).abs() < 0.2, "{offset}");
+        assert!(me.app.camera == camera && me.app.selection.is_empty());
+        // With every tool, as they are what is under the pointer.
+        me.app.use_tool(Tool::Pan);
+        me.drag(at(&me, handles(&me)[0][1]), at(&me, handles(&me)[0][1] - DVec3::Z * 12.), PointerButton::Primary);
+        assert!(me.app.camera == camera && plane(&me).1.abs() < 0.4, "{:?}", plane(&me));
+        me.app.use_tool(Tool::Select);
+        me.app.cut(Section::new(DVec3::Z, offset));
+        // Beside the handles, dragging turns the camera as always.
+        me.drag(pos2(300., 60.), pos2(340., 60.), PointerButton::Primary);
+        assert!(me.app.camera != camera && plane(&me) == (normal, offset));
+        me.app.look(camera);
+        me.sees(Vec::new());
+
+        // A point of a ring follows the pointer too. The plane turns around its middle.
+        for ring in [1, 2] {
+            // 15 degrees, where the ring runs across the view and not toward the viewer.
+            let line = &handles(&me)[ring];
+            let across = |i: &usize| at(&me, line[*i]).distance(at(&me, line[*i + 2]));
+            let i = (0..46).max_by(|a, b| across(a).total_cmp(&across(b))).unwrap();
+            let (from, to) = (line[i], line[i + 2]);
+            let (before, _) = plane(&me);
+            me.drag(at(&me, from), at(&me, to), PointerButton::Primary);
+            let (after, _) = plane(&me);
+            let angle = before.angle_between(after).to_degrees();
+            assert!((10. ..20.).contains(&angle), "ring {ring}: {angle}");
+            let middle = dvec3(0., 0., offset);
+            assert!(me.app.section.unwrap().above(middle).abs() < 1., "{:?}", plane(&me));
+        }
+
+        // An arrow that points at the viewer goes up and down with the mouse.
+        me.app.look(Camera::named("front").unwrap());
+        me.sees(Vec::new());
+        me.choose("Y");
+        assert_eq!(plane(&me), (DVec3::NEG_Y, 0.));
+        me.drag(at(&me, DVec3::ZERO), at(&me, DVec3::Z * 9.), PointerButton::Primary);
+        assert!((plane(&me).1 - 9.).abs() < 0.2, "{:?}", plane(&me));
+        me.choose("Section");
+        assert!(me.app.section.is_none() && me.find("Offset").is_none());
+    }
+
+    #[test]
+    fn a_section_by_numbers_and_buttons() {
+        let mut me = Person::new("nested_boxes");
+        let plane = |me: &Person| { let s = me.app.section.unwrap(); (s.normal(), s.offset) };
+        me.choose("Section");
+        me.types("Offset", "12.5");
+        assert_eq!(plane(&me), (DVec3::Z, 12.5));
+        me.types("Offset", "nan");
+        assert_eq!(plane(&me), (DVec3::Z, 12.5));
+        me.types("Offset", "0");
+        me.types("Tilt", "0");
+        me.types("Turn", "90");
+        assert_eq!(plane(&me), (DVec3::Y, 0.));
+        me.choose("Flip");
+        assert_eq!(plane(&me), (DVec3::NEG_Y, 0.));
+        assert_eq!(me.value("Turn").0, "-90.0");
+        me.choose("X");
+        assert_eq!(plane(&me).0, DVec3::X, "the side toward the viewer goes");
+        me.choose("in");
+        me.types("Offset", "1");
+        assert_eq!(plane(&me), (DVec3::X, 25.4));
+        me.choose("Ghost");
+        assert!(!me.app.section.unwrap().ghost && plane(&me).1 == 25.4);
+        me.choose("Reset");
+        assert_eq!((plane(&me), me.app.section.unwrap().ghost), ((DVec3::Z, 0.), false));
+    }
+
+    #[test]
+    fn a_section_goes_where_a_face_is_clicked() {
+        let mut me = Person::new("cylinder"); // radius 5, from z = 0 to 20
+        me.app.look(Camera::named("front").unwrap());
+        me.sees(Vec::new());
+        me.choose("Section");
+        me.app.cut(me.app.section.map(|s| s.turned(dvec3(0., 0., 1.), DVec3::ZERO)).map(|mut s| { s.offset = 15.; s }));
+        me.choose("Align to a face");
+        assert!(me.find("Click a flat face, or a round one to cut through its axis").is_some());
+        me.click(at(&me, dvec3(2., 0., 5.)), PointerButton::Primary);
+        let section = me.app.section.unwrap();
+        assert!(section.normal().distance(DVec3::NEG_Y) < 1e-9 && section.offset.abs() < 1e-9, "{section:?}");
+        assert_eq!((me.app.tool, me.app.selection.len()), (Tool::Select, 0));
+
+        me.app.cut(None);
+        me.app.look(Camera::named("top").unwrap());
+        me.app.use_tool(Tool::Align);
+        me.sees(Vec::new());
+        me.click(at(&me, dvec3(2., 1., 20.)), PointerButton::Primary);
+        let section = me.app.section.unwrap();
+        assert!(section.normal() == DVec3::Z && (section.offset - 20.).abs() < 1e-9, "{section:?}");
+        // The cut itself is no face.
+        me.app.cut(Section::new(DVec3::Z, 7.));
+        me.app.use_tool(Tool::Align);
+        me.click(at(&me, dvec3(2., 1., 7.)), PointerButton::Primary);
+        assert!(me.app.error.is_some() && me.app.section == Section::new(DVec3::Z, 7.));
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((me.app.tool, me.asked), (Tool::Select, None));
+        // Without a section there is nothing to align, and the next click must not bring it back.
+        me.choose("Align to a face");
+        me.choose("Section");
+        assert_eq!((me.app.section, me.app.tool), (None, Tool::Select));
+    }
+
     /// From a click to the kernel and back, with a real file. Run by `just test-safety`.
     #[test]
     #[ignore = "needs the kernel"]
@@ -1019,6 +1438,55 @@ mod tests {
         assert_eq!(me.app.measurement.problem, None);
         assert!((me.app.measurement.values[0].amount - 5.).abs() < 1e-6 && me.find("5 mm").is_some(), "{:?}", me.seen);
         me.photo("measure-kernel");
+
+        // The exact lines of a cut, from the kernel to the measurement.
+        me.app.open(project.join("benchmarks/generated/cylinder.step")); // radius 5, from z = 0 to 20
+        until(&mut me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with("cylinder.step")));
+        me.app.use_tool(Tool::Select);
+        me.app.look(Camera::named("top").unwrap());
+        me.sees(Vec::new());
+        me.choose("Section");
+        me.draws();
+        let lines = |app: &App| app.document.as_ref().unwrap().scene.outline.len();
+        until(&mut me, &|app| lines(app) == 1);
+        me.sees(Vec::new());
+        me.click(at(&me, dvec3(5., 0., 10.)), PointerButton::Primary);
+        assert_eq!(me.app.selection, [Id::Cut(0, 0)]);
+        assert!(me.find("Edge of the cut").is_some() && me.find("31.416 mm").is_some() && me.find("circle").is_some(), "{:?}", me.seen);
+        me.app.use_tool(Tool::Measure);
+        me.sees(Vec::new());
+        me.click(at(&me, dvec3(0., 0., 10.)), PointerButton::Primary);
+        assert_eq!(me.app.measurement.items, [Item::Spot(Id::Cut(0, 0), Spot::Center)], "the upper circle is cut away");
+        me.click(at(&me, dvec3(5., 0., 10.)), PointerButton::Primary);
+        me.photo("section-measure");
+        // The same plane is not asked for twice, and another one takes everything along that belonged to the first.
+        me.draws();
+        assert!(lines(&me.app) == 1 && me.app.untraced.is_none());
+        me.app.cut(me.app.section.map(|s| s.turned(dvec3(0., 0.6, 0.8), DVec3::ZERO)));
+        assert_eq!((lines(&me.app), me.app.selection.len(), me.app.measurement.items.len()), (0, 0, 0));
+        me.draws();
+        until(&mut me, &|app| lines(app) == 1);
+
+        // Equal copies are asked for once, and what was hidden gets its lines when it is shown.
+        me.app.open(project.join("benchmarks/generated/nested_assembly_colors.step"));
+        until(&mut me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with("nested_assembly_colors.step")));
+        me.app.use_tool(Tool::Select);
+        me.app.cut(me.app.across(DVec3::Z));
+        me.draws();
+        let cuts = |app: &App| app.document.as_ref().unwrap().scene.cuts().0;
+        let Id::Body(first) = cuts(&me.app)[0] else { panic!() };
+        me.app.set_hidden(first..first + 1, true);
+        me.draws();
+        let count = cuts(&me.app).len();
+        assert!(count > 0);
+        until(&mut me, &|app| lines(app) == count);
+        me.app.set_hidden(first..first + 1, false);
+        me.draws();
+        until(&mut me, &|app| lines(app) == count + 1);
+        let section = me.app.section.unwrap();
+        for (body, lines) in cut_lines(&me.app).map(|(id, points, _)| (id.body(), points)).collect::<Vec<_>>() {
+            assert!(lines.iter().all(|p| section.above(*p).abs() < 1e-4), "b{}: {lines:?}", body + 1);
+        }
     }
 
     #[test]
@@ -1102,6 +1570,15 @@ mod tests {
         me.app.measure(ends.to_vec());
         me.photo("measure-points");
         me.app.use_tool(Tool::Select);
+        me.app.fit();
+        me.sees(Vec::new());
+        me.choose("Section");
+        me.photo("section");
+        me.app.cut(Section::new([1., -1., 0.5], 3.).map(|s| s.with_ghost(true)));
+        me.app.use_tool(Tool::Align);
+        me.photo("section-turned");
+        me.app.use_tool(Tool::Select);
+        me.app.cut(None);
         me.app.error = Some("The file is damaged: it ends too early.".into());
         me.app.document.as_mut().unwrap().failed_faces = 3;
         me.photo("notes");

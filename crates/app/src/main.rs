@@ -147,7 +147,8 @@ impl Main {
         };
         // The panels come in any case, to say what went wrong.
         let shown = screen.present(size, picture.as_ref().map(|p| (p, app.place[0], app.place[1])), &panels, output.pixels_per_point);
-        if drawn.is_err() {
+        let good = drawn.is_ok();
+        if !good {
             open.window.request_redraw();
         }
         if let Err(error) = drawn.and(shown) {
@@ -161,6 +162,9 @@ impl Main {
             }
         }
         open.screen = Some(screen);
+        if good && !ctx.input(|i| i.pointer.any_down()) {
+            app.trace();
+        }
         open.name(app);
 
         match output.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay) {

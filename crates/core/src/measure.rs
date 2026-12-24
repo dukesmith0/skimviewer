@@ -2,8 +2,9 @@
 //! curved or trimmed shapes: that is worked out by the kernel, from the exact geometry beside the cache.
 
 use crate::load::{self, Event, Kernel};
-use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
+use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_REVERSED, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
 use crate::render::Scene;
+use crate::section::Section;
 use crate::shot;
 use glam::{DAffine3, DVec3};
 use serde_json::{Value as Json, json};
@@ -119,6 +120,7 @@ pub struct Value {
 enum Form {
     Point(DVec3),
     Axis(DVec3, DVec3),
+    /// The direction points out of the material.
     Plane(DVec3, DVec3),
 }
 
@@ -156,9 +158,10 @@ impl Placed<'_> {
         match id {
             Id::Body(_) => None,
             Id::Face(_, i) => {
-                let Face { kind, origin, axis, .. } = self.geometry.faces()[i as usize];
+                let Face { kind, origin, axis, flags, .. } = self.geometry.faces()[i as usize];
+                let outward = if flags & FACE_REVERSED != 0 { -1. } else { 1. };
                 match FACE_KINDS[kind as usize] {
-                    "plane" => Some(Form::Plane(self.point(origin), self.direction(axis))),
+                    "plane" => Some(Form::Plane(self.point(origin), self.direction(axis) * outward)),
                     "cylinder" | "cone" | "torus" => Some(Form::Axis(self.point(origin), self.direction(axis))),
                     "sphere" => Some(Form::Point(self.point(origin))),
                     _ => None,
@@ -279,6 +282,19 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
         }
     }
     Ok(out)
+}
+
+/// The plane that a flat face lies in, or one through the axis of a round face, which then looks toward the viewer.
+pub fn along(model: &Model, scene: &Scene, id: Id, toward_viewer: DVec3) -> Result<Section, String> {
+    let found = match placed(model, scene, id)?.form(id) {
+        Some(Form::Plane(p, n)) => Section::at(n, p),
+        Some(Form::Axis(p, d)) => {
+            let across = toward_viewer - d * toward_viewer.dot(d);
+            Section::at(if across.length() > 1e-6 { across } else { d.any_orthogonal_vector() }, p)
+        }
+        _ => None,
+    };
+    found.ok_or_else(|| format!("{id} is neither flat nor around an axis"))
 }
 
 pub struct Two {
@@ -410,7 +426,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
             Id::Edge(..) | Id::Cut(..) => {}
         }
         if part.basis(id) == Basis::Fitted {
-            return Err(triangles());
+            return Err(if let Id::Cut(..) = id { format!("{id} is only known from point to point, so there is no exact distance to it") } else { triangles() });
         }
         let body = scene.instances[id.body() as usize].body;
         let name = match id {
@@ -512,10 +528,8 @@ pub fn describe(model: &Model, scene: &Scene, id: Id) -> Result<Json, String> {
             out["area_basis"] = value.basis.name().into(); // the area is the only one that can be less exact than the rest
         }
     }
-    // The direction out of the material.
-    let out_of = if face.flags & crate::model::FACE_REVERSED != 0 { -1. } else { 1. };
     match part.form(id) {
-        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (json!(p.to_array()), json!((n * out_of).to_array())),
+        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (json!(p.to_array()), json!(n.to_array())),
         Some(Form::Axis(p, d)) => (out["axis_point"], out["axis"]) = (json!(p.to_array()), json!(d.to_array())),
         Some(Form::Point(p)) => out["center"] = json!(p.to_array()),
         None => {}

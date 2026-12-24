@@ -9,11 +9,14 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | 2. MCP server, labels, contact sheet | done |
 | 3. App window | done |
 | 4. Measuring | done |
-| 5. Section view | drafts only, on the branch `step-5-section` |
+| 5. Section view | done |
+| 5b. Speed experiments (added by the owner on 2026-12-24) | prototypes measured. Two won and have to be confirmed: mimalloc, and hidden bodies last. The others lost, see `docs/perf.md` |
 | 6. STL, export, preferences | |
+| 6a. Analysis in the CLI and MCP (added by the owner on 2026-12-24) | |
 | 6b. Explorer thumbnails (added by the owner on 2026-12-23) | |
-| 6c. Icons, light and dark themes (added by the owner on 2026-12-24, for later) | |
+| 6c. Icons, light and dark themes (added by the owner on 2026-12-24). The icon files are complete now | |
 | 7. Installer, file types, README, draft release | |
+| After 7: comparison with F3D, Foxtrot, Papa's Best STL Viewer and Ottogeo (added by the owner on 2026-12-24) | first numbers for Ottogeo in `docs/benchmarks.md` |
 
 ## Resume here
 
@@ -25,6 +28,7 @@ Read `docs/HANDOFF.md` first. It has the next action, the branches and what is h
 - The app: opens files by dialog, drop or command line, shows bodies while they load, tree, properties, isolate, hide, transparent, views, and leafing through a folder
 - Measuring in the app (button or M), with `skimview measure` and `skimview faces`, and over MCP. Every number says whether it is exact, recognized from a spline, or fitted to triangles
 - `skimview mcp`, with the tools `render`, `inspect`, `find_faces` and `measure`. The real Claude Code, given only this server, described an assembly correctly: bodies, colors, places, size and a face ID
+- The section view: any plane, in the app, with `--section` and over MCP. Cuts are filled and hatched for each body, and can be measured in the app
 - All 33 NIST files and all 6 speed files open and match the reviewed values. Every render was looked at
 - A kernel that crashes, hangs, lies, runs out of memory or is killed gives a readable error and leaves nothing in the cache
 
@@ -39,6 +43,7 @@ Release build on the owner's PC, with other programs running. `docs/perf.md` has
 | CLI render of a cached file | under 300 ms | 158 to 250 ms | met |
 | Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 1.05 s (`KR600`) and 1.28 s (`RC_Buggy`), a quick version of all of them 0.1 s later. Reading the text alone takes OCCT 0.7 to 0.9 s, on one core | **missed** by 0.1 and 0.3 s |
 | MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
+| Dragging a section | 60 pictures a second, 16.7 ms each | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
 | Processor use when nothing happens | none | 0.0 % | met |
 | Lengths | 1e-6 mm | plane, cylinder, circle and trimmed faces match | met |
 
@@ -79,11 +84,28 @@ Two findings changed the picture:
 | Out of memory, the kernel stops at once instead of cleaning up | Cleaning up can need memory. Windows' heap then waited for itself forever, until the time limit |
 | A model whose exact shapes are missing from the cache is read again | It could be shown, but not measured |
 | Cache files (`.skim`) can be opened directly | The fast tests use this, so that they never start the kernel |
+| The side that a section's normal points to is cut away | `--section 0,0,1,25` removes everything above z = 25 |
+| A new section goes through the middle, across the axis that points most toward the viewer. X, Y and Z do the same for one axis | One sees the cut at once, and not its back |
+| The angles of a section are "Turn" (around Z) and "Tilt" (up from level) | Two numbers are enough for every direction |
+| A body whose surface has holes is cut but not filled, and the app, the CLI and MCP say which ones | Filling it would draw garbage. In `KR600` that is 8 of 60 shapes: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed |
+| The exact lines of a cut are asked for when the mouse button is up. They can be clicked and measured only while the cut faces the viewer | From behind, the model hides them |
+| MCP gets seven tools: inspect, find, measure, section, check, render and diff. `export` stays in the app and the CLI. `info` becomes `inspect`, and `faces` becomes `find` | The owner's limit is seven, and approved these on 2026-12-24 |
+| No faces and no radii on STL files. A mesh is one body with one surface, with its sharp and open edges | The owner, on 2026-12-24: not necessary, and no time should go into it |
+| The CLI and MCP never assume a unit for an STL. The app assumes mm and says so | Approved by the owner on 2026-12-24 |
+| Quality comes before speed: an experiment that loses a face, moves an ID or changes a measured value is dropped, however fast it is | The owner, on 2026-12-24: meet the speed targets, but be wary of what it does to quality |
+| Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture. Comes with Step 6a, today both use 1024 |
+| A spline recognized as a cylinder, plane and so on counts as "fitted" in the replies, with its largest deviation. What the app calls "about" is "sampled" | The owner's three marks are exact, sampled and fitted. Recognized shapes are within 0.0001 mm, but not exact |
+| The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
 
 ## Missed or open
 
+- Compared with other programs so far: the quality of Ottogeo's answers, and the tokens of one kind of answer. Everything else comes after Step 7, as the owner decided. `docs/benchmarks.md` has the state
+- **`inspect` is far too long for an AI on real assemblies:** 9,365 tokens for the first 50 bodies of `KR600`, 12,024 for `RC_Buggy`. Step 6a makes it a summary under 2 KB
+- Sizes over MCP are up to 0.0000002 mm too large, such as 50.0000002 for a ring of 50 mm. That is within the promised 1e-6 mm, but costs tokens and looks odd. Round it in Step 6a
 - The first body of a new large file takes 1.1 to 1.3 s instead of 1. Reading and building the shapes takes nearly all of that. The second time, the file is there in 0.2 s
 - An MCP picture of 10,000 bodies with face labels takes 60 ms instead of 50. It was 560 ms. Both extra ideas (remember text sizes, look up free places in a grid) are used
+- The design asks for more than the CLI and MCP do today: seven tools, the file hash and the failed faces in every reply, 512 px images, volume and center of mass. That is Step 6a
+- Bodies that the file hides are not built last yet. The prototype won, and goes in with Step 5b
 - `plate_5000_holes` does not finish. The time limit stops it cleanly, as DESIGN.md expects
 - `KR600` has 60 bodies here and 61 in DESIGN.md, with the same 4,123 faces. The file itself lists 60 solids, so 60 is right
 - `KR600` has 8 faces that cannot be displayed, all under 1.6 mm. DESIGN.md expected 10

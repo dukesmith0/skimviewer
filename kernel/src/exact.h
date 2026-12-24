@@ -10,5 +10,6 @@
 // Or "c3.5:0,0,1,10", which is line 5 of the outline where the plane z = 10 cuts body 3.
 std::string distance(const std::filesystem::path& exact, const std::wstring& first, const std::wstring& second, const std::wstring& place);
 
-// Sends the outline of each cut, written "3:0,0,1,10". The numbers of the lines are the same every time.
+// Sends the outline of each cut, written "3:0,0,1,10". The numbers of the lines are the same every time. An outline is
+// empty if the plane is beside the body. If it could not be worked out, it is empty and not at the fine stage.
 void outlines(const std::filesystem::path& exact, const std::vector<std::wstring>& cuts);

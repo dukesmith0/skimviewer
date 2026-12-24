@@ -286,6 +286,27 @@ class Distances(unittest.TestCase):
                 self.assertIn(b"error:", run.stderr)
         self.assertEqual(subprocess.run([KERNEL, "measure", block, "b0", "b0", "1,2"], capture_output=True).returncode, 2)
 
+    def test_bad_cuts(self):
+        """A cut that makes no sense has no lines, and the others are still answered."""
+        block = self.exact("block")
+        cut = lambda exact, *cuts: subprocess.run([KERNEL, "section", exact, *cuts], capture_output=True, timeout=60)
+        good = cut(block, "0:0,0,1,5")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        for bad in ("", "0", "0:", "x:0,0,1,5", "99:0,0,1,5", "-1:0,0,1,5", "0:0,0,1", "0:0,0,0,5", "0:nan,0,1,5", "0:0,0,1,nan", "0:0,0,1,inf", "0:0,0,1,1e300"):
+            with self.subTest(bad):
+                run = cut(block, bad, "0:0,0,1,5")
+                self.assertIn(run.returncode, (0, 2), run)
+                if run.returncode == 0:
+                    self.assertGreater(len(run.stdout), len(good.stdout), "both cuts have an answer")
+                else:
+                    self.assertIn(b"error:", run.stderr)
+        broken = self.dir / "broken.brep"
+        broken.write_bytes(block.read_bytes()[:500])
+        for file in (self.dir / "missing.brep", broken, MODELS / "block.step"):
+            run = cut(file, "0:0,0,1,5")
+            self.assertEqual((run.returncode, run.stdout), (2, b""), run)
+            self.assertIn(b"error:", run.stderr)
+
 
 class BadInput(unittest.TestCase):
     def setUp(self):

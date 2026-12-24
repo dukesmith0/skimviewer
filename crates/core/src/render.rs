@@ -5,7 +5,7 @@ use crate::model::{Geometry, Id, Instance, Model, Structure};
 use crate::section::{self, Section};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{DMat3, DVec2, DVec3, Mat4};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::slice;
 use std::sync::Arc;
@@ -421,7 +421,7 @@ impl Scene {
                     }
                 }
                 Id::Edge(_, e) | Id::Cut(_, e) => {
-                    let g = if let (Id::Cut(b, _), Some((_, outline))) = (id, self.outline.get(&id.body())) { let _ = b; outline } else { g };
+                    let Some(g) = (if let Id::Cut(b, _) = id { self.outline.get(b).map(|o| &o.1) } else { Some(g) }) else { continue };
                     let Some(edge) = g.edges().get(e as usize) else { continue };
                     for p in &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize] {
                         add(g.origin() + DVec3::from(p.map(f64::from)));
@@ -820,6 +820,7 @@ impl Renderer {
         let mut found: Vec<_> = groups.into_iter().zip(found).collect();
         found.sort_by_key(|(group, (i, _))| (*group, scene.instances[*i as usize].body));
         let mut caps = Vec::with_capacity(found.len());
+        let highlighted: HashSet<Id> = scene.show.highlighted.iter().copied().collect();
         let mut parts: Vec<(Vec<Run>, Range<u32>)> = Vec::new();
         for (at, &(group, (i, [low, high]))) in (0..).zip(&found) {
             let instance = &scene.instances[i as usize];
@@ -830,7 +831,7 @@ impl Renderer {
                 across: to_f32(axes[0] * (high.x - low.x)),
                 id: i,
                 up: to_f32(axes[1] * (high.y - low.y)),
-                highlighted: scene.show.highlighted.contains(&Id::Body(i)).into(),
+                highlighted: highlighted.contains(&Id::Body(i)).into(),
             });
             if at == 0 || group != found[at as usize - 1].0 {
                 parts.push((Vec::new(), at..at));

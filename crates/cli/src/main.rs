@@ -9,7 +9,7 @@ use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{self, Image, Renderer, Scene, Style};
-use skimview_core::section::Section;
+use skimview_core::section::{self, Section};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::load;
 use std::io::Write;
@@ -240,10 +240,19 @@ fn picture(args: &Picture, shot: Shot, json: bool, draw: impl FnOnce(&mut Render
     if json {
         facts["image"] = json!(args.output.to_string_lossy());
         print_json(&facts)?;
-    } else if let Some(hidden) = facts["hidden_in_file"].as_array().filter(|h| !h.is_empty() && args.isolate.is_empty()) {
-        eprintln!("note: {} bodies are hidden in the file and were left out. Show them with --isolate", hidden.len());
+    } else {
+        notes(&facts, args.isolate.is_empty()).iter().for_each(|note| eprintln!("{note}"));
     }
     Ok(())
+}
+
+/// What the picture does not show, for people who did not ask for the JSON.
+fn notes(facts: &Value, all: bool) -> Vec<String> {
+    let count = |list: &Value| list.as_array().map_or(0, Vec::len);
+    let hidden = Some(count(&facts["hidden_in_file"])).filter(|n| *n > 0 && all);
+    let hidden = hidden.map(|n| format!("note: {n} bodies are hidden in the file and were left out. Show them with --isolate"));
+    let open = section::left_open(count(&facts["section"]["left_open"])).map(|text| format!("warning: {text}"));
+    hidden.into_iter().chain(open).collect()
 }
 
 fn faces(file: &Path, filter: Filter, json: bool) -> Result<(), String> {
@@ -334,6 +343,10 @@ mod tests {
             "render a.step -o a.png --size 9999999x1",
             "render a.step -o a.png --camera 0,91",
             "render a.step -o a.png --hide 3",
+            "render a.step -o a.png --section 0,0,1",
+            "render a.step -o a.png --section 0,0,0,5",
+            "render a.step -o a.png --section 0,0,1,nan",
+            "render a.step -o a.png --section z,5",
             "measure a.step",
             "measure a.step b1.v3",
             "faces a.step --type hole",
@@ -343,7 +356,15 @@ mod tests {
             let error = Cli::try_parse_from(["skimview"].into_iter().chain(bad.split(' '))).err().expect(bad);
             assert_eq!(error.exit_code(), 2, "{bad}");
         }
-        assert!(Cli::try_parse_from("skimview render a.step -o a.png --camera -30,20 --hide b3".split(' ')).is_ok());
+        assert!(Cli::try_parse_from("skimview render a.step -o a.png --camera -30,20 --hide b3 --section -1,0,0,-5".split(' ')).is_ok());
+    }
+
+    #[test]
+    fn what_a_picture_leaves_out_is_said() {
+        let facts = json!({ "hidden_in_file": ["b4", "b7"], "section": { "left_open": ["b2"] } });
+        assert_eq!(notes(&facts, true).len(), 2);
+        assert_eq!(notes(&facts, false), ["warning: 1 body has holes in its surface, so its cut is not filled"]);
+        assert!(notes(&json!({ "hidden_in_file": [] }), true).is_empty());
     }
 
     #[test]

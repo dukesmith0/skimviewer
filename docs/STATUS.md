@@ -5,7 +5,7 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 | Step | State |
 |---|---|
 | 0. Kernel and timing | done |
-| 1. Cache, renderer, CLI `render` and `info` | built and tested, not reviewed or merged yet |
+| 1. Cache, renderer, CLI `render` and `info` | built and tested, half reviewed, not merged |
 | 2. MCP server | started |
 | 3. App window | |
 | 4. Measuring | |
@@ -18,8 +18,9 @@ Where the work is, what was decided without asking, and what was missed. `docs/p
 
 Everything is on the branch `step-0-kernel`. `main` still has only the first commit.
 
-1. Code review and Ponytail review of `git diff main..cf3c4b8`. They were started and stopped before they reported. Fix what they find, then merge and push
-2. Step 2, by the plan in `docs/superpowers/plans/2026-12-24-step-2-mcp-server.md`:
+1. Fix the findings in `docs/review-step-1.md`. Number 4 can overwrite the user's CAD file
+2. Review the other half of `git diff main..cf3c4b8`: kernel, loader and cache. That review was stopped before it reported. The Ponytail review has not been done either. Then merge and push
+3. Step 2, by the plan in `docs/superpowers/plans/2026-12-24-step-2-mcp-server.md`:
    - `crates/core/src/annotate.rs` (labels) is written and its 5 tests pass. Nothing uses it yet
    - `crates/cli/src/mcp.rs` is a first draft that has never been compiled and is not part of the build. It expects `Labels` and `envelope` in `shot::Shot`, a body range in `shot::info`, and `Renderer::lost`, none of which exist yet
    - Do not turn on rmcp's `transport-io` feature: it brings in tokio's networking. The draft passes standard input and output itself, which needs tokio's `rt` and `io-std` and the `base64` crate

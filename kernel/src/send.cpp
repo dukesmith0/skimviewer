@@ -4,6 +4,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -336,10 +337,11 @@ std::vector<char> pack(int index, const Body& body, Stage stage) {
   return assemble(index, stage, faces, edges, points, normals, edge_points, indices, face_edges, body.box);
 }
 
-std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double allowed_error, Stage stage) {
+std::vector<char> pack(int index, const ShapeMap& lines, const std::vector<TopoDS_Face>& faces, const gp_Pln& plane, double allowed_error, Stage stage) {
   std::vector<EdgeRecord> edges;
   std::vector<gp_Pnt> points;
-  for (const TopoDS_Edge& line : lines) {
+  for (const TopoDS_Shape& shape : lines) {
+    const TopoDS_Edge line = TopoDS::Edge(shape);
     EdgeRecord record{};
     record.first_point = uint32_t(points.size());
     const BRepAdaptor_Curve curve(line);
@@ -351,7 +353,40 @@ std::vector<char> pack(int index, const std::vector<TopoDS_Edge>& lines, double 
     if (curve.GetType() >= GeomAbs_BezierCurve && !(record.flags & recognized)) record.flags |= approximate;
     edges.push_back(record);
   }
-  return assemble(index, stage, {}, edges, {}, {}, points, {}, {}, {});
+  std::vector<FaceRecord> records;
+  std::vector<gp_Pnt> corners;
+  std::vector<float> normals;
+  std::vector<uint32_t> indices, face_edges;
+  const gp_Dir up = plane.Axis().Direction();
+  for (const TopoDS_Face& face : faces) {
+    FaceRecord record{};
+    record.first_index = uint32_t(indices.size()), record.first_edge = uint32_t(face_edges.size());
+    fill(record, plane);
+    if (!attempt([&] { measure_area(face, GeomAbs_Plane, record); })) record.flags |= failed | bad_geometry, record.area = 0;
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next())
+      if (const int line = lines.FindIndex(it.Current())) {
+        face_edges.push_back(uint32_t(line - 1));
+        // Where a line is only close to the real one, so is the area.
+        if (edges[line - 1].flags & (approximate | recognized)) record.flags |= rough_area;
+      }
+    record.edge_count = uint32_t(face_edges.size()) - record.first_edge;
+    TopLoc_Location location;
+    occ::handle<Poly_Triangulation> mesh;
+    if (attempt([&] { BRepMesh_IncrementalMesh(face, allowed_error, false, 0.1); })) mesh = BRep_Tool::Triangulation(face, location);
+    const uint32_t first = uint32_t(corners.size());
+    for (int i = 1; !mesh.IsNull() && i <= mesh->NbNodes(); i++) {
+      corners.push_back(mesh->Node(i).Transformed(location.Transformation()));
+      normals.insert(normals.end(), {float(up.X()), float(up.Y()), float(up.Z())});
+    }
+    for (int i = 1; !mesh.IsNull() && i <= mesh->NbTriangles(); i++) {
+      int a, b, c;
+      mesh->Triangle(i).Get(a, b, c);
+      indices.insert(indices.end(), {first + a - 1, first + b - 1, first + c - 1});
+    }
+    record.index_count = uint32_t(indices.size()) - record.first_index;
+    records.push_back(record);
+  }
+  return assemble(index, stage, records, edges, corners, normals, points, indices, face_edges, {});
 }
 
 static std::string quoted(const std::string& s) {

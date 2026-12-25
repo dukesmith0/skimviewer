@@ -21,14 +21,6 @@ pub fn picture(kernel: &dyn Fn() -> Result<Kernel, String>, cache: &Cache, bytes
     camera.fit(points, 1.);
     // Without the graphics card, because starting its driver takes 80 ms and drawing without it only 10 to 40.
     let mut renderer = Renderer::new(true).map_err(|e| e.to_string())?;
-    let mut on = |background| {
-        let view = View { camera, width: size, height: size, style: Style::Solid, edges: true, palette: Palette { background: [background; 3], ..Default::default() }, scale: 1., floor: None, section: None };
-        renderer.draw(&mut scene, &view).and_then(|_| renderer.image()).map_err(|e| e.to_string())
-    };
-    // What shows more of a white background than of a black one is that much transparent.
-    let (mut black, white) = (on(0.)?, on(1.)?);
-    for (b, w) in black.rgba.as_chunks_mut::<4>().0.iter_mut().zip(white.rgba.as_chunks::<4>().0) {
-        b[3] = 255 - (0..3).map(|i| w[i].saturating_sub(b[i])).max().expect("three colors");
-    }
-    Ok(black)
+    let view = View { camera, width: size, height: size, style: Style::Solid, edges: true, palette: Palette::default(), scale: 1., floor: None, section: None, hovered: None, outline: true };
+    renderer.cut_out(&mut scene, &view).map_err(|e| e.to_string())
 }

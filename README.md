@@ -31,6 +31,7 @@ There is no release yet. Until then, [build it yourself](#build-it-yourself). It
 | `Middle drag, Shift + drag` | Pan |
 | `Wheel` | Zoom in and out where the pointer is |
 | `Click` | Select a face, an edge or a body |
+| `Click again` | Select the body it belongs to |
 | `Ctrl + click` | Select more, or less |
 | `Shift + click` | While measuring: exactly this point |
 | `Right click` | Hide, isolate and fit |
@@ -38,11 +39,13 @@ There is no release yet. Until then, [build it yourself](#build-it-yourself). It
 | Keyboard | |
 |---|---|
 | `Ctrl+O` | Open a file |
-| `← →` | Previous and next file in the folder |
+| `Ctrl+← →` | Previous and next file in the folder |
 | `F5` | Reload the file, and keep looking at the same place |
-| `Ctrl+C` | Copy the picture, or the text that is selected |
+| `Ctrl+C` | Copy the value or the text that is selected |
+| `Ctrl+Shift+C` | Copy the picture, at any time |
 | `4` | Home view |
 | `F` | Fit everything into the view |
+| `Shift+← → ↑ ↓` | Turn to the next view of the cube |
 | `M` | Measure |
 | `Shift+T` | Solid or transparent |
 | `Ctrl+Plus, Ctrl+Minus` | Larger and smaller text and buttons |
@@ -50,7 +53,7 @@ There is no release yet. Until then, [build it yourself](#build-it-yourself). It
 | `F1` | This list |
 | `Esc` | Put the tool away, or close the window |
 
-Preferences can let the middle button rotate instead of the left one, and turn the direction of the wheel around.
+Preferences can let the middle button rotate instead of the left one, turn the direction of the wheel around, and allow more than 60 frames a second.
 
 ## Command line
 

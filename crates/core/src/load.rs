@@ -81,7 +81,7 @@ pub fn hash(path: &Path) -> io::Result<String> {
 pub fn open(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
     let ends_in = |name| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(name));
     if ends_in(stl::EXTENSION) {
-        return open_stl(path, on);
+        return open_stl(path, preview, on);
     }
     if ends_in(cache::EXTENSION) {
         return Cache::load_file(path).map_err(|e| format!("cannot open {}: {e}", path.display()));
@@ -152,7 +152,8 @@ pub fn quickly(kernel: &dyn Fn() -> Result<Kernel, String>, cache: &Cache, bytes
 }
 
 /// Without the kernel, and without the cache, whose file would be larger than the STL.
-fn open_stl(path: &Path, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
+/// With `preview`, somebody looks at it. Then its triangles come once more in a better order, which takes a moment.
+fn open_stl(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, String> {
     let cannot = |e: &dyn std::fmt::Display| format!("cannot open {}: {e}", path.display());
     let mut send = |event| if on(event) { Ok(()) } else { Err(STOPPED.to_string()) };
     let mut file = File::open(path).map_err(|e| cannot(&e))?;
@@ -170,7 +171,13 @@ fn open_stl(path: &Path, on: &mut dyn FnMut(Event) -> bool) -> Result<Model, Str
     let body = mesh.body().map_err(|e| cannot(&e))?;
     (model.geometry[0], model.summary.unreadable) = (Some(body.clone()), mesh.unreadable);
     send(Event::Structure(model.structure.clone()))?;
-    send(Event::Body(body))?;
+    send(Event::Body(body.clone()))?;
+    drop(mesh);
+    // Without enough memory for it, the first version is still good.
+    if let (true, Ok(better)) = (preview, stl::tidy(&body)) {
+        model.geometry[0] = Some(better.clone());
+        send(Event::Body(better))?;
+    }
     Ok(model)
 }
 
@@ -246,7 +253,7 @@ fn answer(kernel: &Kernel, arguments: &[&OsStr], wanted: &mut dyn FnMut() -> boo
 }
 
 /// Lets the kernel work out where planes cut bodies. A cut is the body's number in the file, and the plane in the body's
-/// own coordinates. `take` gets the number of a cut and its outline, which has edges but no faces, and `None` in between.
+/// own coordinates. `take` gets the number of a cut and its outline, with the faces that the cut makes, and `None` in between.
 /// It returns whether to go on. If some cannot be worked out, the error at the end says how many.
 pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: &mut dyn FnMut(Option<(usize, Geometry)>) -> bool) -> Result<(), String> {
     const MOST: usize = 200; // a command line has an end
@@ -262,7 +269,7 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
                     let length = payload.len();
                     let outline = Geometry::parse(payload, 0..length)?;
                     let cut = outline.header.body as usize;
-                    if cut >= cuts.len() || !outline.faces().is_empty() {
+                    if cut >= cuts.len() {
                         return Err("an outline of nothing");
                     }
                     if outline.header.stage != model::FINE {

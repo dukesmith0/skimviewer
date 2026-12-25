@@ -119,7 +119,8 @@ The rules are the owner's.
 - Pure Rust. Never start the kernel process for an STL
 - Decide binary or text by checking the file size against the triangle count, never by whether the file starts with "solid"
 - Never trust the triangle count before allocating memory
-- Show the raw triangles. Merge vertices, find edges and check for holes only on request, and then in the background (the owner, 2026-12-24)
+- Show the raw triangles at once. The app then sorts them by place and shares their corners in the background, which only makes it faster to turn. The CLI and thumbnails skip that
+- Find edges and check for holes only on request, and then in the background (the owner, 2026-12-24)
 - Work out normals from the triangles, not the stored ones
 - Broken meshes still open. If their holes were looked for, a short note says "333 open edges". Triangles that cannot be read are always reported
 - STL has no units. The app assumes mm and says so. If the largest dimension is under 1, it suggests meters or inches, but never converts automatically. The CLI and MCP give numbers in "file units" until the caller names the unit
@@ -186,16 +187,19 @@ From an audit that the owner asked for on 2026-12-24. All of it is built, except
 | File | |
 |---|---|
 | Open… `Ctrl+O`, Open recent | With "Clear this list" at the end of the recent files. Drag and drop also opens a file |
-| Previous file `←`, Next file `→` | Entries for keys that nobody would discover |
+| Previous file `Ctrl+←`, Next file `Ctrl+→` | Entries for keys that nobody would discover. With Ctrl, so that no file changes by accident (the owner, 2026-12-24) |
 | Reload `F5` | While someone works on a part, they save it again and again. When the file on disk has changed, a note offers to reload. The camera, the section and the unit of an STL stay |
 | Export: STL…, this body as STL…, PNG… | One submenu |
-| Copy picture `Ctrl+C` | Pasting into a mail or a chat is what most exported pictures are for |
+| Copy picture `Ctrl+Shift+C` | Pasting into a mail or a chat is what most exported pictures are for. Works at any time, also with text selected, in a field or behind a dialog (the owner, 2026-12-24) |
 | Show in Explorer, Exit | |
 
 | Preferences | Only what stays the same from file to file |
 |---|---|
 | Theme: System, Light, Dark | |
 | Mouse buttons, scroll direction | |
+| Changing the view: Glide or Snap | Glide: the camera moves to the other view, faster and then slower, in 0.35 s. For the cube, Shift + arrows, Home, Fit and "Look straight at the cut" |
+| Frames a second, at most: 60 | From 10 to 240 (the owner, 2026-12-24) |
+| Copy picture: Only the model, or With the background | A PNG as large as the 3D view. Only the model: nothing behind it, and transparent there. With the background: also its color and the floor grid (the owner, 2026-12-24) |
 | Find edges and holes in STL files | Off. Only here, because it is about speed and not about looks |
 | Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | Step 7. The same switches as in the installer, see section 10 |
 | Cache: size, clear | |
@@ -215,8 +219,9 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 
 ### The window
 
-**Left sidebar (collapsible):**
-- Body tree: show, hide, isolate, select
+**Left sidebar (collapsible).** The file, its metadata and the body tree scroll together. What is selected is below them, always in view and as high as it needs to be, up to 45 % of the window. All facts are tables with every other row shaded; what is too long ends with "…" and shows all of it under the mouse (the owner, 2026-12-24).
+- Body tree: show, hide, isolate, select, expand all and collapse all
+- A click on a row of a table selects its value, and `Ctrl+C` copies it. Dragging selects a part of it
 - File: name, size, schema, author, organisation, source system, date, native units
 - Part: product names, IDs, descriptions, colors, layers, materials, custom properties
 - Selection: area, length, radius
@@ -230,9 +235,13 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 
 **Keys:** the list is in the README and in the Help menu. Buttons, menus and the visible rows of the tree can be reached with Tab, and a thick line in the accent color shows where the keyboard is. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
-**Views:** Home (`4`), Fit (`F`), clickable cube with faces, edges and corners, "Keep cube" toggle.
+**Views:** Home (`4`), Fit (`F`), clickable cube with faces, edges and corners, "Keep cube" toggle. Shift + arrows go to the next of the cube's views: from the front, right shows the edge between front and right, and up from there the corner with the top (the owner, 2026-12-24).
 
-**Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
+**Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid, on by default (the owner, 2026-12-24); up axis Y or Z; units.
+
+What Views, Section and Display open is in a box of its own below the three buttons, all in the same place (the owner, 2026-12-24). The button of Section only opens and closes its box. "Section view" in there turns the cut on and off, so the box can be closed while the cut stays (the owner, 2026-12-24).
+
+**Frames a second** are shown at the top left of the 3D view: those of the last movement, because nothing is drawn while nothing changes. After copying a picture, a note at the bottom right says so for 1.5 seconds (the owner, 2026-12-24).
 
 **Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on, `--stl-edges` in the CLI and `stl_edges` over MCP. `inspect` always looks for holes, because "closed" is part of its answer.
 
@@ -270,7 +279,7 @@ The colors are defined once, as named tokens, with no hard-coded colors elsewher
 - Themes never change the model's own colors. Parts with no color use a neutral grey that shows clearly on both viewports
 - X, Y and Z axes stay red, green and blue, tuned to read on both themes
 - CLI and MCP images ignore the app theme. They always use the light viewport unless `--background` says otherwise, so results are repeatable
-- Text needs at least 4.5:1 contrast. Selection must also change outline thickness, so it never relies on color alone
+- Text needs at least 4.5:1 contrast. In pictures of the CLI and MCP, what is highlighted also has a thicker outline, so that it does not rely on color alone
 
 ## 6. Measuring
 
@@ -293,14 +302,15 @@ Store everything in mm at 64-bit. Convert only for display.
 Store the plane as a **normal and an offset**, never as an X/Y/Z choice. X, Y and Z are shortcuts that set the normal.
 
 - Drag the arrow to move along the normal
-- Drag two rings to rotate
+- Drag two rings to rotate, around the dot in their middle. The dot stays where it is until the plane is moved
+- The arrow and the rings are solid, shaded things and not flat lines. Each kind can be switched off, and the mouse pointer says whether it moves or turns (the owner, 2026-12-24)
 - Type exact offset and angles
 - Click a planar face to align to it; click a cylinder to cut through its axis
 - Flip and Reset
 
 Clip in the shader. Fill the cut per body with the stencil buffer, in that body's color, with hatching. Leaky meshes cannot be filled reliably: detect them and leave the cut open instead of drawing garbage. The hidden half shows as a faint ghost (toggle).
 
-Exact cut outlines, needed to measure on the section, come from the kernel after the drag stops.
+The exact lines of the cut, and the faces between them, come from the kernel after the drag stops. Both can be selected and measured like the model's own edges and faces.
 
 ## 8. CLI
 
@@ -599,9 +609,19 @@ What is not said above. The first table is the owner's, the others were decided 
 | A size box shows only the sizes that can be seen in the view | From the front, the depth has no length on screen |
 | Labels that do not fit are left out and counted, never drawn over each other | An AI would read the wrong one |
 | In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the window | The keys were given, not the details |
-| Nothing lights up under the mouse before a click | It would need a new picture for every mouse move. Can be added |
+| Dragging turns the model around the point under the mouse. In a gap, around a point as deep as the nearest part, up to a quarter of the view away. Far from everything, around the middle | Turning around the middle of the model from a gap between two parts felt wrong (the owner, 2026-12-24) |
+| At most 60 pictures a second, unless the settings say otherwise. What has been loaded is shown without waiting | A mouse can ask a thousand times a second, and a fast screen would keep the graphics card fully busy |
+| What a click would take lights up under the mouse: tinted faces, thick edges, and a ring around a corner, a center or an exact point while measuring | The owner measured faces instead of edges by accident. A new picture is only drawn when something else is under the mouse. An STL file is one body, which would always be lit, so there only the ring shows. Where finding it takes 10 ms or more, it waits until the mouse rests, so that it never stutters |
+| While zooming, nothing lights up. It comes back when the wheel rests | Asking the graphics card what is under the mouse waits for the last picture |
+| A second click on a selected face or edge selects its body, and a third the face again | The first half is from the owner. Without the second, one could not get back to the face |
+| `Ctrl+C` no longer copies the picture when no text is selected | One key, one meaning. Whoever missed the text would get a picture instead |
+| What is selected and what is under the mouse are not lit up in a copied picture, with or without the background. In an exported one the selection is, as before | "Just copies the part image, nothing else" |
+| "Collapse all" keeps a single assembly at the top open | Only its name would be left |
+| Views, Display and the section's window are never open together. The section's window comes back when the menu closes | One covered the other |
+| From straight above or below, Shift + left and right turn the picture by a quarter | There is no other view beside it, and all four ways round are useful |
 | Parts without a color are `#9A9FA4` | A neutral grey that shows clearly on both viewports. For the owner to look at |
-| What is selected also gets thicker lines around it, at most 500 of them | It must not depend on color alone. The graphics card looks for each line, so more would keep it busy |
+| In the app, a selected face or body is only tinted, a little darker than what is under the mouse, without lines around it | The owner wants it so, 2026-12-24. Before, the lines were there for people who cannot tell the colors apart. For them, the tree and the table below it still say what is selected |
+| In pictures of the CLI and MCP, what is highlighted gets thicker lines around it, at most 500 of them | Whoever gets only the picture must not depend on color alone. The graphics card looks for each line, so more would keep it busy |
 | Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved in another program has to come back first. Nothing runs while the window is idle, and a slow network drive does not stop it |
 | Reference pictures of the tests keep a white background | They were compared with other programs' pictures. The new default has a test of its own |
 | Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of all text and buttons, not of the model | egui brings it along, and it helps whoever finds 13 point text too small. It is not remembered |
@@ -634,12 +654,21 @@ What is not said above. The first table is the owner's, the others were decided 
 |---|---|
 | The side that a section's normal points to is cut away | `--section 0,0,1,25` removes everything above z = 25 |
 | A new section goes through the middle, across the axis that points most toward the viewer. X, Y and Z do the same for one axis | One sees the cut at once, and not its back |
+| The lines on a cut belong to the part: their distance in mm comes from the size of the model, or of the body if that is small. They disappear where they would run into each other | They used to swim over the part when the camera moved, and later to change their distance while zooming. The owner saw both |
+| The graphics card draws the exact lines of a cut. The panels only draw those that are selected or under the mouse | With hundreds of cut bodies, the processor took longer for them than the card for the whole model |
+| The ghost is mixed straight into the picture, back and front in any order | One surface hides 3 to 11 %, so the order changes nothing that can be seen. Sorting it like the transparent style took three times as long |
+| While a section is there, its plane shows as a faint sheet, a little larger than the model. "Look straight at the cut" turns the camera to it | The owner asked for both. The handles alone did not show where the plane is |
 | The angles of a section are "Turn" (around Z) and "Tilt" (up from level) | Two numbers are enough for every direction |
 | A body whose surface has holes is cut but not filled, and the app, the CLI and MCP say which ones | Filling it would draw garbage. In `KR600` that is 8 of 60 shapes: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed |
-| The exact lines of a cut are asked for when the mouse button is up. They can be clicked and measured only while the cut faces the viewer | From behind, the model hides them |
+| The exact lines and faces of a cut are asked for when the mouse button is up. They can be clicked and measured only while the cut faces the viewer | From behind, the model hides them |
+| The arrow and the rings of the section are always in front of the model, and equally large on the screen | As in Unity, which the owner showed as the example. Inside the model nobody could grab them |
+| Every separate area of a cut is a face of its own, `b3.s1`. The kernel makes it from the cut's lines | The owner asked for it. OCCT's own way to get the faces took three times as long as finding the lines, this adds 3 % |
+| Where a face of the body lies in the plane, what counts as cut is the material just behind the plane | That is what the picture and the CLI show. "Align to a face" always makes this case, and the area was too small by that face |
+| Without faces from the kernel, a click on a cut still selects the body: in an STL, while the lines are on their way, and where they do not close | An STL has no faces, see above |
+| The edges of an STL are numbered by place, not by the order in the file | The app sorts the triangles and the CLI does not, and `b1.e5` has to be the same edge in both |
 | A cut through an STL is filled if the mesh is closed, also when nobody asked for edges and holes | The section works that out by itself, much faster |
 | A cut through an STL has an area only if the STL has a volume | The same question, so the same answer. A cube with one turned triangle gave 60 instead of 100 |
-| The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
+| The CLI and MCP cannot name a line or a face of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
 
 ### CLI and MCP
 

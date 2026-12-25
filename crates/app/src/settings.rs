@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 use skimview_core::cache::Cache;
 use skimview_core::camera::Up;
 use skimview_core::render::{Colors, Style};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 const MOST_RECENT: usize = 10;
+pub const MOST_FRAMES: RangeInclusive<u32> = 10..=240;
 
 /// How a model is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -23,7 +25,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { style: Style::Solid, colors: Colors::Standard, edges: true, floor: false, up: Up::Z, inches: false, keep_cube: false }
+        Self { style: Style::Solid, colors: Colors::Standard, edges: true, floor: true, up: Up::Z, inches: false, keep_cube: false }
     }
 }
 
@@ -38,6 +40,15 @@ pub struct Settings {
     pub scroll_reversed: bool,
     /// Look for the edges and the holes of an STL file.
     pub stl_edges: bool,
+    /// Go to another view at once, instead of gliding there.
+    pub snap: bool,
+    /// Never more pictures a second than this, or 60.
+    pub most_frames: Option<u32>,
+    /// Leave out what moves the section when it is dragged, and what turns it.
+    pub no_arrow: bool,
+    pub no_rings: bool,
+    /// "Copy picture" also takes what is behind the model.
+    pub copy_background: bool,
     /// The dark or the light theme, or whichever Windows has.
     pub dark: Option<bool>,
     pub recent: Vec<PathBuf>,
@@ -53,6 +64,11 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The file can say anything.
+    pub fn frames(&self) -> u32 {
+        self.most_frames.unwrap_or(60).clamp(*MOST_FRAMES.start(), *MOST_FRAMES.end())
+    }
+
     fn file() -> Option<PathBuf> {
         Some(Cache::user().dir().parent()?.join("settings.json"))
     }
@@ -74,6 +90,11 @@ impl Settings {
             middle_rotates: changed(self.middle_rotates, start.middle_rotates, saved.middle_rotates),
             scroll_reversed: changed(self.scroll_reversed, start.scroll_reversed, saved.scroll_reversed),
             stl_edges: changed(self.stl_edges, start.stl_edges, saved.stl_edges),
+            snap: changed(self.snap, start.snap, saved.snap),
+            most_frames: changed(self.most_frames, start.most_frames, saved.most_frames),
+            no_arrow: changed(self.no_arrow, start.no_arrow, saved.no_arrow),
+            no_rings: changed(self.no_rings, start.no_rings, saved.no_rings),
+            copy_background: changed(self.copy_background, start.copy_background, saved.copy_background),
             dark: changed(self.dark, start.dark, saved.dark),
             window: self.window,
             maximized: self.maximized,

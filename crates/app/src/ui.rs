@@ -3,20 +3,20 @@
 use crate::app::{App, Tool, name_of, short};
 use crate::cube;
 use crate::dialogs::{self, Dialog, filled};
+use crate::handles::{self, Solid};
 use crate::icons::{self, Icon};
-use crate::settings::Display;
+use crate::settings::{Display, MOST_FRAMES};
 use crate::theme;
-use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::text_selection::LabelSelectionState;
-use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Layout, Margin, MenuBar, Modifiers, Panel, PointerButton, Popup, PopupCloseBehavior, Rect, RectAlign, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::containers::menu::{MenuButton, MenuConfig, menu_style};
+use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Stroke, Ui, UiBuilder, vec2};
 use glam::{DQuat, DVec2, DVec3, Vec3};
 use skimview_core::PRODUCT;
 use skimview_core::annotate::box_lines;
 use skimview_core::cache::Cache;
 use skimview_core::camera::Up;
 use skimview_core::measure::{self, Basis, Item, Spot};
-use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Id, UNITS};
-use skimview_core::render::{Colors, Pick, Renderer, Style};
+use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Geometry, Id, UNITS};
+use skimview_core::render::{Colors, Pick, Renderer, Show, Style, View};
 use skimview_core::section::{self, Section};
 use skimview_core::shot::graphics;
 use std::cmp::Reverse;
@@ -58,12 +58,17 @@ pub fn fonts(wide: bool) -> Result<egui::FontDefinitions, String> {
     if fonts.font_data.is_empty() { Err(format!("There are no fonts in {}", folder.display())) } else { Ok(fonts) }
 }
 
+/// What egui is told while the mouse is on something to turn. The window shows a pointer of its own then.
+pub const TURNING: CursorIcon = CursorIcon::Alias;
+
 pub fn style(ctx: &egui::Context) {
     theme::apply(ctx);
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = vec2(6., 4.);
         style.spacing.button_padding = vec2(8., 4.);
         style.spacing.menu_margin = Margin::same(6);
+        // egui puts the bar on top of what is there, which cannot be clicked then.
+        style.spacing.scroll.floating_allocated_width = style.spacing.scroll.bar_width + 2.;
         style.interaction.selectable_labels = false;
         style.animation_time = 0.; // everything is there at once
         for (text, size) in [(egui::TextStyle::Body, 13.), (egui::TextStyle::Button, 13.), (egui::TextStyle::Small, 11.), (egui::TextStyle::Heading, 18.), (egui::TextStyle::Monospace, 13.)] {
@@ -74,6 +79,7 @@ pub fn style(ctx: &egui::Context) {
 
 pub fn show(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     app.theme = theme::now(ui);
+    app.glide(ui.input(|i| i.time));
     let mut ask = keys(ui, app, renderer);
     Panel::top("menu").show(ui, |ui| ask = menu(ui, app, renderer).or(ask));
     let mut sidebar = app.sidebar;
@@ -82,6 +88,7 @@ pub fn show(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> 
     CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
         let rect = ui.max_rect();
         canvas(ui, app, renderer, rect);
+        frame_rate(ui, app, rect);
         if app.document.is_none() && app.loading.is_none() {
             ask = welcome(ui, rect).or(ask);
         }
@@ -91,18 +98,26 @@ pub fn show(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> 
         if app.tool == Tool::Measure && app.document.is_some() {
             measured(ui, app, rect);
         }
+        toast(ui, app, rect);
     });
     dialogs::show(ui, app);
     app.focused = ui.ctx().egui_wants_keyboard_input();
+    if app.gliding.is_some() {
+        ui.ctx().request_repaint();
+    }
     ask
 }
 
-fn keys(ui: &Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
+fn keys(ui: &Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     let ctx = ui.ctx();
+    let pressed = |modifiers: Modifiers, key: K| ctx.input_mut(|i| i.consume_key(modifiers, key));
+    // Whatever has the keyboard. Nothing else uses this key.
+    if pressed(Modifiers::COMMAND | Modifiers::SHIFT, K::C) {
+        copy_picture(ui, app, renderer);
+    }
     if app.dialog.is_some() || ctx.egui_wants_keyboard_input() {
         return None;
     }
-    let pressed = |modifiers: Modifiers, key: K| ctx.input_mut(|i| i.consume_key(modifiers, key));
     if pressed(Modifiers::COMMAND, K::O) {
         return Some(Ask::ChooseFile);
     }
@@ -116,8 +131,14 @@ fn keys(ui: &Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     if pressed(Modifiers::NONE, K::M) {
         app.use_tool(if app.tool == Tool::Measure { Tool::Select } else { Tool::Measure });
     }
+    // Before those without Shift, because egui takes them for the same.
+    for (key, right, higher) in [(K::ArrowLeft, -1, 0), (K::ArrowRight, 1, 0), (K::ArrowUp, 0, 1), (K::ArrowDown, 0, -1)] {
+        if pressed(Modifiers::SHIFT, key) {
+            app.step(right, higher);
+        }
+    }
     for (key, step) in [(K::ArrowLeft, -1), (K::ArrowRight, 1)] {
-        if pressed(Modifiers::NONE, key)
+        if pressed(Modifiers::COMMAND, key)
             && let Some(path) = app.neighbour(step)
         {
             app.open(path);
@@ -129,10 +150,8 @@ fn keys(ui: &Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     if pressed(Modifiers::NONE, K::F5) {
         app.reload();
     }
-    // Selected text is copied by egui.
-    let text = ctx.with_plugin(|labels: &mut LabelSelectionState| labels.has_selection()) == Some(true);
-    if !text && app.document.as_ref().is_some_and(|d| !d.too_large) && ctx.input(|i| i.events.contains(&egui::Event::Copy)) {
-        copy_picture(ui, app, renderer);
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        ctx.data_mut(|d| d.remove::<Chosen>(chosen()));
     }
     if pressed(Modifiers::NONE, K::Num4) {
         app.home();
@@ -146,7 +165,7 @@ fn keys(ui: &Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     None
 }
 
-fn menu(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
+fn menu(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     let mut ask = None;
     ui.spacing_mut().interact_size.y = 28.; // as high as the icon, so that the words are in the middle
     let wider = |style: &mut egui::Style| {
@@ -177,7 +196,7 @@ fn menu(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     ask
 }
 
-fn file(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
+fn file(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     let mut ask = None;
     if ui.add(Button::new("Open…").shortcut_text("Ctrl+O")).clicked() {
         ask = Some(Ask::ChooseFile);
@@ -200,7 +219,7 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     if app.beside.is_none() {
         app.beside = Some([-1, 1].map(|step| app.neighbour(step)));
     }
-    for ((name, key), path) in [("Previous file", "←"), ("Next file", "→")].into_iter().zip(app.beside.clone().into_iter().flatten()) {
+    for ((name, key), path) in [("Previous file", "Ctrl+←"), ("Next file", "Ctrl+→")].into_iter().zip(app.beside.clone().into_iter().flatten()) {
         if ui.add_enabled(path.is_some(), Button::new(name).shortcut_text(key)).clicked()
             && let Some(path) = path
         {
@@ -229,7 +248,7 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
             }
         });
     });
-    if ui.add_enabled(shown, Button::new("Copy picture").shortcut_text("Ctrl+C")).clicked() {
+    if ui.add_enabled(shown, Button::new("Copy picture").shortcut_text("Ctrl+Shift+C")).clicked() {
         copy_picture(ui, app, renderer);
     }
     if ui.add_enabled(app.document.is_some(), Button::new("Show in Explorer")).clicked() {
@@ -242,12 +261,59 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &Renderer) -> Option<Ask> {
     ask
 }
 
-/// The 3D view as it is, the same as the export.
-fn copy_picture(ui: &Ui, app: &mut App, renderer: &Renderer) {
-    match renderer.image() {
-        Ok(image) => ui.ctx().copy_image(ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], bytemuck::cast_slice(&image.rgba))),
+/// As large as the 3D view, and only the model unless the preferences say otherwise. What is selected or under the mouse
+/// is about the window, so it does not show.
+fn copy_picture(ui: &Ui, app: &mut App, renderer: &mut Renderer) {
+    let (view, background) = (app.view(), app.settings.copy_background);
+    let Some(document) = app.document.as_mut().filter(|d| !d.too_large) else { return };
+    let (scene, plain) = (&mut document.scene, View { hovered: None, ..view });
+    let show = scene.show().clone();
+    scene.set_show(Show { highlighted: Vec::new(), ..show.clone() });
+    let picture = if background { renderer.draw(scene, &plain).and_then(|_| renderer.image()) } else { renderer.cut_out(scene, &plain) };
+    scene.set_show(show);
+    // The window shows what was drawn last.
+    match picture.and_then(|image| renderer.draw(scene, &view).map(|_| image)) {
+        Ok(image) => {
+            ui.ctx().copy_image(ColorImage::new([image.width as usize, image.height as usize], bytemuck::cast_slice(&image.rgba).to_vec()));
+            app.toast = Some((if background { "Copied view" } else { "Copied view (transparent)" }, ui.input(|i| i.time) + 1.5));
+        }
         Err(error) => app.error = Some(graphics(error)),
     }
+}
+
+/// Says for a moment what has been done.
+fn toast(ui: &Ui, app: &mut App, rect: Rect) {
+    let Some((text, until)) = app.toast else { return };
+    let left = until - ui.input(|i| i.time);
+    let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12.)).show(ui.ctx(), |ui| {
+        let line = |ui: &mut Ui| {
+            ui.label(text);
+            !icons::button(ui, Icon::Close, "Close this", "", false).clicked()
+        };
+        Frame::popup(ui.style()).show(ui, |ui| ui.horizontal(line).inner).inner
+    }).inner;
+    if shown {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    } else {
+        app.toast = None;
+    }
+}
+
+/// How many pictures a second the last movement had. Nothing is drawn while nothing changes, so it stays then.
+fn frame_rate(ui: &Ui, app: &mut App, rect: Rect) {
+    let now = ui.input(|i| i.time);
+    if app.frames.last().is_some_and(|last| now - last > 0.25) {
+        app.frames.clear();
+    }
+    app.frames.push(now);
+    if let [first, .., _] = app.frames[..]
+        && now - first >= 0.5
+    {
+        app.rate = Some((app.frames.len() - 1) as f64 / (now - first));
+        app.frames = vec![now];
+    }
+    let text = app.rate.map_or("– fps".into(), |rate| format!("{rate:.0} fps"));
+    ui.painter().text(rect.left_top() + vec2(10., 6.), Align2::LEFT_TOP, text, FontId::proportional(11.), theme::now(ui).text_muted);
 }
 
 fn stay_open() -> MenuConfig {
@@ -268,6 +334,27 @@ fn preferences(ui: &mut Ui, app: &mut App) {
     ui.radio_value(&mut settings.middle_rotates, false, "Left button rotates, middle button pans");
     ui.radio_value(&mut settings.middle_rotates, true, "Middle button rotates, left button pans");
     ui.checkbox(&mut settings.scroll_reversed, "Scroll the other way to zoom");
+    ui.separator();
+    ui.weak("Changing the view");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut settings.snap, false, "Glide").on_hover_text("The camera moves there, faster and then slower");
+        ui.radio_value(&mut settings.snap, true, "Snap").on_hover_text("The other view is there at once");
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        let mut most = settings.frames();
+        ui.label("Frames a second, at most");
+        let hint = format!("{} to {}. Fewer save power. No more are shown than the screen can show", MOST_FRAMES.start(), MOST_FRAMES.end());
+        if ui.add(DragValue::new(&mut most).range(MOST_FRAMES)).on_hover_text(hint).changed() {
+            settings.most_frames = Some(most);
+        }
+    });
+    ui.separator();
+    ui.weak("Copy picture");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut settings.copy_background, false, "Only the model").on_hover_text("A PNG as large as the view, with nothing behind the model");
+        ui.radio_value(&mut settings.copy_background, true, "With the background").on_hover_text("A PNG as large as the view, with its color and the floor grid");
+    });
     ui.separator();
     ui.weak("STL files");
     if ui.checkbox(&mut settings.stl_edges, "Find edges and holes").on_hover_text("Shows sharp edges, and says whether the surface is closed. A large file takes a few seconds longer").changed() {
@@ -306,7 +393,7 @@ fn notes(ui: &mut Ui, app: &mut App, rect: Rect) {
     if error.is_none() && warnings.is_empty() && progress.is_none() && !changed {
         return;
     }
-    Area::new(Key::unique("notes")).constrain_to(rect).anchor(Align2::LEFT_TOP, vec2(10., 10.)).show(ui.ctx(), |ui| {
+    Area::new(Key::unique("notes")).constrain_to(rect).anchor(Align2::LEFT_TOP, vec2(10., 24.)).show(ui.ctx(), |ui| {
         ui.set_max_width((rect.width() - 220.).max(160.));
         let boxed = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| _ = Frame::popup(ui.style()).show(ui, |ui| add(ui));
         if let Some(progress) = progress {
@@ -338,40 +425,48 @@ fn notes(ui: &mut Ui, app: &mut App, rect: Rect) {
 
 /// Each has an area of its own, because an area takes all clicks in its box, also beside what one sees of it.
 fn view_buttons(ui: &mut Ui, app: &mut App, rect: Rect) {
-    let mut top = 10.;
-    let mut area = |name: &str, add: &mut dyn FnMut(&mut Ui)| {
-        let shown = Area::new(Key::unique(name)).constrain_to(rect).anchor(Align2::RIGHT_TOP, vec2(-10., top)).show(ui.ctx(), add);
-        top += shown.response.rect.height() + ui.spacing().item_spacing.y;
+    let gap = ui.spacing().item_spacing.y;
+    let area = |name: &str, top: f32, add: &mut dyn FnMut(&mut Ui)| {
+        let shown = Area::new(Key::unique(name)).constrain_to(rect).anchor(Align2::RIGHT_TOP, vec2(-10., top - rect.top())).show(ui.ctx(), add);
+        shown.response.rect
     };
-    area("view buttons", &mut |ui| {
+    let [looking, showing] = ["views", "display"].map(|name| Popup::is_id_open(ui.ctx(), Key::unique(name)));
+    let cutting = app.section_box && app.document.is_some() && !looking && !showing;
+    let mut buttons = Vec::new();
+    let bar = area("view buttons", rect.top() + 10., &mut |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let button = icons::button(ui, Icon::Cube, "Views", "", false);
-                below(&button).show(|ui| views(ui, app));
-                let section = ui.add_enabled_ui(app.document.is_some(), |ui| icons::button(ui, Icon::CutCube, "Section", "", app.section.is_some()));
+                buttons.push(icons::button(ui, Icon::Cube, "Views", "", looking));
+                let section = ui.add_enabled_ui(app.document.is_some(), |ui| icons::button(ui, Icon::CutCube, "Section", "", cutting || app.section.is_some()));
                 if section.inner.clicked() {
-                    app.cut(if app.section.is_none() { app.new_section() } else { None });
+                    app.section_box = !cutting;
+                    Popup::close_all(ui.ctx());
                 }
-                let button = icons::button(ui, Icon::Eye, "Display", "", false);
-                below(&button).show(|ui| display(ui, app));
+                buttons.push(icons::button(ui, Icon::Eye, "Display", "", showing));
             });
         });
     });
-    if let Some(section) = app.section {
-        area("section", &mut |ui| _ = Frame::popup(ui.style()).show(ui, |ui| section_panel(ui, app, section)));
-    }
-    if app.display.keep_cube {
-        area("cube", &mut |ui| {
+    // Each in a box of its own below the bar. The section's comes back when the others are closed.
+    let below = |name: &str, button: &egui::Response| {
+        // Not as a menu of the bar's own layer: there egui shows no names under the mouse while a menu is open.
+        let layer = LayerId::new(Order::Middle, Key::unique(("menu", name)));
+        let menu = Popup::new(Key::unique(name), ui.ctx().clone(), bar, layer).kind(PopupKind::Menu).style(menu_style).anchor_widget(button.id);
+        let menu = menu.layout(Layout::top_down_justified(Align::Min)).align(RectAlign::BOTTOM_END).gap(gap);
+        menu.open_memory(button.clicked().then_some(SetOpenCommand::Toggle)).close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+    };
+    let views = below("views", &buttons[0]).show(|ui| views(ui, app)).map(|shown| shown.response.rect);
+    let display = below("display", &buttons[1]).show(|ui| display(ui, app)).map(|shown| shown.response.rect);
+    let opened = views.or(display).or_else(|| {
+        let open = app.section_box && app.document.is_some();
+        open.then(|| area("section", bar.bottom() + gap, &mut |ui| _ = Frame::popup(ui.style()).show(ui, |ui| section_panel(ui, app))))
+    });
+    if app.display.keep_cube && views.is_none() {
+        area("cube", opened.unwrap_or(bar).bottom() + gap, &mut |ui| {
             if let Some(from) = cube::show(ui, app.camera.axes, app.display.up) {
                 app.look(from);
             }
         });
     }
-}
-
-/// A menu that stays open, and does not touch the edge of the window.
-fn below(button: &egui::Response) -> Popup<'_> {
-    Popup::menu(button).align(RectAlign::BOTTOM_END).close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
 fn views(ui: &mut Ui, app: &mut App) {
@@ -390,14 +485,29 @@ fn views(ui: &mut Ui, app: &mut App) {
     ui.checkbox(&mut app.display.keep_cube, "Keep cube");
 }
 
-fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
-    let mut now = Some(section);
+fn section_panel(ui: &mut Ui, app: &mut App) {
+    ui.set_max_width(190.);
+    ui.scope(|ui| {
+        theme::switches(ui);
+        let mut on = app.section.is_some();
+        if ui.checkbox(&mut on, "Section view").changed() {
+            app.show_section(on);
+        }
+    });
+    ui.separator();
+    // While it is off, everything is there but gray, as it will be.
+    if let Some(section) = app.section.or(app.put_away.map(|p| p.0)).or_else(|| app.new_section()) {
+        ui.add_enabled_ui(app.section.is_some(), |ui| section_settings(ui, app, section));
+    }
+}
+
+fn section_settings(ui: &mut Ui, app: &mut App, section: Section) {
+    let (mut now, mut middle) = (Some(section), false);
     let normal = section.normal();
     let unit = if app.display.inches { 25.4 } else { 1. };
     // About the picture: a pixel of movement and what can be seen of it.
     let pixel = app.camera.height / f64::from(app.place[3]) / unit;
     let decimals = (1. - pixel.log10()).clamp(2., 9.) as usize;
-    ui.set_max_width(190.);
     Grid::new("section").num_columns(2).spacing([10., 4.]).show(ui, |ui| {
         let mut offset = section.offset / unit;
         // Adding 0 makes 0 of -0, which would be half a turn away.
@@ -417,22 +527,25 @@ fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
         let turned = angle(ui, "Turn", "Around the Z axis. 0° looks along X, and 90° along Y", &mut around);
         if angle(ui, "Tilt", "Up from level. 90° looks along Z", &mut up) || turned {
             let ((sa, ca), (su, cu)) = (around.to_radians().sin_cos(), up.to_radians().sin_cos());
-            now = Some(section.turned(DVec3::new(cu * ca, cu * sa, su), app.middle()));
+            now = Some(section.turned(DVec3::new(cu * ca, cu * sa, su), app.hub));
         }
     });
     ui.horizontal(|ui| {
         for (name, axis) in ["X", "Y", "Z"].into_iter().zip(DVec3::AXES) {
             if ui.button(name).clicked() {
-                now = app.across(axis);
+                (now, middle) = (app.across(axis), true);
             }
         }
         if ui.button("Flip").clicked() {
             now = Some(section.flipped());
         }
         if ui.button("Reset").clicked() {
-            now = app.new_section();
+            (now, middle) = (app.new_section(), true);
         }
     });
+    if ui.add(Button::new("Look straight at the cut").frame_when_inactive(true)).clicked() {
+        app.look(app.camera.from_direction(section.normal(), app.display.up));
+    }
     let aligning = app.tool == Tool::Align;
     if ui.add(Button::selectable(aligning, "Align to a face").frame_when_inactive(true)).clicked() {
         app.use_tool(if aligning { Tool::Select } else { Tool::Align });
@@ -445,13 +558,23 @@ fn section_panel(ui: &mut Ui, app: &mut App, section: Section) {
     if ui.checkbox(&mut ghost, "Ghost").on_hover_text("Shows faintly what is cut away").changed() {
         now = Some(section.with_ghost(ghost));
     }
+    let settings = &mut app.settings;
+    for (hidden, name, hint) in [(&mut settings.no_arrow, "Move handle", "The arrow, which moves the plane"), (&mut settings.no_rings, "Rotate handles", "The two rings, which turn the plane around the dot")] {
+        let mut shown = !*hidden;
+        if ui.checkbox(&mut shown, name).on_hover_text(hint).changed() {
+            *hidden = !shown;
+        }
+    }
     if let Some(text) = app.document.as_ref().and_then(|d| section::left_open(d.scene.cuts().1.len())) {
         ui.colored_label(ui.visuals().warn_fg_color, text);
     }
     if let Some(problem) = &app.untraced {
         ui.colored_label(ui.visuals().warn_fg_color, format!("Not all of the cut can be measured: {problem}"));
     }
-    if now != Some(section) {
+    if middle {
+        app.hub = app.middle();
+    }
+    if middle || now != Some(section) {
         app.cut(now);
     }
 }
@@ -547,7 +670,7 @@ fn measurement(ui: &mut Ui, app: &App) {
         (true, Some(size)) => measure::sizes(size).iter().map(|v| (v.name.into(), app.value(v))).collect(),
         _ => now.values.iter().map(|v| (capital(v.name), app.value(v))).collect(),
     };
-    table(ui, "measured", &facts.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
+    table(ui, &facts.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
     if now.busy() {
         ui.weak("Measuring the distance…");
     }
@@ -592,28 +715,36 @@ enum Grip {
     Ring(DVec3),
 }
 
-/// The lines to drag, equally large on the screen however near the model is. While a ring is held, it stays where it is.
+/// How many mm a point on the screen is. The handles stay equally large however near the model is.
+fn point_size(app: &App) -> f64 {
+    f64::from(app.scale) * app.camera.height / f64::from(app.place[3])
+}
+
+/// The lines in the middle of what can be dragged. While a ring is held, it stays where it is.
 fn grips(app: &App, section: &Section, held: Option<Grip>) -> [(Grip, Vec<DVec3>); 3] {
-    let size = 76. * f64::from(app.scale) * app.camera.height / f64::from(app.place[3]);
-    let (middle, normal) = (section.nearest(app.middle()), section.normal());
+    let (middle, point, normal) = (app.hub, point_size(app), section.normal());
     let ring = |axis: DVec3| {
-        let points = (0..=48).map(|i| middle + DQuat::from_axis_angle(axis, f64::from(i) / 48. * TAU) * normal * size * 0.7);
+        let points = (0..=48).map(|i| middle + DQuat::from_axis_angle(axis, f64::from(i) / 48. * TAU) * normal * handles::RADIUS * point);
         (Grip::Ring(axis), points.collect())
     };
     let [a, b] = if let Some(Grip::Ring(axis)) = held { [axis, axis.cross(normal)] } else { section.axes() };
-    [(Grip::Arrow, vec![middle, middle + normal * size]), ring(a), ring(b)]
+    [(Grip::Arrow, vec![middle, middle + normal * handles::LENGTH * point]), ring(a), ring(b)]
+}
+
+fn shown(app: &App, grip: Grip) -> bool {
+    if grip == Grip::Arrow { !app.settings.no_arrow } else { !app.settings.no_rings }
 }
 
 /// The arrow comes first, because the rings cross it.
 fn grip_at(app: &App, section: &Section, pixel: DVec2) -> Option<(Grip, DVec3)> {
-    let near = |(grip, line): (Grip, Vec<DVec3>)| beside(app, &line, pixel).filter(|n| n.0 <= 7. * f64::from(app.scale)).map(|(_, point)| (grip, point));
-    grips(app, section, None).into_iter().find_map(near)
+    let near = |(grip, line): (Grip, Vec<DVec3>)| beside(app, &line, pixel).filter(|n| n.0 <= 8. * f64::from(app.scale)).map(|(_, point)| (grip, point));
+    grips(app, section, None).into_iter().filter(|g| shown(app, g.0)).find_map(near)
 }
 
 fn grab(app: &App, start: DVec2) -> Option<Drag> {
     let from = app.section?;
     let (grip, point) = grip_at(app, &from, start)?;
-    let arm = point - from.nearest(app.middle());
+    let arm = point - app.hub;
     // The way that the point goes, for a millimeter or a radian.
     let (way, turn) = match grip {
         Grip::Arrow => (from.normal(), None),
@@ -626,28 +757,22 @@ fn grab(app: &App, start: DVec2) -> Option<Drag> {
     Some(Drag::Plane { from, start, by, turn })
 }
 
-/// How strongly to draw the edges of a body, from 0 to 1: the same as in shaders.hlsl. They would cover a body that is
-/// only a few pixels across completely. Also 0 outside the window.
-fn strength(app: &App, corners: &[DVec3]) -> f32 {
-    let [_, _, width, height] = app.place.map(f64::from);
-    let (mut low, mut high) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
-    corners.iter().map(|&p| pixel_of(app, p)).for_each(|p| (low, high) = (low.min(p), high.max(p)));
-    if corners.is_empty() || high.min_element() < 0. || low.x > width || low.y > height {
-        return 0.;
-    }
-    let size = corners[0].distance(corners[corners.len() - 1]) * height / app.camera.height;
-    ((size - 8.) / 40.).clamp(0., 1.) as f32
+/// Whether the cut faces the viewer.
+fn cut_in_view(app: &App) -> bool {
+    app.section.is_some_and(|s| s.normal().dot(app.camera.axes.z_axis) > 1e-6)
 }
 
-/// The exact lines of the cut that can be seen, and how strongly. All of them if the cut faces the viewer, as nothing is
-/// in front of it.
-fn cut_lines(app: &App) -> impl Iterator<Item = (Id, Vec<DVec3>, f32)> {
-    let faces_viewer = app.section.is_some_and(|s| s.normal().dot(app.camera.axes.z_axis) > 1e-6);
-    let scene = app.document.as_ref().filter(|_| faces_viewer).map(|d| &d.scene);
-    scene.into_iter().flat_map(|scene| {
-        let shown = scene.outline.iter().filter(|(b, _)| !scene.show().hidden[**b as usize]);
-        let strong = shown.map(|(&b, (_, lines))| (b, lines, strength(app, &scene.points(&[Id::Body(b)])))).filter(|b| b.2 > 0.);
-        strong.flat_map(move |(b, lines, strength)| (0..lines.edges().len() as u32).map(move |e| (Id::Cut(b, e), scene.points(&[Id::Cut(b, e)]), strength)))
+/// The exact lines of the cut near a pixel. If the cut faces the viewer, nothing is in front of it.
+fn cut_lines(app: &App, pixel: DVec2, reach: f64) -> impl Iterator<Item = (Id, Vec<DVec3>)> {
+    let scene = app.document.as_ref().filter(|_| cut_in_view(app)).map(|d| &d.scene);
+    scene.into_iter().flat_map(move |scene| {
+        // First the boxes around the bodies, because an assembly can have thousands of lines.
+        let near = move |id: u32| {
+            let (low, high) = scene.points(&[Id::Body(id)]).into_iter().map(|p| pixel_of(app, p)).fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(l, h), p| (l.min(p), h.max(p)));
+            pixel.cmpge(low - reach).all() && pixel.cmple(high + reach).all() && low.distance(high) > 8.
+        };
+        let shown = scene.outline.iter().filter(move |(id, _)| !scene.show().hidden[**id as usize] && near(**id));
+        shown.flat_map(move |(&id, (_, lines))| (0..lines.edges().len() as u32).map(move |e| (Id::Cut(id, e), scene.points(&[Id::Cut(id, e)]))))
     })
 }
 
@@ -665,26 +790,57 @@ fn on_screen(app: &App, line: &[DVec3]) -> Vec<egui::Pos2> {
     line.iter().enumerate().filter_map(kept).collect()
 }
 
+/// The corners of a piece of the plane that is a little larger than the model.
+fn sheet(app: &App, section: &Section) -> Option<[DVec3; 4]> {
+    let (low, high) = app.document.as_ref()?.extent()?;
+    let (middle, half) = (section.nearest((low + high) / 2.), (high - low) / 2.);
+    let [a, b] = section.axes().map(|axis| axis * (half.dot(axis.abs()) + 0.05 * half.length()));
+    Some([middle - a - b, middle + a - b, middle + a + b, middle - a + b])
+}
+
 fn paint_section(ui: &Ui, app: &App, section: &Section, rect: Rect, held: Option<Grip>) {
     let painter = ui.painter().with_clip_rect(rect);
     let theme = theme::now(ui);
-    // Not the bodies among them, which can be thousands.
-    let chosen: Vec<Id> = app.document.iter().flat_map(|d| &d.scene.show().highlighted).filter(|id| matches!(id, Id::Cut(..))).copied().collect();
-    let paint = |line: &[DVec3], stroke: Stroke| _ = painter.line(on_screen(app, line), stroke);
-    for (id, line, strength) in cut_lines(app) {
-        paint(&line, if chosen.contains(&id) { Stroke::new(3., theme.accent) } else { Stroke::new(1., theme.model_edge.gamma_multiply(strength)) });
+    if let Some(corners) = sheet(app, section) {
+        let corners = corners.map(|p| place(app, pixel_of(app, p))).to_vec();
+        // shortcut: painted over the model, so from behind it is fainter instead of hidden. The renderer, if that confuses anyone
+        let color = theme.accent.gamma_multiply(if section.normal().dot(app.camera.axes.z_axis) < 0. { 0.4 } else { 1. });
+        painter.add(Shape::convex_polygon(corners, color.gamma_multiply(0.07), Stroke::new(1.5, color.gamma_multiply(0.7))));
     }
-    for (grip, line) in grips(app, section, held).into_iter().rev() {
-        let width = if held == Some(grip) { 3.5 } else { 2. };
-        for stroke in [Stroke::new(width + 2., theme.panel.gamma_multiply(0.6)), Stroke::new(width, theme.accent)] {
-            if let (Grip::Arrow, [from, to]) = (grip, [line[0], line[1]].map(|p| place(app, pixel_of(app, p)))) {
-                painter.arrow(from, to - from, stroke);
-                painter.circle_filled(from, stroke.width + 1., stroke.color);
-            } else {
-                paint(&line, stroke);
-            }
+    // Not the bodies among them, which can be thousands.
+    let chosen: Vec<Id> = app.document.iter().flat_map(|d| &d.scene.show().highlighted).filter(|id| matches!(id, Id::Cut(..) | Id::CutFace(..))).copied().collect();
+    // Tinted like any other face, but here, because the renderer fills a whole body's cut at once.
+    // Not so much that the hatching is lost.
+    let tint = theme.accent.gamma_multiply(0.45);
+    let darker = theme.accent.lerp_to_gamma(theme.model_edge, 0.3).gamma_multiply(0.6);
+    let faces = chosen.iter().map(|id| (*id, darker)).chain(app.hovered.filter(|id| !chosen.contains(id)).map(|id| (id, tint)));
+    for (id, color) in faces.filter(|(id, _)| matches!(id, Id::CutFace(..)) && cut_in_view(app)) {
+        let Some(scene) = app.document.as_ref().map(|d| &d.scene).filter(|s| !s.show().hidden[id.body() as usize]) else { continue };
+        let mut mesh = egui::Mesh::default();
+        scene.points(&[id]).into_iter().for_each(|p| mesh.colored_vertex(place(app, pixel_of(app, p)), color));
+        mesh.indices = (0..mesh.vertices.len() as u32).collect();
+        painter.add(mesh);
+    }
+    // The renderer has drawn them all, but does not know which are meant.
+    if let Some(scene) = app.document.as_ref().map(|d| &d.scene).filter(|_| cut_in_view(app)) {
+        for id in chosen.iter().copied().chain(app.hovered).filter(|id| matches!(id, Id::Cut(..)) && !scene.show().hidden[id.body() as usize]) {
+            painter.line(on_screen(app, &scene.points(&[id])), Stroke::new(3., theme.accent));
         }
     }
+    let (middle, point) = (app.hub, point_size(app));
+    let mut solids: Vec<Solid> = Vec::new();
+    for (grip, _) in grips(app, section, held).into_iter().filter(|g| shown(app, g.0)) {
+        let thick = if held == Some(grip) { 1.6 } else { 1. };
+        solids.push(match grip {
+            Grip::Arrow => Solid::arrow(middle, section.normal(), point, thick),
+            Grip::Ring(axis) => Solid::ring(middle, axis, point, thick),
+        });
+    }
+    if app.settings.no_arrow && !solids.is_empty() {
+        solids.push(Solid::ball(middle, point));
+    }
+    let solids: Vec<(Solid, egui::Color32)> = solids.into_iter().map(|solid| (solid, theme.accent)).collect();
+    painter.add(handles::mesh(&solids, app.camera.axes, |p| place(app, pixel_of(app, p)), 1. / app.scale, theme.panel.gamma_multiply(0.6)));
 }
 
 /// Points, the distance between them, or the box around everything, over the picture of the model.
@@ -705,6 +861,9 @@ fn dimensions(ui: &Ui, app: &App, rect: Rect) {
         painter.rect(around, 4., theme.control, Stroke::new(1., color), egui::StrokeKind::Middle);
         painter.galley(around.min + vec2(6., 3.), text, theme.text);
     };
+    if let Some(Ok(Some((p, _)))) = app.aimed.map(|item| measure::point(&document.model, &document.scene, item)) {
+        painter.circle(at(p), 6., theme.panel.gamma_multiply(0.6), Stroke::new(2., color));
+    }
     let now = &app.measurement;
     if now.items.is_empty() {
         let Some((low, high, exact)) = document.size() else { return };
@@ -767,7 +926,7 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
             Tool::ZoomBox => Drag::Box(start),
             Tool::Pan => Drag::Pan,
             _ if !rotates => Drag::Pan,
-            Tool::Select | Tool::Measure | Tool::Align => Drag::Orbit(pick(app, renderer, start, 0).map_or_else(|| app.middle(), |p| p.point)),
+            Tool::Select | Tool::Measure | Tool::Align => Drag::Orbit(turning_point(app, renderer, start)),
         };
         ui.data_mut(|d| d.insert_temp(memory, drag));
     }
@@ -776,18 +935,18 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
         let by = response.drag_delta();
         match drag {
             Drag::Orbit(about) if by != egui::Vec2::ZERO => {
-                app.touched = true;
+                app.steer();
                 app.camera.orbit(f64::from(-by.x) * 0.4, f64::from(by.y) * 0.4, about, app.display.up);
             }
             Drag::Pan if by != egui::Vec2::ZERO => {
-                app.touched = true;
+                app.steer();
                 app.camera.pan(DVec2::new(f64::from(by.x), f64::from(by.y)) * f64::from(scale), height);
             }
             Drag::Plane { from, start, by, turn } if app.section.is_some() => {
                 let amount = (pointer.unwrap_or(start) - start).dot(by);
                 let mut plane = from;
                 match turn {
-                    Some(axis) => plane = from.turned(DQuat::from_axis_angle(axis, amount) * from.normal(), app.middle()),
+                    Some(axis) => plane = from.turned(DQuat::from_axis_angle(axis, amount) * from.normal(), app.hub),
                     None => plane.offset += amount,
                 }
                 app.cut(Some(plane));
@@ -798,7 +957,7 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
                 ui.painter().rect(Rect::from_two_pos(place(app, start), place(app, end)), 0., color.gamma_multiply(0.12), Stroke::new(1., color), egui::StrokeKind::Middle);
                 // Esc also ends the drag, but has put the tool away before.
                 if response.drag_stopped() && app.tool == Tool::ZoomBox {
-                    app.touched = true;
+                    app.steer();
                     app.camera.zoom_box(start, end, width, height);
                     app.use_tool(Tool::Select);
                 }
@@ -810,26 +969,42 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
         ui.data_mut(|d| d.remove::<Drag>(memory));
     }
 
+    let mut zooming = false;
     if let (Some(pixel), true) = (pointer, response.hovered()) {
         let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
         let scroll = if app.settings.scroll_reversed { -scroll } else { scroll };
-        if scroll != 0. || zoom != 1. {
-            app.touched = true;
+        zooming = scroll != 0. || zoom != 1.;
+        if zooming {
+            app.steer();
             app.camera.zoom_at((f64::from(-scroll) * 0.004).exp() / f64::from(zoom), pixel, width, height);
         }
     }
-    if let (Some(pixel), true, Tool::Measure) = (pointer, response.clicked(), app.tool) {
-        let item = snap(app, renderer, pixel, ui.input(|i| i.modifiers.shift));
+    if response.clicked() {
+        app.aim = None; // looked for again, because more of the file may have arrived
+    }
+    let moving = drag.is_some() || response.dragged() || app.gliding.is_some() || matches!(app.tool, Tool::Pan | Tool::ZoomBox);
+    // An STL file is a single body, which would always be lit. While measuring there is a ring.
+    let single = app.tool != Tool::Measure && app.document.as_ref().is_some_and(|d| d.model.structure.mesh);
+    let mut looking = response.hovered() && !moving && !single;
+    // Not while zooming, and in a huge file only when the mouse rests, so that it never stutters.
+    if looking && (zooming || app.slow && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO)) {
+        looking = false;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+    }
+    aim(app, renderer, pointer.filter(|_| response.clicked() || looking), ui.input(|i| i.modifiers.shift));
+    if let (Some(_), true, Tool::Measure) = (pointer, response.clicked(), app.tool) {
+        let item = app.aimed;
         let before = Some(&app.measurement.items).filter(|items| items.len() == 1 && item.is_some());
         app.measure(before.into_iter().flatten().copied().chain(item).collect());
-    } else if let (Some(pixel), true, Tool::Align) = (pointer, response.clicked(), app.tool) {
-        if let Some(found) = pick(app, renderer, pixel, 0) {
-            app.align(found.id);
+    } else if let (Some(_), true, Tool::Align) = (pointer, response.clicked(), app.tool) {
+        if let Some(id) = app.aimed.and_then(Item::id) {
+            app.align(id);
         }
-    } else if let (Some(pixel), true) = (pointer, response.clicked()) {
-        let id = pick(app, renderer, pixel, (4. * scale) as u32).map(|p| p.id);
+    } else if let (Some(_), true) = (pointer, response.clicked()) {
+        let id = app.aimed.and_then(Item::id);
         match id {
             Some(id) if ui.input(|i| i.modifiers.command) => app.toggle(id),
+            Some(id) if app.selection == [id] => app.select(vec![Id::Body(id.body())]),
             _ => app.select(id.into_iter().collect()),
         }
         if let Some(id) = id {
@@ -848,8 +1023,9 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
             Some(_) => None,
             None => pointer.filter(|_| response.hovered()).and_then(|p| grip_at(app, &section, p)).map(|g| g.0),
         };
-        if held.is_some() {
-            ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        if let Some(grip) = held {
+            (app.hovered, app.aimed) = (None, None); // only one thing lights up
+            ui.ctx().set_cursor_icon(if grip == Grip::Arrow { CursorIcon::Move } else { TURNING });
         }
         paint_section(ui, app, &section, rect, held);
     }
@@ -864,9 +1040,35 @@ fn canvas(ui: &mut Ui, app: &mut App, renderer: &mut Renderer, rect: Rect) {
     });
 }
 
+/// Finds what a click on this pixel would take, and lights it up. Only looks again when something has moved.
+fn aim(app: &mut App, renderer: &mut Renderer, pointer: Option<DVec2>, shift: bool) {
+    let now = pointer.map(|pixel| (pixel, app.camera, app.tool, shift, app.section));
+    if now.is_some() && now == app.aim {
+        return;
+    }
+    (app.aim, app.aimed, app.hovered) = (now, None, None);
+    let Some(pixel) = pointer else { return };
+    let began = std::time::Instant::now();
+    let measuring = app.tool == Tool::Measure;
+    let found = pick(app, renderer, pixel, if app.tool == Tool::Align { 0 } else { (4. * app.scale) as u32 });
+    let id = found.map(|p| p.id);
+    app.aimed = if measuring { snap(app, renderer, pixel, found, shift) } else { id.map(Item::Whole) };
+    let mesh = app.document.as_ref().is_some_and(|d| d.model.structure.mesh);
+    app.hovered = app.aimed.and_then(Item::id).or(id).filter(|id| !(mesh && matches!(id, Id::Body(_))));
+    app.slow = began.elapsed().as_millis() >= 10;
+}
+
+/// What the camera turns around: the point under the mouse. Where there is none, between the parts, it is as deep as what is
+/// nearest on the screen. Far from everything it is the middle of the model.
+fn turning_point(app: &mut App, renderer: &mut Renderer, pixel: DVec2) -> DVec3 {
+    let view = app.view();
+    let near = app.document.as_mut().and_then(|d| renderer.depth_near(&mut d.scene, &view, pixel, view.height / 4).ok()?);
+    near.unwrap_or_else(|| app.middle())
+}
+
 fn pick(app: &mut App, renderer: &mut Renderer, pixel: DVec2, reach: u32) -> Option<Pick> {
     if reach > 0 {
-        let near = cut_lines(app).filter_map(|(id, line, _)| Some((id, beside(app, &line, pixel)?)));
+        let near = cut_lines(app, pixel, f64::from(reach)).filter_map(|(id, line)| Some((id, beside(app, &line, pixel)?)));
         if let Some((id, (_, point))) = near.filter(|(_, n)| n.0 <= f64::from(reach)).min_by(|a, b| a.1.0.total_cmp(&b.1.0)) {
             return Some(Pick { id, point });
         }
@@ -887,10 +1089,9 @@ fn pick(app: &mut App, renderer: &mut Renderer, pixel: DVec2, reach: u32) -> Opt
 }
 
 /// What a click with the measuring tool means: a corner, a center, the middle of an edge, the edge or the face. Or the
-/// very point under the pointer.
-fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: bool) -> Option<Item> {
+/// very point under the pointer, where `found` is.
+fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, found: Option<Pick>, exactly_there: bool) -> Option<Item> {
     let reach = f64::from(app.scale) * 7.;
-    let found = pick(app, renderer, pixel, (4. * app.scale) as u32);
     if exactly_there {
         return found.map(|p| Item::Point(p.point, Basis::Sampled));
     }
@@ -903,12 +1104,13 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, exactly_there: boo
     let mut near: Vec<(u8, f64, Item, DVec3)> = Vec::new();
     let away = |p: DVec3| view.camera.pixel(p, view.width, view.height).distance(pixel);
     let kept = |p: DVec3| view.section.is_none_or(|s| s.above(p) * pixels_per_mm < 0.5);
+    let around = |g: &Geometry, f: u32, id: &dyn Fn(u32) -> Id| {
+        let face = g.faces()[f as usize];
+        g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(|&e| id(e)).collect()
+    };
     let edges: Vec<Id> = match found.map(|p| p.id) {
-        Some(Id::Face(b, f)) => {
-            let g = scene.geometry(b)?;
-            let face = g.faces()[f as usize];
-            g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(|&e| Id::Edge(b, e)).collect()
-        }
+        Some(Id::Face(b, f)) => around(scene.geometry(b)?, f, &|e| Id::Edge(b, e)),
+        Some(Id::CutFace(b, f)) => around(&scene.outline.get(&b)?.1, f, &|e| Id::Cut(b, e)),
         Some(id @ (Id::Edge(..) | Id::Cut(..))) => vec![id],
         Some(Id::Body(b)) if mesh => (0..scene.geometry(b)?.edges().len() as u32).map(|e| Id::Edge(b, e)).collect(),
         _ => Vec::new(),
@@ -982,11 +1184,23 @@ fn show_all(ui: &mut Ui, app: &mut App) {
 }
 
 fn side(ui: &mut Ui, app: &mut App) {
-    let Some(document) = &app.document else {
+    if app.document.is_none() {
         ui.add_space(8.);
         ui.weak("No file is open");
         return;
-    };
+    }
+    // At the bottom and always in view, as large as it needs to be, but never more than half.
+    let most = ui.available_height() * 0.45;
+    Panel::bottom("properties").resizable(false).show(ui, |ui| {
+        ScrollArea::vertical().auto_shrink([false, true]).min_scrolled_height(most).max_height(most).show(ui, |ui| properties(ui, app));
+    });
+    let scroll = ScrollArea::vertical().auto_shrink(false).animated(false);
+    CentralPanel::default().frame(Frame::NONE).show(ui, |ui| scroll.show(ui, |ui| contents(ui, app)));
+}
+
+/// The file and its bodies, which scroll together.
+fn contents(ui: &mut Ui, app: &mut App) {
+    let Some(document) = &app.document else { return };
     let file = &document.model.structure.file;
     let title = document.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     ui.add_space(4.);
@@ -1004,7 +1218,7 @@ fn side(ui: &mut Ui, app: &mut App) {
             ("Date", file.date.clone()),
             ("Units", file.unit.clone()),
         ];
-        table(ui, "file", &facts);
+        table(ui, &facts);
     });
     let mesh = document.model.structure.mesh;
     let unit = file.unit.clone();
@@ -1020,24 +1234,52 @@ fn side(ui: &mut Ui, app: &mut App) {
         }
     }
     ui.separator();
-    Panel::bottom("properties").resizable(true).default_size(250.).size_range(60.0..=(ui.available_height() * 0.55).max(60.)).show(ui, |ui| {
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| properties(ui, app));
-    });
-    CentralPanel::default().frame(Frame::NONE).show(ui, |ui| tree(ui, app));
+    tree(ui, app);
 }
 
 fn bytes(n: u64) -> String {
     if n < 1 << 20 { format!("{} KB", n.div_ceil(1024)) } else { format!("{:.1} MB", n as f64 / f64::from(1 << 20)) }
 }
 
-/// Leaves out what is empty.
-fn table(ui: &mut Ui, id: &str, facts: &[(&str, String)]) {
-    Grid::new(id).num_columns(2).spacing([10., 3.]).show(ui, |ui| {
-        for (name, value) in facts.iter().filter(|f| !f.1.trim().is_empty()) {
-            ui.with_layout(Layout::left_to_right(Align::Min), |ui| ui.weak(*name));
+/// The row of a table that Ctrl+C copies, and its value.
+type Chosen = (Key, String);
+
+fn chosen() -> Key {
+    Key::unique("chosen value")
+}
+
+/// Leaves out what is empty. What is too long ends with "…", and shows all of it under the mouse. A click selects a value.
+fn table(ui: &mut Ui, facts: &[(&str, String)]) {
+    let facts: Vec<_> = facts.iter().filter(|f| !f.1.trim().is_empty()).collect();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = |name: &str| ui.painter().layout_no_wrap(short(name).into(), font.clone(), theme::now(ui).text).size().x;
+    let names = facts.iter().map(|f| wide(f.0)).fold(0., f32::max).min(ui.available_width() * 0.45);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        for (i, (name, value)) in facts.into_iter().enumerate() {
+            // Not to be reached with Tab, as there can be dozens.
+            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::CLICK);
+            let this = (response.id, value.clone());
+            let on = ui.data(|d| d.get_temp::<Chosen>(chosen())).is_some_and(|chosen| chosen == this);
+            // Here, so that only what is on the screen is copied. A part of a text, selected by dragging, is copied by egui.
+            if on && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+                ui.copy_text(value.clone());
+            }
+            if on || i % 2 == 0 {
+                let theme = theme::now(ui);
+                ui.painter().rect_filled(row, 0., if on { theme.selected() } else { theme.stripe() });
+            }
+            let row = row.shrink2(vec2(6., 0.));
+            let (left, right) = row.split_left_right_at_x(row.left() + names);
+            let mut cell = |rect, label: egui::Label| ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center))).add(label.truncate());
+            let name = RichText::new(short(name));
+            cell(left, egui::Label::new(if on { name } else { name.weak() }));
             // Never as anything but plain text, because it comes from the file.
-            ui.add(egui::Label::new(short(value)).wrap().selectable(true));
-            ui.end_row();
+            let text = cell(right.with_min_x(right.left() + 10.), egui::Label::new(short(value)).selectable(true));
+            // Clicking twice, or with Shift, selects a part of the text.
+            if [response, text].iter().any(|r| r.clicked() && !r.double_clicked() && !r.triple_clicked()) && !ui.input(|i| i.modifiers.shift) {
+                ui.data_mut(|d| d.insert_temp(chosen(), this));
+            }
         }
     });
 }
@@ -1046,19 +1288,35 @@ fn tree(ui: &mut Ui, app: &mut App) {
     let Some(document) = &app.document else { return };
     let rows = document.rows();
     let show = document.scene.show();
-    let all = ui.horizontal(|ui| {
+    let (mut all, mut fold) = (false, None);
+    ui.horizontal(|ui| {
         ui.label(format!("Bodies ({})", document.scene.instances.len()));
-        show.hidden.contains(&true) && ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.small_button("Show all").clicked()).inner
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if document.folds() {
+                for (icon, name, collapsed) in [(Icon::Collapse, "Collapse all", true), (Icon::Expand, "Expand all", false)] {
+                    if icons::button(ui, icon, name, "", false).clicked() {
+                        fold = Some(collapsed);
+                    }
+                }
+            }
+            all = show.hidden.contains(&true) && ui.small_button("Show all").clicked();
+        });
     });
     let mut chosen: Vec<bool> = vec![false; show.hidden.len()];
     app.selection.iter().for_each(|id| chosen[id.body() as usize] = true);
-    let mut area = ScrollArea::vertical().auto_shrink(false);
     ui.spacing_mut().item_spacing.y = 0.;
+    // Only the rows that are in view are drawn, because there can be thousands.
+    let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows.len() as f32 * ROW), Sense::hover());
+    let row = |i: usize| Rect::from_min_size(whole.min + vec2(0., i as f32 * ROW), vec2(whole.width(), ROW));
+    let view = ui.clip_rect();
     if let Some(node) = app.reveal.take()
-        && let Some(row) = rows.iter().position(|&r| r == node)
+        && let Some(i) = rows.iter().position(|&r| r == node)
+        && !(view.top()..=view.bottom() - ROW).contains(&row(i).top())
     {
-        area = area.vertical_scroll_offset((row as f32 * ROW - ui.available_height() / 2.).max(0.));
+        ui.scroll_to_rect(row(i), Some(Align::Center));
     }
+    let line = |y: f32| (((y - whole.top()) / ROW).max(0.) as usize).min(rows.len());
+    let visible = line(view.top())..(line(view.bottom()) + 1).min(rows.len());
     enum Act {
         Fold(usize),
         Hide(std::ops::Range<u32>, bool),
@@ -1067,63 +1325,66 @@ fn tree(ui: &mut Ui, app: &mut App) {
     }
     let mut act = None;
     let mut menu = None;
-    area.show_rows(ui, ROW, rows.len(), |ui, visible| {
-        for &node in &rows[visible] {
-            let bodies = document.bodies(node);
-            let range = bodies.start as usize..bodies.end as usize;
-            let hidden = !range.is_empty() && show.hidden[range.clone()].iter().all(|h| *h);
-            let selected = !range.is_empty() && chosen[range].iter().all(|c| *c);
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-            let name = name_of(&document.model.structure, node);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
-            let visuals = ui.visuals();
-            let color = if hidden && !selected { visuals.weak_text_color() } else { visuals.text_color() };
-            if selected || response.hovered() {
-                let fill = if selected { visuals.selection.bg_fill } else { visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.5) };
-                ui.painter().rect_filled(rect, 3., fill);
-            }
-            theme::ring(ui, &response);
-            let start = rect.left() + 4. + document.levels[node].min(20) as f32 * 14.;
-            let icon = |x: f32| Rect::from_min_size(egui::pos2(x, rect.top()), vec2(18., ROW));
-            let paint = |ui: &Ui, at: Rect, text: &str| _ = ui.painter().text(at.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.), color);
-            if document.ends[node] > node + 1 {
-                let at = icon(start);
-                let fold = ui.interact(at, response.id.with("fold"), Sense::click());
-                if fold.clicked() {
-                    act = Some(Act::Fold(node));
-                }
-                theme::ring(ui, &fold);
-                paint(ui, at, if document.collapsed[node] { RIGHT } else { DOWN });
-            }
-            let eye = icon(rect.right() - 22.);
-            let toggle = ui.interact(eye, response.id.with("eye"), Sense::click()).on_hover_text(if hidden { "Show" } else { "Hide" });
-            if toggle.clicked() {
-                act = Some(Act::Hide(bodies.clone(), !hidden));
-            }
-            theme::ring(ui, &toggle);
-            if hidden || response.hovered() || toggle.hovered() || toggle.has_focus() {
-                paint(ui, eye, if hidden { HIDDEN } else { SEEN });
-            }
-            let text = Rect::from_min_max(egui::pos2(start + 20., rect.top()), egui::pos2(eye.left(), rect.bottom()));
-            let galley = egui::WidgetText::from(RichText::new(name).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text.width(), egui::TextStyle::Body);
-            ui.painter().galley(egui::pos2(text.left(), text.center().y - galley.size().y / 2.), galley, color);
-            if response.clicked() {
-                let more = ui.input(|i| i.modifiers.command);
-                act = Some(Act::Select(bodies.clone(), more, more && selected));
-            }
-            if response.secondary_clicked() && !selected {
-                act = Some(Act::Select(bodies, false, false));
-            }
-            if response.secondary_clicked() || response.context_menu_opened() {
-                menu = Some(response);
-            }
+    for i in visible {
+        let node = rows[i];
+        let bodies = document.bodies(node);
+        let range = bodies.start as usize..bodies.end as usize;
+        let hidden = !range.is_empty() && show.hidden[range.clone()].iter().all(|h| *h);
+        let selected = !range.is_empty() && chosen[range].iter().all(|c| *c);
+        let rect = row(i);
+        let response = ui.interact(rect, Key::unique(("row", node)), Sense::click());
+        let name = name_of(&document.model.structure, node);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+        let visuals = ui.visuals();
+        let color = if hidden && !selected { visuals.weak_text_color() } else { visuals.text_color() };
+        if selected || response.hovered() {
+            let fill = if selected { visuals.selection.bg_fill } else { visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.5) };
+            ui.painter().rect_filled(rect, 3., fill);
         }
-    });
+        theme::ring(ui, &response);
+        let start = rect.left() + 4. + document.levels[node].min(20) as f32 * 14.;
+        let icon = |x: f32| Rect::from_min_size(egui::pos2(x, rect.top()), vec2(18., ROW));
+        let paint = |ui: &Ui, at: Rect, text: &str| _ = ui.painter().text(at.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.), color);
+        if document.ends[node] > node + 1 {
+            let at = icon(start);
+            let fold = ui.interact(at, response.id.with("fold"), Sense::click());
+            if fold.clicked() {
+                act = Some(Act::Fold(node));
+            }
+            theme::ring(ui, &fold);
+            paint(ui, at, if document.collapsed[node] { RIGHT } else { DOWN });
+        }
+        let eye = icon(rect.right() - 22.);
+        let toggle = ui.interact(eye, response.id.with("eye"), Sense::click()).on_hover_text(if hidden { "Show" } else { "Hide" });
+        if toggle.clicked() {
+            act = Some(Act::Hide(bodies.clone(), !hidden));
+        }
+        theme::ring(ui, &toggle);
+        if hidden || response.hovered() || toggle.hovered() || toggle.has_focus() {
+            paint(ui, eye, if hidden { HIDDEN } else { SEEN });
+        }
+        let text = Rect::from_min_max(egui::pos2(start + 20., rect.top()), egui::pos2(eye.left(), rect.bottom()));
+        let galley = egui::WidgetText::from(RichText::new(name).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text.width(), egui::TextStyle::Body);
+        ui.painter().galley(egui::pos2(text.left(), text.center().y - galley.size().y / 2.), galley, color);
+        if response.clicked() {
+            let more = ui.input(|i| i.modifiers.command);
+            act = Some(Act::Select(bodies.clone(), more, more && selected));
+        }
+        if response.secondary_clicked() && !selected {
+            act = Some(Act::Select(bodies, false, false));
+        }
+        if response.secondary_clicked() || response.context_menu_opened() {
+            menu = Some(response);
+        }
+    }
     if let Some(response) = menu {
         response.context_menu(|ui| body_menu(ui, app));
     }
-    if all.inner {
+    if all {
         app.show_all();
+    }
+    if let (Some(collapsed), Some(document)) = (fold, &mut app.document) {
+        document.fold_all(collapsed);
     }
     match act {
         Some(Act::Fold(node)) => {
@@ -1161,11 +1422,12 @@ fn properties(ui: &mut Ui, app: &App) {
         Id::Face(..) => "Face",
         Id::Edge(..) => "Edge",
         Id::Cut(..) => "Edge of the cut",
+        Id::CutFace(..) => "Face of the cut",
     });
     let mut facts = vec![("ID", id.to_string())];
     let geometry = document.scene.geometry(id.body());
-    match (id, if let Id::Cut(b, _) = id { document.scene.outline.get(&b).map(|o| &o.1) } else { geometry }) {
-        (Id::Face(_, f), Some(g)) => {
+    match (id, if let Id::Cut(b, _) | Id::CutFace(b, _) = id { document.scene.outline.get(&b).map(|o| &o.1) } else { geometry }) {
+        (Id::Face(_, f) | Id::CutFace(_, f), Some(g)) => {
             let face = &g.faces()[f as usize];
             facts.push(("Kind", FACE_KINDS.get(face.kind as usize).unwrap_or(&"").to_string()));
             if face.flags & FACE_FAILED != 0 {
@@ -1196,7 +1458,7 @@ fn properties(ui: &mut Ui, app: &App) {
             facts.push(("Faces", geometry.map_or(0, |g| g.faces().len()).to_string()));
         }
     }
-    table(ui, "selection", &facts);
+    table(ui, &facts);
     ui.add_space(6.);
     ui.strong("Part");
     let color = if instance.color != 0 { instance.color } else { part.color };
@@ -1210,7 +1472,7 @@ fn properties(ui: &mut Ui, app: &App) {
         ("Color", if color == 0 { String::new() } else { skimview_core::shot::color(color) }),
     ];
     facts.extend(part.properties.iter().map(|(name, value)| (name.as_str(), value.clone())));
-    table(ui, "part", &facts);
+    table(ui, &facts);
 }
 
 #[cfg(test)]
@@ -1219,11 +1481,11 @@ mod tests {
     use crate::app::Document;
     use crate::app::tests::{opened, opened_mesh};
     use crate::window::Painter;
-    use skimview_core::camera::Camera;
+    use skimview_core::camera::{Camera, extent};
     use skimview_core::model::Node;
     use windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
-    use egui::{Event, Pos2, Shape, pos2};
+    use egui::{Event, Pos2, pos2};
     use glam::dvec3;
 
     /// Uses the panels as a person does, but without a window.
@@ -1240,6 +1502,7 @@ mod tests {
         copied: Option<egui::OutputCommand>,
         time: f64,
         held: Modifiers,
+        pointer: CursorIcon,
         /// When the panels want to be drawn again although nothing happens.
         again: std::time::Duration,
     }
@@ -1256,7 +1519,7 @@ mod tests {
             ctx.set_pixels_per_point(scale);
             let renderer = Renderer::new(true).unwrap();
             let painter = Painter::new(&renderer).unwrap();
-            let mut this = Self { app, renderer, ctx, seen: Vec::new(), painter, panels: Vec::new(), size, asked: None, copied: None, time: 0., held: Modifiers::NONE, again: Default::default() };
+            let mut this = Self { app, renderer, ctx, seen: Vec::new(), painter, panels: Vec::new(), size, asked: None, copied: None, time: 0., held: Modifiers::NONE, pointer: CursorIcon::Default, again: Default::default() };
             (0..3).for_each(|_| this.sees(Vec::new()));
             this
         }
@@ -1268,6 +1531,7 @@ mod tests {
             let Self { app, renderer, asked, .. } = self;
             let mut output = self.ctx.run_ui(input, |ui| *asked = show(ui, app, renderer).or(*asked));
             self.copied = output.platform_output.commands.pop().or(self.copied.take());
+            self.pointer = output.platform_output.cursor_icon;
             self.again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             self.painter.update(std::mem::take(&mut output.textures_delta));
             self.painter.behind = self.app.theme.viewport;
@@ -1339,6 +1603,14 @@ mod tests {
             self.click(pos, PointerButton::Primary);
         }
 
+        /// Switches the section on or off, with its settings open.
+        fn cuts(&mut self) {
+            if self.find("Section view").is_none() {
+                self.choose("Section");
+            }
+            self.choose("Section view");
+        }
+
         fn drag(&mut self, from: Pos2, to: Pos2, button: PointerButton) {
             self.press(from, button, true);
             (1..=4).for_each(|i| self.sees(vec![Event::PointerMoved(from.lerp(to, i as f32 / 4.))]));
@@ -1396,7 +1668,7 @@ mod tests {
         still(&mut me, "model");
         me.key(K::M, Modifiers::NONE);
         still(&mut me, "measuring");
-        me.choose("Section");
+        me.cuts();
         still(&mut me, "measuring a cut");
         me.key(K::M, Modifiers::NONE);
         still(&mut me, "cut");
@@ -1438,6 +1710,7 @@ mod tests {
             (before.axes != me.app.camera.axes, before.target != me.app.camera.target)
         };
         assert!(turned(&mut me, PointerButton::Primary).0 && !turned(&mut me, PointerButton::Middle).0);
+        assert!(me.app.display.floor);
         me.choose("Display");
         me.choose("Floor grid");
         me.choose("Always start like this");
@@ -1451,8 +1724,8 @@ mod tests {
         me.key(K::Escape, Modifiers::NONE);
         assert_eq!((turned(&mut me, PointerButton::Primary), turned(&mut me, PointerButton::Middle).0), ((false, true), true));
         let settings = me.app.settings.clone();
-        assert!(settings.display.floor && settings.middle_rotates && settings.scroll_reversed && settings.dark == Some(false));
-        assert!(App::new(settings, Arc::new(|| ())).display.floor);
+        assert!(!settings.display.floor && settings.middle_rotates && settings.scroll_reversed && settings.dark == Some(false));
+        assert!(!App::new(settings, Arc::new(|| ())).display.floor);
     }
 
     #[test]
@@ -1483,26 +1756,199 @@ mod tests {
         assert!(me.app.loading.is_some());
     }
 
+    impl Person {
+        fn copies_text(&mut self) -> Option<String> {
+            self.copied = None;
+            self.sees(vec![Event::Copy]);
+            self.sees(Vec::new());
+            self.copied.take().map(|c| if let egui::OutputCommand::CopyText(text) = c { text } else { panic!("not a text") })
+        }
+
+        fn copies_picture(&mut self) -> Arc<ColorImage> {
+            self.copied = None;
+            self.key(K::C, Modifiers::COMMAND | Modifiers::CTRL | Modifiers::SHIFT);
+            let Some(egui::OutputCommand::CopyImage(image)) = self.copied.take() else { panic!("no picture") };
+            assert_eq!(image.resolution(), [self.app.place[2] as usize, self.app.place[3] as usize]);
+            image.into()
+        }
+    }
+
     #[test]
-    fn the_picture_goes_to_the_clipboard_unless_text_is_selected() {
+    fn a_click_on_a_value_selects_it_to_be_copied() {
         let mut me = Person::new("block");
-        me.draws();
-        me.sees(vec![Event::Copy]);
-        me.sees(Vec::new());
-        let [_, _, width, height] = me.app.place.map(|v| v as usize);
-        assert!(matches!(&me.copied, Some(egui::OutputCommand::CopyImage(image)) if image.resolution() == [width, height] && image.pixels().iter().all(|p| p.a() == 255)));
         me.click(CENTER, PointerButton::Primary);
-        let (_, at) = me.value("Area");
-        me.drag(at - vec2(20., 0.), at + vec2(20., 0.), PointerButton::Primary);
-        me.sees(vec![Event::Copy]);
+        assert_eq!(me.copies_text(), None);
+        let (area, at) = me.value("Area");
+        me.click(at, PointerButton::Primary);
+        assert_eq!(me.copies_text(), Some(area.clone()));
+        // Also beside the letters, and on the name.
+        for at in [at + vec2(60., 0.), me.find("Kind").unwrap()] {
+            me.click(at, PointerButton::Primary);
+            let copied = me.copies_text();
+            assert_eq!(copied, Some(if at.y == me.find("Kind").unwrap().y { me.value("Kind").0 } else { area.clone() }));
+        }
+        // All of it, although the sidebar shows less.
+        me.choose("Metadata");
+        let system = me.app.document.as_ref().unwrap().model.structure.file.system.clone();
+        me.click(me.value("System").1, PointerButton::Primary);
+        assert_eq!(me.copies_text(), Some(system));
+        me.click(CENTER, PointerButton::Primary);
+        assert_eq!(me.copies_text(), None, "a click elsewhere ends it");
+        // Another file has other values. The second click on the face has selected the body.
+        me.click(me.value("X size").1, PointerButton::Primary);
+        assert!(me.copies_text().is_some());
+        let before = std::mem::replace(&mut me.app, opened("cylinder"));
         me.sees(Vec::new());
-        assert!(matches!(&me.copied, Some(egui::OutputCommand::CopyText(text)) if !text.is_empty()), "{:?}", me.copied.is_some());
+        assert_eq!(me.copies_text(), None, "it is no longer on the screen");
+        me.app = before;
+        (0..2).for_each(|_| me.sees(Vec::new())); // the table finds its height
+        // A part of it, by dragging.
+        let (size, at) = me.value("X size");
+        me.drag(at - vec2(8., 0.), at + vec2(8., 0.), PointerButton::Primary);
+        assert!(me.copies_text().is_some_and(|part| size.contains(&part) && part.len() < size.len()));
+    }
+
+    #[test]
+    fn the_picture_can_be_copied_whatever_has_the_keyboard() {
+        let mut me = Person::new("block");
+        me.app.display.floor = true;
+        me.draws();
+        let before = me.renderer.image().unwrap().rgba;
+        let plain = me.copies_picture();
+        assert_eq!(me.renderer.image().unwrap().rgba, before, "the window shows something else");
+        let [width, height] = plain.resolution();
+        let clear = plain.pixels().iter().filter(|p| p.a() == 0).count();
+        let solid = plain.pixels().iter().filter(|p| p.a() == 255).count();
+        assert!(clear > width * height / 4 && solid > width * height / 10 && plain.pixels()[0].a() == 0, "{clear} clear and {solid} solid of {width} x {height}");
+        assert!(clear + solid > width * height * 98 / 100, "the grid is in it");
+
+        // What is selected and what is under the mouse belong to the window, not to the part.
+        me.click(CENTER, PointerButton::Primary);
+        assert!(!me.app.selection.is_empty() && me.app.hovered.is_some());
+        assert!(me.copies_picture() == plain, "the selection is in it");
+        assert!(!me.app.selection.is_empty() && !me.app.document.as_ref().unwrap().scene.show().highlighted.is_empty());
+        me.click(me.value("Area").1, PointerButton::Primary);
+        assert!(me.copies_picture() == plain, "not with text selected");
+        me.key(K::F1, Modifiers::NONE);
+        assert!(me.copies_picture() == plain, "not while a dialog is open");
+        me.key(K::Escape, Modifiers::NONE);
+        me.choose("Views");
+        assert!(me.copies_picture() == plain, "not while a menu is open");
+    }
+
+    #[test]
+    fn the_background_can_be_copied_too() {
+        let mut me = Person::new("block");
+        me.app.display.floor = true;
+        me.choose("Preferences");
+        me.choose("With the background");
+        me.key(K::Escape, Modifiers::NONE);
+        let whole = me.copies_picture();
+        assert!(whole.pixels().iter().all(|p| p.a() == 255) && whole.pixels()[0] == me.app.theme.viewport);
+        me.app.display.floor = false;
+        assert!(me.copies_picture() != whole, "the grid is missing");
+        me.cuts();
+        me.sees(Vec::new());
+        me.click(me.value("Offset").1, PointerButton::Primary);
+        assert!(me.ctx.egui_wants_keyboard_input());
+        me.copies_picture();
+        me.copied = None;
+        me.key(K::Escape, Modifiers::NONE);
+        me.choose("File");
+        me.choose("Copy picture");
+        assert!(matches!(me.copied, Some(egui::OutputCommand::CopyImage(_))));
+    }
+
+    #[test]
+    fn a_second_click_selects_the_body() {
+        let mut me = Person::new("block");
+        me.click(CENTER, PointerButton::Primary);
+        let [face @ Id::Face(body, _)] = me.app.selection[..] else { panic!("{:?}", me.app.selection) };
+        for expected in [Id::Body(body), face, Id::Body(body)] {
+            me.click(CENTER, PointerButton::Primary);
+            assert_eq!(me.app.selection, [expected]);
+        }
+        me.choose("Measure");
+        me.click(CENTER, PointerButton::Primary);
+        assert!(!me.app.measurement.items.iter().any(|item| matches!(item, Item::Whole(Id::Body(_)))));
+    }
+
+    #[test]
+    fn every_icon_says_its_name_under_the_mouse() {
+        let mut me = Person::new("nested_assembly_colors");
+        let mut missing = Vec::new();
+        for opened in ["", "Section", "Views", "Display"] {
+            if !opened.is_empty() {
+                me.choose(opened);
+            }
+            for name in ["Views", "Section", "Display", "Select", "Other tools", "Measure", "Hide sidebar", "Expand all", "Collapse all"] {
+                let Some(at) = me.find(name) else { panic!("no {name}") };
+                me.sees(vec![Event::PointerMoved(pos2(600., 5.))]); // away from everything
+                me.sees(vec![Event::PointerMoved(at)]);
+                me.time += 1.; // names only show after a moment
+                (0..3).for_each(|_| me.sees(Vec::new()));
+                if me.seen.iter().filter(|(text, _)| text.starts_with(name)).count() < 2 {
+                    missing.push(format!("{name} after {opened:?}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn what_the_buttons_open_is_in_a_box_of_its_own_below_them() {
+        let mut me = Person::new("block");
+        me.app.display.keep_cube = true;
+        for (button, name) in [("Views", "views"), ("Section", "section"), ("Display", "display")] {
+            me.choose(button);
+            me.sees(Vec::new());
+            let area = |name: &str| me.ctx.memory(|m| m.area_rect(Key::unique(name)));
+            let [bar, opened] = ["view buttons", name].map(|name| area(name).unwrap_or_else(|| panic!("no {name}")));
+            assert_eq!([opened.right() - bar.right(), opened.top() - bar.bottom()].map(f32::round), [0., 4.], "{button}: {opened:?} below {bar:?}");
+            // The cube that stays in view goes out of the way, or is the one in the box.
+            if name != "views" {
+                assert_eq!((area("cube").unwrap().top() - opened.bottom()).round(), 4., "{button}");
+            }
+            me.choose(button);
+            me.sees(Vec::new());
+        }
+    }
+
+    #[test]
+    fn the_tree_can_be_opened_and_closed_at_once() {
+        let mut me = Person::new("nested_assembly_colors");
+        let rows = |me: &Person| me.app.document.as_ref().unwrap().rows().len();
+        let all = rows(&me);
+        me.choose("Collapse all");
+        let few = rows(&me);
+        assert!(few > 1 && few < all, "{few} of {all}");
+        me.choose("Expand all");
+        assert_eq!(rows(&me), all);
+        assert!(Person::new("block").find("Expand all").is_none(), "there is nothing to expand");
+    }
+
+    #[test]
+    fn ctrl_and_an_arrow_go_to_the_next_file() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["a.step", "b.step", "c.step"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let mut me = Person::new("block");
+        me.app.open(folder.join("b.step"));
+        let opening = |me: &Person| me.app.loading.as_ref().map(|l| l.path.file_name().unwrap().to_owned());
+        let opened = [(K::ArrowRight, Modifiers::NONE), (K::ArrowRight, Modifiers::COMMAND | Modifiers::CTRL), (K::ArrowLeft, Modifiers::COMMAND | Modifiers::CTRL)].map(|(key, held)| {
+            me.key(key, held);
+            opening(&me)
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(opened, ["b.step", "c.step", "b.step"].map(|name| Some(name.into())));
     }
 
     #[test]
     fn esc_in_a_field_or_on_a_button_only_leaves_that() {
         let mut me = Person::new("block");
-        me.choose("Section");
+        me.cuts();
         me.sees(Vec::new());
         me.click(me.value("Offset").1, PointerButton::Primary);
         me.sees(vec![Event::Text("3".into())]);
@@ -1514,6 +1960,206 @@ mod tests {
         assert!(me.asked.is_none(), "it closed the window");
         me.key(K::Escape, Modifiers::NONE);
         assert_eq!(me.asked, Some(Ask::Exit));
+    }
+
+    #[test]
+    fn a_menu_closes_when_something_else_is_clicked() {
+        let mut me = Person::new("block");
+        me.choose("Views");
+        me.cuts();
+        assert!(me.find("Home").is_none() && me.app.section.is_some(), "Section leaves Views open");
+        me.choose("Views");
+        me.choose("Display");
+        assert!(me.find("Home").is_none() && me.find("Floor grid").is_some(), "Display leaves Views open");
+        me.choose("Measure");
+        assert!(me.find("Floor grid").is_none() && me.app.tool == Tool::Measure, "Measure leaves Display open");
+    }
+
+    #[test]
+    fn no_window_covers_another() {
+        let mut me = Person::new("block");
+        me.cuts();
+        assert!(me.find("Offset").is_some());
+        for (menu, inside) in [("Views", "Home"), ("Display", "Floor grid")] {
+            me.choose(menu);
+            assert!(me.find(inside).is_some() && me.find("Offset").is_none() && me.app.section.is_some(), "{menu} covers the section's window");
+            me.choose(menu);
+            me.sees(Vec::new());
+            assert!(me.find(inside).is_none() && me.find("Offset").is_some(), "{:?}", me.seen);
+        }
+    }
+
+    #[test]
+    fn shift_and_an_arrow_go_to_the_next_view() {
+        let mut me = Person::new("block");
+        me.app.look(Camera::named("front").unwrap());
+        me.sees(Vec::new());
+        for (key, around, elevation) in [(K::ArrowRight, 45., 0.), (K::ArrowUp, 45., 35.264_389_682_754_654), (K::ArrowUp, 0., 90.), (K::ArrowDown, 0., 45.), (K::ArrowLeft, 315., 35.264_389_682_754_654)] {
+            me.key(key, Modifiers::SHIFT);
+            assert!(me.app.camera.axes.abs_diff_eq(Camera::angles(around, elevation).axes, 1e-9), "{key:?} did not go to {around} {elevation}");
+            assert!(me.app.loading.is_none(), "that is for the arrows without Shift");
+        }
+    }
+
+    #[test]
+    fn the_camera_glides_or_snaps() {
+        let mut me = Person::new("block");
+        me.app.look(Camera::named("front").unwrap());
+        me.sees(Vec::new());
+        me.key(K::ArrowRight, Modifiers::SHIFT);
+        let snapped = me.app.camera;
+        me.key(K::ArrowLeft, Modifiers::SHIFT);
+        me.choose("Preferences");
+        me.choose("Glide");
+        me.key(K::Escape, Modifiers::NONE);
+        let around = |me: &Person| me.app.camera.direction().0;
+        let mut angles = vec![around(&me)];
+        me.sees(vec![Event::Key { key: K::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }]);
+        for _ in 0..12 {
+            assert!(me.app.gliding.is_none() || me.again == std::time::Duration::ZERO, "it stops on the way");
+            me.sees(Vec::new());
+            angles.push(around(&me));
+        }
+        let steps: Vec<f64> = angles.windows(2).map(|a| a[1] - a[0]).filter(|step| *step > 0.).collect();
+        let (first, last, most) = (steps[0], steps[steps.len() - 1], steps.iter().copied().fold(0., f64::max));
+        assert!(steps.len() >= 6 && most > 2. * first && most > 2. * last, "it does not get faster and slower: {steps:?}");
+        assert!(me.app.camera == snapped && me.app.gliding.is_none(), "it ends elsewhere: {:?} {snapped:?}", me.app.camera);
+        // Two at once add up, and moving the mouse takes over.
+        me.key(K::ArrowRight, Modifiers::SHIFT);
+        me.key(K::ArrowRight, Modifiers::SHIFT);
+        (0..12).for_each(|_| me.sees(Vec::new()));
+        assert!((around(&me) - 135.).abs() < 1e-9, "{}", around(&me));
+        // Fitting on the way does not stop it half way.
+        me.key(K::ArrowLeft, Modifiers::SHIFT);
+        me.key(K::F, Modifiers::NONE);
+        (0..12).for_each(|_| me.sees(Vec::new()));
+        assert!((around(&me) - 90.).abs() < 1e-9, "{}", around(&me));
+        me.key(K::Num4, Modifiers::NONE);
+        me.drag(CENTER, CENTER + vec2(60., 0.), PointerButton::Primary);
+        let there = me.app.camera;
+        (0..12).for_each(|_| me.sees(Vec::new()));
+        assert!(me.app.camera == there && me.app.gliding.is_none());
+    }
+
+    /// With the metadata open there was no room for the bodies, and no way to get there.
+    #[test]
+    fn the_whole_sidebar_scrolls() {
+        let mut me = Person::at(opened("nested_assembly_colors"), (1000, 420), 1.);
+        me.choose("Metadata");
+        let before = me.find("Metadata").unwrap();
+        let last = |me: &Person| me.seen.iter().filter(|(text, _)| text == "pin right").count();
+        assert_eq!(last(&me), 0, "there would be nothing to scroll for");
+        for _ in 0..20 {
+            me.sees(vec![Event::PointerMoved(before), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., -40.), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+        }
+        assert!(last(&me) > 0 && me.find("Metadata").is_none(), "{:?}", me.seen);
+        // What is selected can always be seen, and a click on the model brings its row into view.
+        assert!(me.find("Nothing is selected").is_some());
+        me.app.show_in_tree(Id::Body(0));
+        (0..2).for_each(|_| me.sees(Vec::new()));
+        assert!(me.find("straight").is_some() || me.find("bracket 1").is_some(), "{:?}", me.seen);
+    }
+
+    /// It lay on top of the right half of "Collapse all".
+    #[test]
+    fn the_scroll_bar_covers_nothing() {
+        let mut me = Person::at(opened("nested_assembly_colors"), (1000, 420), 1.);
+        me.choose("Metadata");
+        let rows = |me: &Person| me.app.document.as_ref().unwrap().rows().len();
+        let all = rows(&me);
+        let button = me.find("Collapse all").unwrap();
+        for at in [button + vec2(-9., 0.), button, button + vec2(9., 0.)] {
+            // It grows when the mouse is there.
+            (0..3).for_each(|_| me.sees(vec![Event::PointerMoved(at)]));
+            me.click(at, PointerButton::Primary);
+            assert!(rows(&me) < all, "a click at {at}, the button is at {button}");
+            me.app.document.as_mut().unwrap().fold_all(false);
+            me.sees(Vec::new());
+        }
+    }
+
+    #[test]
+    fn long_metadata_stays_on_one_line() {
+        let mut app = opened("block");
+        let file = &mut app.document.as_mut().unwrap().model.structure.file;
+        (file.name, file.author) = ("a name that is far too long for the narrow sidebar of this window ".repeat(4), "somebody".into());
+        let mut me = Person::at(app, (1000, 700), 1.);
+        me.choose("Metadata");
+        assert!((me.find("Author").unwrap().y - me.find("Schema").unwrap().y).abs() < 60., "{:?}", me.seen);
+        assert!((me.find("Schema").unwrap().y - me.find("Name").unwrap().y).abs() < 30., "{:?}", me.seen);
+    }
+
+    #[test]
+    fn what_a_click_would_take_lights_up() {
+        let mut me = Person::new("block");
+        let (low, high) = extent(me.app.document.as_ref().unwrap().scene.points(&[])).unwrap();
+        let hover = |me: &mut Person, p: Pos2| (0..2).for_each(|_| me.sees(vec![Event::PointerMoved(p)]));
+        let front = dvec3((low.x + high.x) / 2., low.y, (low.z + high.z) / 2.);
+        let (middle, side, corner) = (at(&me, front), at(&me, dvec3(low.x, low.y, low.z + 8.)), at(&me, dvec3(low.x, low.y, low.z)));
+        hover(&mut me, middle);
+        assert!(matches!(me.app.hovered, Some(Id::Face(..))) && me.app.view().hovered == me.app.hovered, "{:?}", me.app.hovered);
+        hover(&mut me, side);
+        assert!(matches!(me.app.hovered, Some(Id::Edge(..))), "{:?}", me.app.hovered);
+        assert_eq!(me.app.selection, [], "only a click selects");
+        hover(&mut me, pos2(300., 60.));
+        assert_eq!(me.app.hovered, None, "beside the model");
+        // Not while the model is turned.
+        me.press(middle, PointerButton::Primary, true);
+        hover(&mut me, middle + vec2(20., 0.));
+        assert_eq!(me.app.hovered, None);
+        me.press(middle + vec2(20., 0.), PointerButton::Primary, false);
+        me.app.home();
+        me.sees(Vec::new());
+
+        me.key(K::M, Modifiers::NONE);
+        for (spot, wanted) in [(middle, "a face"), (side, "an edge"), (corner, "a corner")] {
+            hover(&mut me, spot);
+            let (hovered, aimed) = (me.app.hovered, me.app.aimed);
+            me.click(spot, PointerButton::Primary);
+            assert_eq!(me.app.measurement.items.last().copied(), aimed, "a click takes something else than {wanted}");
+            assert!(matches!((wanted, hovered, aimed), ("a face", Some(Id::Face(..)), _) | ("an edge", Some(Id::Edge(..)), _) | ("a corner", _, Some(Item::Spot(..)))), "{wanted}: {hovered:?} {aimed:?}");
+            me.app.measure(Vec::new());
+        }
+        me.hold(Modifiers::SHIFT);
+        hover(&mut me, middle);
+        assert!(matches!((me.app.hovered, me.app.aimed), (Some(Id::Face(..)), Some(Item::Point(..)))), "{:?}", me.app.aimed);
+
+        // After zooming, by itself.
+        me.sees(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., 8.), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+        assert!(me.app.aimed.is_none() && me.again <= std::time::Duration::from_millis(60), "{:?}", me.again);
+        for _ in 0..30 {
+            me.sees(Vec::new());
+        }
+        assert!(me.app.aimed.is_some());
+
+        // As in a file with a million triangles: only when the mouse rests, and then by itself.
+        me.app.slow = true;
+        me.sees(vec![Event::PointerMoved(middle + vec2(3., 0.))]);
+        assert!(me.app.aimed.is_none() && me.again <= std::time::Duration::from_millis(60), "{:?}", me.again);
+        me.sees(Vec::new());
+        assert!(me.app.aimed.is_some());
+    }
+
+    #[test]
+    fn the_section_shows_its_plane_and_can_be_looked_at_straight() {
+        let mut me = Person::new("nested_boxes");
+        me.cuts();
+        me.sees(Vec::new());
+        for (turn, tilt) in [("30", "40"), ("0", "90"), ("200", "0"), ("0", "-90")] {
+            me.types("Tilt", tilt);
+            me.types("Turn", turn);
+            me.choose("Look straight at the cut");
+            let (section, axes) = (me.app.section.unwrap(), me.app.camera.axes);
+            assert!(section.normal().distance(axes.z_axis) < 1e-9 && axes.y_axis.z > -1e-9, "{turn} {tilt}: {axes}");
+            // The plane reaches past the model on all sides.
+            let sheet = sheet(&me.app, &section).unwrap();
+            assert!(sheet.iter().all(|p| section.above(*p).abs() < 1e-9));
+            let (left, right) = (sheet[1] - sheet[0], sheet[3] - sheet[0]);
+            for p in me.app.document.as_ref().unwrap().scene.points(&[]) {
+                let p = p - sheet[0];
+                assert!((0. ..left.length_squared()).contains(&p.dot(left)) && (0. ..right.length_squared()).contains(&p.dot(right)), "{turn} {tilt}: {p}");
+            }
+        }
     }
 
     #[test]
@@ -1621,20 +2267,14 @@ mod tests {
     }
 
     #[test]
-    fn small_bodies_are_not_covered_by_the_lines_of_their_cut() {
-        let mut me = Person::new("nested_boxes"); // 60 mm around the origin
-        let corners = me.app.document.as_ref().unwrap().scene.points(&[Id::Body(0)]);
-        assert!(corners[0].distance(corners[7]) > 100., "the first and the last are opposite: {corners:?}");
-        assert_eq!(strength(&me.app, &corners), 1.);
-        me.app.camera.height = 60. * 3f64.sqrt() * f64::from(me.app.place[3]) / 28.; // 28 pixels across
-        assert!((strength(&me.app, &corners) - 0.5).abs() < 1e-3);
-        me.app.camera.height *= 4.;
-        assert_eq!(strength(&me.app, &corners), 0., "too small");
-        me.app.home();
-        me.sees(Vec::new());
-        assert_eq!(strength(&me.app, &corners), 1.);
-        me.app.camera.target += me.app.camera.axes.x_axis * 1000.;
-        assert_eq!(strength(&me.app, &corners), 0., "outside the window");
+    fn the_frame_limit_takes_any_number_that_makes_sense() {
+        let mut me = Person::new("block");
+        me.choose("Preferences");
+        assert_eq!((me.value("Frames a second, at most").0.as_str(), me.app.settings.frames()), ("60", 60));
+        for (typed, meant) in [("144", 144), ("5", 10), ("500", 240), ("x", 240), ("10", 10)] {
+            me.types("Frames a second, at most", typed);
+            assert_eq!(me.app.settings.frames(), meant, "{typed}");
+        }
     }
 
     #[test]
@@ -1652,7 +2292,7 @@ mod tests {
     fn nothing_invisible_is_in_the_way() {
         let mut me = Person::new("nested_boxes");
         me.app.display.keep_cube = true;
-        me.choose("Section");
+        me.cuts();
         for name in ["Views", "Turn", "Front"] {
             let camera = me.app.camera;
             let beside = me.find(name).unwrap() - vec2(60., 0.);
@@ -1667,7 +2307,7 @@ mod tests {
     fn a_section_is_moved_and_turned_by_its_handles() {
         let mut me = Person::new("nested_boxes"); // 60 mm around the origin
         let plane = |me: &Person| { let s = me.app.section.unwrap(); (s.normal(), s.offset) };
-        me.choose("Section");
+        me.cuts();
         assert_eq!(plane(&me), (DVec3::Z, 0.));
         assert!(me.app.section.unwrap().ghost && me.find("Offset").is_some(), "{:?}", me.seen);
         let handles = |me: &Person| grips(&me.app, &me.app.section.unwrap(), None).map(|(_, line)| line);
@@ -1715,15 +2355,143 @@ mod tests {
         assert_eq!(plane(&me), (DVec3::NEG_Y, 0.));
         me.drag(at(&me, DVec3::ZERO), at(&me, DVec3::Z * 9.), PointerButton::Primary);
         assert!((plane(&me).1 - 9.).abs() < 0.2, "{:?}", plane(&me));
+        me.cuts();
+        assert!(me.app.section.is_none());
+    }
+
+    #[test]
+    fn the_section_stays_when_its_settings_are_closed() {
+        let mut me = Person::new("nested_boxes");
         me.choose("Section");
-        assert!(me.app.section.is_none() && me.find("Offset").is_none());
+        assert!(me.app.section.is_none() && me.find("Offset").is_some(), "opening the settings cuts nothing");
+        me.choose("Flip");
+        assert!(me.app.section.is_none(), "it does nothing while the section is off");
+        me.choose("Section view");
+        me.types("Offset", "12");
+        let set = me.app.section;
+        assert_eq!(set.unwrap().offset, 12.);
+        me.choose("Section");
+        assert!(me.app.section == set && me.find("Offset").is_none(), "{:?}", me.app.section);
+        // Another menu does not open them again.
+        me.choose("Views");
+        me.choose("Views");
+        assert!(me.find("Offset").is_none());
+        me.choose("Section");
+        me.choose("Section view");
+        assert!(me.app.section.is_none() && me.value("Offset").0 == "12.0", "{:?}", me.seen);
+        me.choose("Section view");
+        assert_eq!(me.app.section, set, "it comes back as it was");
+    }
+
+    #[test]
+    fn each_handle_can_be_switched_off() {
+        let mut me = Person::new("nested_boxes");
+        me.cuts();
+        let points = |me: &Person| { let g = grips(&me.app, &me.app.section.unwrap(), None); [g[0].1[1], g[1].1[8]].map(|p| at(me, p)) };
+        let hover = |me: &mut Person| points(me).map(|p| {
+            (0..2).for_each(|_| me.sees(vec![Event::PointerMoved(p)]));
+            me.pointer
+        });
+        assert_eq!(hover(&mut me), [CursorIcon::Move, TURNING]);
+        me.choose("Move handle");
+        assert!(me.app.settings.no_arrow && hover(&mut me) == [CursorIcon::Default, TURNING], "{:?}", hover(&mut me));
+        me.choose("Rotate handles");
+        assert_eq!(hover(&mut me), [CursorIcon::Default; 2]);
+        let before = me.app.section;
+        let [_, ring] = points(&me);
+        me.drag(ring, ring + vec2(30., 0.), PointerButton::Primary);
+        assert_eq!(me.app.section, before);
+        me.choose("Move handle");
+        assert_eq!(hover(&mut me), [CursorIcon::Move, CursorIcon::Default]);
+    }
+
+    #[test]
+    fn copying_the_view_says_so_for_a_moment() {
+        let mut me = Person::new("block");
+        me.copies_picture();
+        assert!(me.find("Copied view (transparent)").is_some_and(|at| at.x > 750. && at.y > 600.), "{:?}", me.seen);
+        me.time += 1.;
+        me.sees(Vec::new());
+        assert!(me.find("Copied view (transparent)").is_some() && me.again < std::time::Duration::from_secs(1));
+        me.time += 0.6;
+        me.sees(Vec::new());
+        assert!(me.find("Copied view (transparent)").is_none() && me.app.toast.is_none());
+        me.app.settings.copy_background = true;
+        me.copies_picture();
+        assert!(me.find("Copied view").is_some());
+        me.choose("Close this");
+        assert!(me.find("Copied view").is_none());
+    }
+
+    #[test]
+    fn the_frame_rate_is_that_of_the_last_movement() {
+        let mut me = Person::new("block");
+        me.time += 10.;
+        (0..15).for_each(|_| me.sees(Vec::new())); // every 50 ms
+        assert!(me.find("20 fps").is_some_and(|at| at.x < 330. && at.y < 60.), "{:?}", me.seen);
+        me.time += 100.;
+        me.sees(Vec::new());
+        assert!(me.find("20 fps").is_some(), "a pause is not slow");
+    }
+
+    /// The dot in the middle of the handles. It wandered over the plane while that turned, when the plane was not in the
+    /// middle of the model.
+    #[test]
+    fn the_plane_turns_around_its_dot() {
+        let mut me = Person::new("nested_boxes");
+        me.app.cut(me.app.new_section());
+        me.sees(Vec::new());
+        let dot = |me: &Person| grips(&me.app, &me.app.section.unwrap(), None)[0].1[0];
+        let mut plane = me.app.section.unwrap();
+        plane.offset = 17.;
+        me.app.cut(Some(plane));
+        me.sees(Vec::new());
+        let start = dot(&me);
+        for ring in [1, 2, 1] {
+            let (grip, line) = grips(&me.app, &me.app.section.unwrap(), None)[ring].clone();
+            let across = |i: &usize| at(&me, line[*i]).distance(at(&me, line[*i + 3]));
+            let free = |i: &usize| grip_at(&me.app, &me.app.section.unwrap(), pixel_of(&me.app, line[*i])).is_some_and(|g| g.0 == grip);
+            let i = (0..45).filter(free).max_by(|a, b| across(a).total_cmp(&across(b))).unwrap();
+            let before = me.app.section.unwrap().normal();
+            me.drag(at(&me, line[i]), at(&me, line[i + 3]), PointerButton::Primary);
+            assert!(me.app.section.unwrap().normal().angle_between(before) > 0.2, "ring {ring} turned nothing");
+            assert!(dot(&me).distance(start) < 1e-6, "ring {ring}: from {start} to {}", dot(&me));
+        }
+    }
+
+    /// Also between the parts, where there is nothing right under it.
+    #[test]
+    fn the_model_turns_around_what_is_under_the_mouse() {
+        let mut me = Person::new("nested_assembly_colors");
+        let turn = |me: &mut Person, start: Pos2| {
+            let camera = me.app.camera;
+            let pixel = me.app.pixel(start.x, start.y);
+            let through = camera.point(pixel, me.app.place[2], me.app.place[3]);
+            let under = pick(&mut me.app, &mut me.renderer, pixel, 0).map(|p| p.point);
+            me.drag(start, start + vec2(70., 25.), PointerButton::Primary);
+            let turned = me.app.camera;
+            me.app.look(camera);
+            // What stays where it is on the screen, on the line of sight through that pixel.
+            let stays = |p: DVec3| turned.pixel(p, me.app.place[2], me.app.place[3]).distance(pixel);
+            let nearest = (-20000..20000).map(|i| through + camera.axes.z_axis * f64::from(i) * 0.01).map(stays).fold(f64::MAX, f64::min);
+            (under.map(stays), nearest)
+        };
+        let on_a_pin = {
+            let scene = &me.app.document.as_ref().unwrap().scene;
+            let (low, high) = extent(scene.points(&[Id::Body(1)])).unwrap();
+            at(&me, (low + high) / 2.)
+        };
+        let (found, _) = turn(&mut me, on_a_pin);
+        assert!(found.is_some_and(|away| away < 0.5), "{found:?} pixels away");
+        let (nothing, nearest) = turn(&mut me, on_a_pin + vec2(40., -20.));
+        assert!(nothing.is_none() && nearest < 1., "beside the pin: {nearest} pixels away, on {nothing:?}");
     }
 
     #[test]
     fn a_section_by_numbers_and_buttons() {
         let mut me = Person::new("nested_boxes");
         let plane = |me: &Person| { let s = me.app.section.unwrap(); (s.normal(), s.offset) };
-        me.choose("Section");
+        me.cuts();
         me.types("Offset", "12.5");
         assert_eq!(plane(&me), (DVec3::Z, 12.5));
         me.types("Offset", "nan");
@@ -1751,7 +2519,7 @@ mod tests {
         let mut me = Person::new("cylinder"); // radius 5, from z = 0 to 20
         me.app.look(Camera::named("front").unwrap());
         me.sees(Vec::new());
-        me.choose("Section");
+        me.cuts();
         me.app.cut(me.app.section.map(|s| s.turned(dvec3(0., 0., 1.), DVec3::ZERO)).map(|mut s| { s.offset = 15.; s }));
         me.choose("Align to a face");
         assert!(me.find("Click a flat face, or a round one to cut through its axis").is_some());
@@ -1776,7 +2544,7 @@ mod tests {
         assert_eq!((me.app.tool, me.asked), (Tool::Select, None));
         // Without a section there is nothing to align, and the next click must not bring it back.
         me.choose("Align to a face");
-        me.choose("Section");
+        me.cuts();
         assert_eq!((me.app.section, me.app.tool), (None, Tool::Select));
     }
 
@@ -1794,6 +2562,7 @@ mod tests {
             return assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
         }
         let mut me = Person::at(App::new(Default::default(), Arc::new(|| ())), (1000, 700), 1.);
+        me.app.settings.snap = true;
         me.app.open(project.join("benchmarks/generated/trimmed_distance.step"));
         let until = |me: &mut Person, done: &dyn Fn(&App) -> bool| {
             let began = std::time::Instant::now();
@@ -1819,10 +2588,11 @@ mod tests {
         me.app.use_tool(Tool::Select);
         me.app.look(Camera::named("top").unwrap());
         me.sees(Vec::new());
-        me.choose("Section");
+        me.cuts();
         me.draws();
         let lines = |app: &App| app.document.as_ref().unwrap().scene.outline.len();
         until(&mut me, &|app| lines(app) == 1);
+        me.app.section_box = false; // it covers the right side of the circle
         me.sees(Vec::new());
         me.click(at(&me, dvec3(5., 0., 10.)), PointerButton::Primary);
         assert_eq!(me.app.selection, [Id::Cut(0, 0)]);
@@ -1833,6 +2603,29 @@ mod tests {
         assert_eq!(me.app.measurement.items, [Item::Spot(Id::Cut(0, 0), Spot::Center)], "the upper circle is cut away");
         me.click(at(&me, dvec3(5., 0., 10.)), PointerButton::Primary);
         me.photo("section-measure");
+        // Its face too: what lights up is what a click takes, and it can be measured to the bottom.
+        me.app.use_tool(Tool::Select);
+        me.app.measure(Vec::new());
+        let inside = at(&me, dvec3(-2.5, 1., 10.));
+        me.sees(vec![Event::PointerMoved(inside)]);
+        me.sees(Vec::new());
+        assert_eq!((me.app.hovered, me.app.view().hovered), (Some(Id::CutFace(0, 0)), None), "the model is not drawn again for it");
+        me.photo("section-hover-face");
+        me.click(inside, PointerButton::Primary);
+        assert_eq!(me.app.selection, [Id::CutFace(0, 0)]);
+        assert!(me.find("Face of the cut").is_some() && me.find("78.54 mm\u{b2}").is_some() && me.find("plane").is_some(), "{:?}", me.seen);
+        me.photo("section-face");
+        me.app.use_tool(Tool::Measure);
+        me.sees(Vec::new());
+        me.click(inside, PointerButton::Primary);
+        assert_eq!(me.app.measurement.items, [Item::Whole(Id::CutFace(0, 0))]);
+        let bottom = me.app.document.as_ref().unwrap().scene.geometry(0).unwrap().faces().iter().position(|f| f.kind == 1 && f.origin[2] == 0.).unwrap();
+        me.app.measure(vec![Item::Whole(Id::CutFace(0, 0)), Item::Whole(Id::Face(0, bottom as u32))]);
+        until(&mut me, &|app| !app.measurement.busy());
+        assert!(me.app.measurement.problem.is_none() && me.app.measurement.values.iter().any(|v| v.name == "distance" && (v.amount - 10.).abs() < 1e-9), "{:?}", me.app.measurement.values);
+        me.app.use_tool(Tool::Select);
+        me.app.select(vec![Id::CutFace(0, 0)]);
+        me.app.measure(vec![Item::Whole(Id::CutFace(0, 0))]);
         // The same plane is not asked for twice, and another one takes everything along that belonged to the first.
         me.draws();
         assert!(lines(&me.app) == 1 && me.app.untraced.is_none());
@@ -1858,8 +2651,10 @@ mod tests {
         me.draws();
         until(&mut me, &|app| lines(app) == count + 1);
         let section = me.app.section.unwrap();
-        for (body, lines) in cut_lines(&me.app).map(|(id, points, _)| (id.body(), points)).collect::<Vec<_>>() {
-            assert!(lines.iter().all(|p| section.above(*p).abs() < 1e-4), "b{}: {lines:?}", body + 1);
+        let scene = &me.app.document.as_ref().unwrap().scene;
+        for (&body, (_, lines)) in &scene.outline {
+            let points = scene.points(&(0..lines.edges().len() as u32).map(|e| Id::Cut(body, e)).collect::<Vec<_>>());
+            assert!(!points.is_empty() && points.iter().all(|p| section.above(*p).abs() < 1e-4), "b{}: {points:?}", body + 1);
         }
     }
 
@@ -1900,6 +2695,107 @@ mod tests {
         let document = me.app.document.as_ref().unwrap();
         let point = measure::point(&document.model, &document.scene, me.app.measurement.items[0]).unwrap().unwrap().0;
         assert!(point.distance(dvec3(0., 0., 30.)) < 1e-9, "{point}");
+    }
+
+    /// How long the parts of a frame take, on the graphics card, as large as a whole screen. See docs/BENCHMARKS.md.
+    #[test]
+    #[ignore = "timing: only with a file in SKIMVIEW_FRAMES, the kernel and a quiet computer"]
+    fn frames() {
+        use windows::Win32::Graphics::Direct3D11::{D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
+        let Some(file) = std::env::var_os("SKIMVIEW_FRAMES") else { return };
+        let mut me = Person::at(App::new(Default::default(), Arc::new(|| ())), (2560, 1500), 1.5);
+        me.renderer = Renderer::new(false).unwrap();
+        me.painter = Painter::new(&me.renderer).unwrap();
+        me.ctx = egui::Context::default(); // so that the new painter gets the letters
+        me.ctx.set_fonts(fonts(false).unwrap());
+        style(&me.ctx);
+        me.ctx.set_pixels_per_point(1.5);
+        me.app.settings.snap = true;
+        me.app.open(file.into());
+        let until = |me: &mut Person, done: &dyn Fn(&App) -> bool| {
+            let began = std::time::Instant::now();
+            while !done(&me.app) && began.elapsed().as_secs() < 60 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                me.app.receive();
+            }
+        };
+        until(&mut me, &|app| app.loading.is_none() && app.document.is_some());
+        (0..3).for_each(|_| me.sees(Vec::new()));
+        let target = me.renderer.texture(me.size.0, me.size.1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32).unwrap();
+        let mut query = None;
+        // SAFETY: the description and the place for the query outlive the call.
+        unsafe { me.renderer.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)) }.unwrap();
+        let query = query.unwrap();
+        let pace = std::time::Duration::from_secs_f64(1. / std::env::var("SKIMVIEW_PACE").map_or(60., |p| p.parse().unwrap()));
+        println!("{:<34}{:>9}{:>9}{:>9}{:>9}{:>9}   ms, the middle one of 40, and the longest", "", "panels", "draw", "card", "all", "longest");
+        let time = |me: &mut Person, name: &str, step: &dyn Fn(&mut Person, usize) -> Vec<Event>| {
+            let mut times: Vec<[f64; 4]> = Vec::new();
+            let mut next = std::time::Instant::now();
+            for i in 0..43 {
+                // As often as the screen shows a picture. Without a rest the card would run faster than it ever does in the app.
+                while std::time::Instant::now() < next {
+                    std::thread::sleep(std::time::Duration::from_micros(300));
+                }
+                next = std::time::Instant::now() + pace;
+                let events = step(me, i);
+                let began = std::time::Instant::now();
+                me.sees(events);
+                let panels = began.elapsed();
+                let view = me.app.view();
+                let picture = me.renderer.draw(&mut me.app.document.as_mut().unwrap().scene, &view).unwrap();
+                me.painter.paint(&me.renderer, &target, me.size, Some((&picture, me.app.place[0], me.app.place[1])), &me.panels, 1.5).unwrap();
+                let drawn = began.elapsed();
+                // SAFETY: the query belongs to this device, and without data it only says whether the card is done.
+                unsafe {
+                    me.renderer.context.End(&query);
+                    let mut done = windows::core::BOOL(0);
+                    while !done.as_bool() {
+                        me.renderer.context.GetData(&query, Some((&raw mut done).cast()), 4, 0).unwrap();
+                    }
+                }
+                let all = began.elapsed();
+                times.push([panels, drawn - panels, all - drawn, all].map(|t| t.as_secs_f64() * 1000.));
+            }
+            times.drain(..3); // the first ones make buffers
+            let middle = |i: usize| { let mut one: Vec<f64> = times.iter().map(|t| t[i]).collect(); one.sort_by(f64::total_cmp); (one[20], one[39]) };
+            println!("{name:<34}{:>9.1}{:>9.1}{:>9.1}{:>9.1}{:>9.1}", middle(0).0, middle(1).0, middle(2).0, middle(3).0, middle(3).1);
+        };
+        let turn = |me: &mut Person, _: usize| { let (about, up) = (me.app.middle(), me.app.display.up); me.app.steer(); me.app.camera.orbit(2., 0.3, about, up); Vec::new() };
+        let there = |me: &Person, i: usize| { let [x, y, w, h] = me.app.place.map(|v| v as f32 / 1.5); vec![Event::PointerMoved(pos2(x + w * (0.4 + 0.004 * i as f32), y + h * 0.5))] };
+        // In, and out again.
+        let zoom = |me: &mut Person, i: usize| {
+            let delta = vec2(0., if (i / 11).is_multiple_of(2) { 40. } else { -40. });
+            let mut events = there(me, 25);
+            events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
+            events
+        };
+        time(&mut me, "turning", &turn);
+        time(&mut me, "zooming", &zoom);
+        time(&mut me, "the mouse moves", &|me, i| there(me, i));
+        me.sees(vec![Event::PointerGone]);
+        let section = me.app.across(DVec3::Y).unwrap();
+        me.app.cut(Some(section));
+        me.sees(Vec::new());
+        me.draws();
+        until(&mut me, &|app| app.traced_all());
+        let lines: usize = me.app.document.as_ref().unwrap().scene.outline.values().map(|(_, g)| g.edges().len()).sum();
+        let cut = me.app.document.as_ref().unwrap().scene.cuts().0.len();
+        println!("{cut} bodies cut, {lines} exact lines");
+        time(&mut me, "section: turning", &turn);
+        time(&mut me, "section: zooming", &zoom);
+        time(&mut me, "section: the mouse moves", &|me, i| there(me, i));
+        me.sees(vec![Event::PointerGone]);
+        me.app.cut(Some(section.with_ghost(false)));
+        time(&mut me, "section without ghost: turning", &turn);
+        let size = me.app.document.as_ref().unwrap().extent().map(|(low, high)| (high - low).y).unwrap();
+        for (name, ghost) in [("section: moving it", true), ("section without ghost: moving it", false)] {
+            time(&mut me, name, &|me, i| {
+                let mut moved = section.with_ghost(ghost);
+                moved.offset += size * 0.002 * i as f64;
+                me.app.cut(Some(moved));
+                Vec::new()
+            });
+        }
     }
 
     /// Look at these in target/visual after a change of the panels.
@@ -1950,9 +2846,18 @@ mod tests {
         (me.app.display.colors, me.app.display.floor, me.app.display.keep_cube, me.app.sidebar) = (Colors::Realistic, true, true, false);
         me.app.refresh();
         me.photo("realistic");
+        for button in ["Views", "Section", "Display"] {
+            me.choose(button);
+            me.sees(vec![Event::PointerMoved(me.find("Views").unwrap())]); // its name shows below it
+            me.photo(&format!("opened-{button}"));
+            me.choose(button);
+        }
         (me.app.display.colors, me.app.display.style) = (Colors::Parts, Style::Transparent);
         me.app.refresh();
         me.photo("transparent");
+        me.app.select(vec![Id::Body(0)]);
+        me.photo("transparent-selected");
+        me.app.select(vec![]);
         (me.app.display.style, me.app.display.colors, me.app.display.floor, me.app.sidebar) = (Style::Solid, Colors::Standard, false, true);
         me.app.use_tool(Tool::Measure);
         me.photo("measure-nothing");
@@ -1967,8 +2872,18 @@ mod tests {
         me.app.use_tool(Tool::Select);
         me.app.fit();
         me.sees(Vec::new());
-        me.choose("Section");
+        me.cuts();
         me.photo("section");
+        me.sees(vec![Event::PointerMoved(at(&me, grips(&me.app, &me.app.section.unwrap(), None)[1].1[8]))]);
+        me.photo("section-ring");
+        me.sees(vec![Event::PointerMoved(at(&me, grips(&me.app, &me.app.section.unwrap(), None)[0].1[1]))]);
+        me.photo("section-arrow");
+        me.sees(vec![Event::PointerMoved(pos2(5., 5.))]);
+        me.choose("Look straight at the cut");
+        me.photo("section-straight");
+        me.app.look(Camera::angles(20., -30.));
+        me.photo("section-behind");
+        me.app.home();
         me.app.cut(Section::new([1., -1., 0.5], 3.).map(|s| s.with_ghost(true)));
         me.app.use_tool(Tool::Align);
         me.photo("section-turned");
@@ -1978,6 +2893,21 @@ mod tests {
         me.app.document.as_mut().unwrap().failed_faces = 3;
         me.app.document.as_mut().unwrap().changed = true;
         me.photo("notes");
+
+        // What lights up under the mouse: a face, an edge, and a corner to measure.
+        let mut me = person(opened("block"), (1000, 700), 1.);
+        me.click(CENTER, PointerButton::Primary);
+        me.click(me.value("Area").1, PointerButton::Primary);
+        me.photo("value");
+        me.app.select(Vec::new());
+        me.choose("Metadata");
+        let (low, high) = extent(me.app.document.as_ref().unwrap().scene.points(&[])).unwrap();
+        for (name, tool, p) in [("face", Tool::Select, dvec3(low.x + 3., low.y, 0.)), ("edge", Tool::Select, dvec3(low.x, low.y, low.z + 8.)), ("corner", Tool::Measure, dvec3(low.x, low.y, high.z))] {
+            me.app.use_tool(tool);
+            let spot = at(&me, p);
+            me.sees(vec![Event::PointerMoved(spot)]);
+            me.photo(&format!("hover-{name}"));
+        }
 
         person(App::new(Default::default(), std::sync::Arc::new(|| ())), (1000, 700), 1.).photo("welcome");
         let mut me = person(opened("cylinder"), (700, 460), 1.);

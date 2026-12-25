@@ -2,10 +2,13 @@
 #include "process.h"
 #include "send.h"
 
+#include <BOPAlgo_Tools.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp_Domain.hxx>
 #include <BRepGProp_Face.hxx>
@@ -14,6 +17,9 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BinTools.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <IntTools_Context.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -41,20 +47,74 @@ std::vector<TopoDS_Shape> read(const std::filesystem::path& exact) {
   return bodies;
 }
 
-// The curves where a plane, written "0,0,1,10", cuts a body.
-std::vector<TopoDS_Edge> cut(const TopoDS_Shape& body, const wchar_t* plane) {
+// Written "0,0,1,10".
+gp_Pln plane_of(const wchar_t* text) {
   double a, b, c, d;
-  if (std::swscanf(plane, L"%lf,%lf,%lf,%lf", &a, &b, &c, &d) != 4) throw std::runtime_error("a plane needs four numbers");
-  BRepAlgoAPI_Section section(body, gp_Pln(a, b, c, -d), false);
+  if (std::swscanf(text, L"%lf,%lf,%lf,%lf", &a, &b, &c, &d) != 4) throw std::runtime_error("a plane needs four numbers");
+  return gp_Pln(a, b, c, -d);
+}
+
+// The curves where a plane cuts a body.
+ShapeMap cut(const TopoDS_Shape& body, const gp_Pln& plane) {
+  BRepAlgoAPI_Section section(body, plane, false);
   section.Approximation(true);
   section.SetRunParallel(true);
   section.Build();
   if (!section.IsDone()) throw std::runtime_error("the outline of this cut could not be worked out");
-  ShapeMap found;
-  TopExp::MapShapes(section.Shape(), TopAbs_EDGE, found);
-  std::vector<TopoDS_Edge> lines;
-  for (const TopoDS_Shape& line : found) lines.push_back(TopoDS::Edge(line));
+  ShapeMap lines;
+  TopExp::MapShapes(section.Shape(), TopAbs_EDGE, lines);
   return lines;
+}
+
+// Whether a flat face of the body lies in the plane.
+bool touches(const TopoDS_Shape& body, const gp_Pln& plane) {
+  for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
+    const GeomLib_IsPlanarSurface flat(BRep_Tool::Surface(TopoDS::Face(it.Current())), 1e-4); // also if it is written as a spline
+    if (!flat.IsPlanar()) continue;
+    const gp_Pln& other = flat.Plan();
+    if (other.Axis().IsParallel(plane.Axis(), 1e-6) && plane.Distance(other.Location()) < 1e-4) return true;
+  }
+  return false;
+}
+
+// The faces that these curves make. OCCT finds every area that they enclose, also the air in a hole. But what borders on
+// the outside is material, and across each line material and air take turns.
+std::vector<TopoDS_Face> filled(const TopoDS_Shape& body, const gp_Pln& plane, const ShapeMap& lines) {
+  TopoDS_Compound all;
+  BRep_Builder().MakeCompound(all);
+  for (const TopoDS_Shape& line : lines) BRep_Builder().Add(all, line);
+  TopoDS_Shape wires, areas;
+  if (lines.IsEmpty() || BOPAlgo_Tools::EdgesToWires(all, wires, true) != 0 || !BOPAlgo_Tools::WiresToFaces(wires, areas)) return {};
+  ShapeMap faces;
+  TopExp::MapShapes(areas, TopAbs_FACE, faces);
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> sides;
+  TopExp::MapShapesAndUniqueAncestors(areas, TopAbs_EDGE, TopAbs_FACE, sides);
+  std::vector<int> material(faces.Extent(), -1); // not known yet
+  for (bool more = true; more;) {
+    more = false;
+    for (int i = 1; i <= sides.Extent(); i++) {
+      int& one = material[faces.FindIndex(sides(i).First()) - 1];
+      int& other = material[faces.FindIndex(sides(i).Last()) - 1];
+      if (sides(i).Extent() == 1 && one < 0) one = 1, more = true;
+      if (sides(i).Extent() == 2 && (one < 0) != (other < 0)) (one < 0 ? one : other) = 1 - std::max(one, other), more = true;
+    }
+  }
+  // Not if a face lies in the plane, because the lines around it are there too. What counts then is what is just behind it.
+  if (touches(body, plane)) {
+    BRepClass3d_SolidClassifier inside(body);
+    const occ::handle<IntTools_Context> context = new IntTools_Context;
+    for (int i = 0; i < faces.Extent(); i++) {
+      gp_Pnt point;
+      gp_Pnt2d unused;
+      if (BOPTools_AlgoTools3D::PointInFace(TopoDS::Face(faces(i + 1)), point, unused, context) != 0) continue;
+      inside.Perform(point.Translated(gp_Vec(plane.Axis().Direction()) * -1e-4), Precision::Confusion());
+      material[i] = inside.State() == TopAbs_IN;
+    }
+  }
+  std::vector<TopoDS_Face> found;
+  for (int i = 0; i < faces.Extent(); i++)
+    if (material[i] == 1) found.push_back(TopoDS::Face(faces(i + 1)));
+  return found;
 }
 
 TopoDS_Shape find(const std::vector<TopoDS_Shape>& bodies, const std::wstring& item) {
@@ -65,9 +125,12 @@ TopoDS_Shape find(const std::vector<TopoDS_Shape>& bodies, const std::wstring& i
   unsigned body = 0, index = 0;
   const int read = std::swscanf(item.c_str(), L"%c%u.%u", &kind, &body, &index);
   if (read >= 2 && body < bodies.size()) {
-    if (const size_t plane = item.find(L':'); kind == L'c' && read == 3 && plane != std::wstring::npos) {
-      const std::vector<TopoDS_Edge> lines = cut(bodies[body], item.c_str() + plane + 1);
-      if (index < lines.size()) return lines[index];
+    if (const size_t plane = item.find(L':'); (kind == L'c' || kind == L's') && read == 3 && plane != std::wstring::npos) {
+      const gp_Pln where = plane_of(item.c_str() + plane + 1);
+      const ShapeMap lines = cut(bodies[body], where);
+      if (kind == L'c' && index < unsigned(lines.Extent())) return lines(int(index) + 1);
+      if (kind == L's')
+        if (const std::vector<TopoDS_Face> faces = filled(bodies[body], where, lines); index < faces.size()) return faces[index];
     }
     if (kind == L'b' && read == 2) return bodies[body];
     const Numbered numbered = number(bodies[body]);
@@ -210,12 +273,16 @@ void outlines(const std::filesystem::path& exact, const std::vector<std::wstring
   for (size_t i = 0; i < cuts.size(); i++) {
     std::vector<char> outline;
     const bool good = attempt([&] {
-      const size_t body = std::stoul(cuts[i]), plane = cuts[i].find(L':');
-      if (body >= bodies.size() || plane == std::wstring::npos) throw std::runtime_error("there is no such body");
+      const size_t body = std::stoul(cuts[i]), at = cuts[i].find(L':');
+      if (body >= bodies.size() || at == std::wstring::npos) throw std::runtime_error("there is no such body");
       Bnd_Box box;
       BRepBndLib::Add(bodies[body], box, false);
-      outline = pack(int(i), cut(bodies[body], cuts[i].c_str() + plane + 1), std::sqrt(box.SquareExtent()) * 0.0002, Stage::fine);
+      const gp_Pln plane = plane_of(cuts[i].c_str() + at + 1);
+      const ShapeMap lines = cut(bodies[body], plane);
+      std::vector<TopoDS_Face> faces;
+      if (!attempt([&] { faces = filled(bodies[body], plane, lines); })) faces.clear(); // the lines are still worth something
+      outline = pack(int(i), lines, faces, plane, std::sqrt(box.SquareExtent()) * 0.0002, Stage::fine);
     });
-    send(Record::body, good ? outline : pack(int(i), {}, 1, Stage::preview));
+    send(Record::body, good ? outline : pack(int(i), {}, {}, {}, 1, Stage::preview));
   }
 }

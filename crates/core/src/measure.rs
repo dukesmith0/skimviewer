@@ -138,7 +138,7 @@ struct Placed<'a> {
 fn placed<'a>(model: &'a Model, scene: &'a Scene, id: Id) -> Result<Placed<'a>, String> {
     shot::check(model, scene, id)?;
     let instance = &scene.instances[id.body() as usize];
-    let geometry = if let Id::Cut(b, _) = id { scene.outline.get(&b).map(|(_, g)| g) } else { model.geometry[instance.body].as_ref() };
+    let geometry = if let Id::Cut(b, _) | Id::CutFace(b, _) = id { scene.outline.get(&b).map(|(_, g)| g) } else { model.geometry[instance.body].as_ref() };
     let geometry = geometry.filter(|g| g.header.stage == FINE).ok_or("This part is still loading")?;
     Ok(Placed { world: instance.world, scale: scale(&instance.world), geometry })
 }
@@ -161,7 +161,7 @@ impl Placed<'_> {
     fn form(&self, id: Id) -> Option<Form> {
         match id {
             Id::Body(_) => None,
-            Id::Face(_, i) => {
+            Id::Face(_, i) | Id::CutFace(_, i) => {
                 let Face { kind, origin, axis, flags, .. } = self.geometry.faces()[i as usize];
                 let outward = if flags & FACE_REVERSED != 0 { -1. } else { 1. };
                 match FACE_KINDS[kind as usize] {
@@ -181,7 +181,7 @@ impl Placed<'_> {
     fn center(&self, id: Id) -> Option<DVec3> {
         match id {
             Id::Body(_) => None,
-            Id::Face(_, i) => {
+            Id::Face(_, i) | Id::CutFace(_, i) => {
                 let face = self.geometry.faces()[i as usize];
                 matches!(FACE_KINDS[face.kind as usize], "sphere" | "torus").then(|| self.point(face.origin))
             }
@@ -219,7 +219,7 @@ impl Placed<'_> {
     fn basis(&self, id: Id) -> Basis {
         match id {
             Id::Body(_) => Basis::Exact,
-            Id::Face(_, i) => Basis::of(self.geometry.faces()[i as usize].flags),
+            Id::Face(_, i) | Id::CutFace(_, i) => Basis::of(self.geometry.faces()[i as usize].flags),
             Id::Edge(_, i) | Id::Cut(_, i) => Basis::of(self.geometry.edges()[i as usize].flags),
         }
     }
@@ -266,7 +266,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
                 out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Sampled });
             }
         }
-        Id::Face(_, i) => {
+        Id::Face(_, i) | Id::CutFace(_, i) => {
             let face = part.geometry.faces()[i as usize];
             readable(id, &face)?;
             let (radius, radius2) = (face.radius * part.scale, face.radius2 * part.scale);
@@ -421,6 +421,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
         let id = item.id().expect("not a point");
         let part = placed(model, scene, id)?;
         let triangles = || format!("{id} is made of triangles in the file, so there is no exact distance to it");
+        let followed = || format!("{id} is only known from point to point, so there is no exact distance to it");
         match id {
             Id::Body(b) => {
                 for (i, face) in (0..).zip(part.geometry.faces()) {
@@ -431,10 +432,18 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
                 }
             }
             Id::Face(_, i) => readable(id, &part.geometry.faces()[i as usize])?,
+            Id::CutFace(_, i) => {
+                let (g, face) = (part.geometry, part.geometry.faces()[i as usize]);
+                readable(id, &face)?;
+                let lines = &g.face_edges()[face.first_edge as usize..][..face.edge_count as usize];
+                if lines.iter().any(|&e| g.edges()[e as usize].flags & FACE_APPROXIMATE != 0) {
+                    return Err(followed());
+                }
+            }
             Id::Edge(..) | Id::Cut(..) => {}
         }
         if part.basis(id) == Basis::Sampled {
-            return Err(if let Id::Cut(..) = id { format!("{id} is only known from point to point, so there is no exact distance to it") } else { triangles() });
+            return Err(if let Id::Cut(..) = id { followed() } else { triangles() });
         }
         let body = scene.instances[id.body() as usize].body;
         let name = match id {
@@ -442,6 +451,7 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
             Id::Face(_, i) => format!("f{body}.{i}"),
             Id::Edge(_, i) => format!("e{body}.{i}"),
             Id::Cut(b, i) => format!("c{body}.{i}:{}", scene.outline[&b].0),
+            Id::CutFace(b, i) => format!("s{body}.{i}:{}", scene.outline[&b].0),
         };
         Ok((name, part.world))
     };

@@ -83,10 +83,12 @@ impl Section {
         Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, ..*self }
     }
 
-    /// Two directions in the plane, both of length 1.
+    /// Two directions in the plane, both of length 1. The first is level, so that they turn together with the plane and
+    /// never jump.
     pub fn axes(&self) -> [DVec3; 2] {
-        let (a, b) = self.normal.any_orthonormal_pair();
-        [a, b]
+        let level = DVec3::Z.cross(self.normal);
+        let level = if level.length() < 1e-9 { DVec3::X } else { level.normalize() };
+        [level, self.normal.cross(level)]
     }
 }
 
@@ -177,8 +179,10 @@ mod tests {
         let turned = Section { ghost: true, ..s }.turned(DVec3::Y, DVec3::new(7., 8., 9.));
         assert!(turned.ghost && turned.normal() == DVec3::Y && (turned.offset - 8.).abs() < 1e-12, "{turned:?}");
         assert_eq!(s.turned(DVec3::ZERO, DVec3::ZERO), s, "not a direction");
-        let [a, b] = s.axes();
-        assert!((a.cross(b).dot(s.normal()).abs() - 1.).abs() < 1e-12);
+        for normal in [s.normal(), DVec3::X, DVec3::NEG_Z, DVec3::new(0.6, 0.8, 1e-12), DVec3::new(0.6, 0.8, -1e-12)] {
+            let [a, b] = Section::new(normal, 0.).unwrap().axes();
+            assert!((a.cross(b).dot(normal) - 1.).abs() < 1e-9 && a.z == 0. && (normal.x != 0.6 || a.distance(DVec3::new(-0.8, 0.6, 0.)) < 1e-9), "{normal}: {a} {b}");
+        }
         for (normal, offset) in [(DVec3::ZERO, 0.), (DVec3::NAN, 0.), (DVec3::X, f64::NAN), (DVec3::X, f64::INFINITY), (DVec3::new(f64::INFINITY, 0., 0.), 0.)] {
             assert_eq!(Section::new(normal, offset), None, "{normal} {offset}");
         }

@@ -97,6 +97,11 @@ impl Theme {
         self.panel.lerp_to_gamma(self.accent, if self.dark { 0.3 } else { 0.22 })
     }
 
+    /// Behind every other row of a table.
+    pub fn stripe(&self) -> Color32 {
+        self.panel.lerp_to_gamma(self.border, 0.4)
+    }
+
     /// For what is drawn into the picture of the model.
     pub fn palette(&self) -> Palette {
         let [background, accent, grid, edge] = [self.viewport, self.accent, self.grid, self.model_edge].map(|color| {
@@ -143,6 +148,9 @@ mod tests {
     fn everything_can_be_read() {
         assert!((contrast(hex(0xFFFFFF), hex(0)) - 21.).abs() < 0.01);
         for theme in [LIGHT, DARK] {
+            // Tables have no other text.
+            assert!([theme.text, theme.text_muted].into_iter().all(|text| contrast(text, theme.stripe()) >= 4.5));
+            assert!(contrast(theme.stripe(), theme.panel) > 1.1, "nobody would see the rows");
             for behind in [theme.panel, theme.control] {
                 for text in [theme.text, theme.text_muted, theme.accent, theme.error] {
                     assert!(contrast(text, behind) >= 4.5, "{text:?} on {behind:?}: {}", contrast(text, behind));

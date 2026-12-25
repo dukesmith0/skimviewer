@@ -4,6 +4,7 @@
 mod app;
 mod cube;
 mod dialogs;
+mod handles;
 mod icons;
 mod settings;
 mod theme;
@@ -33,7 +34,7 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Icon, Theme, Window, WindowId};
+use winit::window::{CustomCursor, Icon, Theme, Window, WindowId};
 
 /// From other threads.
 type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
@@ -58,6 +59,14 @@ struct Main {
     open: Option<Open>,
     /// The dialog is there.
     choosing: bool,
+    /// Before this there is no other picture, because of the limit in the settings.
+    next: Option<Instant>,
+}
+
+/// When the picture after one that is drawn now may come. Counted from when this one was due, as nobody comes exactly on time.
+fn after(due: Option<Instant>, now: Instant, frames: u32) -> Instant {
+    let pause = Duration::from_secs(1) / frames;
+    due.map(|due| due + pause).filter(|next| *next > now).unwrap_or(now + pause)
 }
 
 /// Exists while the window does.
@@ -72,6 +81,8 @@ struct Open {
     wide_fonts: bool,
     /// The theme that the title bar was given.
     dark: Option<bool>,
+    /// The mouse pointer for turning something, and for which scale it was made.
+    turning: Option<(f32, CustomCursor)>,
 }
 
 fn main() {
@@ -84,7 +95,7 @@ fn main() {
     if let Some(file) = std::env::args_os().nth(1) {
         app.open(file.into());
     }
-    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false };
+    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, next: None };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -131,7 +142,7 @@ impl Main {
         let renderer = self.renderer.take().map(|r| r.join().expect("creating a device does not panic")).unwrap_or_else(|| Renderer::new(false));
         let size = window.inner_size();
         let screen = renderer.and_then(|r| Screen::new(r, handle(&window), size.into())).unwrap_or_else(|e| fail(e));
-        let open = Open { window, screen: Some(screen), input, drawn: None, title: String::new(), wide_fonts: false, dark: settings.dark };
+        let open = Open { window, screen: Some(screen), input, drawn: None, title: String::new(), wide_fonts: false, dark: settings.dark, turning: None };
         open.title_bar();
         open
     }
@@ -143,6 +154,7 @@ impl Main {
         if size.0 == 0 || size.1 == 0 {
             return; // minimized
         }
+        self.next = Some(after(self.next, Instant::now(), app.settings.frames()));
         app.receive();
         open.letters(app);
         let mut screen = open.screen.take().expect("put back below");
@@ -151,7 +163,11 @@ impl Main {
         let mut ask = None;
         let ctx = open.input.egui_ctx().clone();
         let output = ctx.run_ui(input, |ui| ask = ui::show(ui, app, &mut screen.renderer).or(ask));
+        let turning = output.platform_output.cursor_icon == ui::TURNING;
         open.input.handle_platform_output(&open.window, output.platform_output);
+        if turning {
+            open.turning_pointer(events);
+        }
 
         if open.dark != app.settings.dark {
             open.dark = app.settings.dark;
@@ -263,6 +279,18 @@ impl Main {
 }
 
 impl Open {
+    /// In place of the one that egui has just set.
+    fn turning_pointer(&mut self, events: &ActiveEventLoop) {
+        let scale = self.window.scale_factor() as f32;
+        if self.turning.as_ref().is_none_or(|t| t.0 != scale) {
+            let (rgba, size) = icons::turning(scale);
+            self.turning = CustomCursor::from_rgba(rgba, size, size, size / 2, size / 2).ok().map(|cursor| (scale, events.create_custom_cursor(cursor)));
+        }
+        if let Some((_, cursor)) = &self.turning {
+            self.window.set_cursor(cursor.clone());
+        }
+    }
+
     fn title_bar(&self) {
         self.window.set_theme(self.dark.map(|dark| if dark { Theme::Dark } else { Theme::Light }));
     }
@@ -310,6 +338,7 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
+        self.next = None; // what has arrived is shown at once
         self.choosing &= matches!(event, Happened::Arrived);
         match event {
             Happened::Chosen(Some(file)) => self.app.open(file),
@@ -326,7 +355,15 @@ impl ApplicationHandler<Happened> for Main {
         }
         match &event {
             WindowEvent::CloseRequested => return events.exit(),
-            WindowEvent::RedrawRequested => return self.frame(events),
+            WindowEvent::RedrawRequested => {
+                // A mouse can ask a thousand times a second. It is all seen in the next picture.
+                if let Some(next) = self.next.filter(|next| Instant::now() < *next) {
+                    return events.set_control_flow(ControlFlow::WaitUntil(next));
+                }
+                return self.frame(events);
+            }
+            // While its border is dragged, Windows leaves no time for waiting.
+            WindowEvent::Resized(_) => self.next = None,
             WindowEvent::DroppedFile(file) => {
                 self.app.open(file.clone());
                 open.window.request_redraw();
@@ -356,8 +393,24 @@ impl ApplicationHandler<Happened> for Main {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use windows::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
     use windows::core::PCWSTR;
+
+    #[test]
+    fn no_more_frames_than_allowed_and_no_fewer() {
+        let start = Instant::now();
+        let at = |ms: f64| start + Duration::from_secs_f64(ms / 1000.);
+        let close = |a: Instant, b: Instant| (a.max(b) - a.min(b)).as_secs_f64() < 1e-6;
+        // Each comes half a millisecond late, and still there are 50 in a second.
+        let mut next = after(None, start, 50);
+        for i in 1..=50 {
+            assert!(close(next, at(20. * f64::from(i))), "frame {i}");
+            next = after(Some(next), next + Duration::from_micros(500), 50);
+        }
+        // After a pause they do not all come at once.
+        assert!(close(after(Some(at(20.)), at(500.), 50), at(520.)));
+    }
 
     /// Every size as it was drawn, because the small ones are not just smaller.
     #[test]

@@ -99,6 +99,7 @@ pub fn check(model: &Model, scene: &Scene, id: Id) -> Result<(), String> {
         Id::Face(_, n) => ("f", n, geometry.faces().len()),
         Id::Edge(_, n) => ("e", n, geometry.edges().len()),
         Id::Cut(b, n) => ("c", n, scene.outline.get(&b).map_or(0, |(_, g)| g.edges().len())),
+        Id::CutFace(b, n) => ("s", n, scene.outline.get(&b).map_or(0, |(_, g)| g.faces().len())),
     };
     if (number as usize) < count {
         return Ok(());
@@ -193,7 +194,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     }
     camera.height /= shot.zoom;
     let (camera, settings) = repeatable(camera);
-    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, palette: Palette { background: linear(shot.background), ..Default::default() }, scale: 1., floor: None, section: shot.section };
+    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, palette: Palette { background: linear(shot.background), ..Default::default() }, scale: 1., floor: None, section: shot.section, hovered: None, outline: true };
     let large = shot.width * shot.height > 4096 * 4096; // gigabytes, on the graphics card
     let failed = |e| if large { format!("{}. Try a smaller picture", graphics(e)) } else { graphics(e) };
     renderer.draw(scene, &view).map_err(failed)?;

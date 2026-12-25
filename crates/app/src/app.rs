@@ -128,6 +128,23 @@ impl Document {
         rows
     }
 
+    /// Whether there is anything to fold below the top of the tree.
+    pub fn folds(&self) -> bool {
+        (usize::from(self.single_top())..self.ends.len()).any(|i| self.ends[i] > i + 1)
+    }
+
+    /// A single assembly at the top always stays open, or nothing would be left to see.
+    pub fn fold_all(&mut self, collapsed: bool) {
+        self.collapsed.fill(collapsed);
+        if self.single_top() {
+            self.collapsed[0] = false;
+        }
+    }
+
+    fn single_top(&self) -> bool {
+        self.ends.first() == Some(&self.ends.len())
+    }
+
     /// Every body at or below this part of the tree.
     pub fn bodies(&self, node: usize) -> Range<u32> {
         let first = |node: usize| self.scene.instances.partition_point(|i| i.node < node) as u32;
@@ -139,7 +156,7 @@ impl Document {
     }
 
     /// Around all that is shown.
-    fn extent(&self) -> Option<(DVec3, DVec3)> {
+    pub fn extent(&self) -> Option<(DVec3, DVec3)> {
         self.extent.get(self.revision, || extent(self.scene.points(&[])))
     }
 
@@ -217,11 +234,22 @@ struct Tracing {
     _wanted: Arc<()>,
 }
 
+/// How long the camera takes to another view, in seconds.
+const GLIDE: f64 = 0.35;
+
+/// The camera on its way to another view, and since when.
+pub struct Glide {
+    from: Camera,
+    to: Camera,
+    began: Option<f64>,
+}
+
 pub struct App {
     pub document: Option<Document>,
     pub loading: Option<Loading>,
     pub error: Option<String>,
     pub camera: Camera,
+    pub gliding: Option<Glide>,
     /// The user has moved the camera. Until then it follows the model.
     pub touched: bool,
     /// What the camera was last fitted to.
@@ -240,12 +268,25 @@ pub struct App {
     pub tool: Tool,
     pub measurement: Measurement,
     pub section: Option<Section>,
+    /// The point of the plane that it turns around, where its handles are.
+    pub hub: DVec3,
+    /// The section while it is switched off, and its hub.
+    pub put_away: Option<(Section, DVec3)>,
+    /// Its settings are open.
+    pub section_box: bool,
     tracing: Option<Tracing>,
     /// What was shown when the lines of the cut were last asked for. None after the plane has moved.
     traced: Option<u32>,
     /// Why there are no exact lines.
     pub untraced: Option<String>,
     pub selection: Vec<Id>,
+    /// What a click would take now, and what lights up to show it.
+    pub aimed: Option<Item>,
+    pub hovered: Option<Id>,
+    /// What that depends on: the pixel, and whether Shift is down. None after the model has changed.
+    pub aim: Option<(DVec2, Camera, Tool, bool, Option<Section>)>,
+    /// Finding that out took longer than one picture may.
+    pub slow: bool,
     /// Scroll the tree to this part.
     pub reveal: Option<usize>,
     pub sidebar: bool,
@@ -257,6 +298,11 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// The keyboard was on a field or a button in the last picture.
     pub focused: bool,
+    /// Something that has just been done, and until when to say so.
+    pub toast: Option<(&'static str, f64)>,
+    /// When the last pictures were drawn, without a pause in between, and how many a second that was.
+    pub frames: Vec<f64>,
+    pub rate: Option<f64>,
     /// The lines of the licenses. Only there while they are shown.
     pub notices: Option<Vec<String>>,
     /// The answer to whether the file has changed.
@@ -274,6 +320,7 @@ impl App {
             loading: None,
             error: None,
             camera: home(settings.display.up),
+            gliding: None,
             touched: false,
             fitted: None,
             last: None,
@@ -285,10 +332,17 @@ impl App {
             tool: Tool::Select,
             measurement: Measurement::default(),
             section: None,
+            hub: DVec3::ZERO,
+            put_away: None,
+            section_box: false,
             tracing: None,
             traced: None,
             untraced: None,
             selection: Vec::new(),
+            aimed: None,
+            hovered: None,
+            aim: None,
+            slow: false,
             reveal: None,
             sidebar: true,
             settings,
@@ -296,6 +350,9 @@ impl App {
             beside: None,
             dialog: None,
             focused: false,
+            toast: None,
+            frames: Vec::new(),
+            rate: None,
             notices: None,
             looking: None,
             saving: None,
@@ -364,6 +421,7 @@ impl App {
         });
         if let (Some(Loading { arrived: true, .. }), Some(document)) = (&self.loading, &mut self.document) {
             document.count_failed(); // it stays on screen as far as it got
+            document.complete |= document.model.check_complete().is_ok(); // an STL that was still being sorted
         }
         self.error = None;
         self.new_texts = true;
@@ -412,7 +470,10 @@ impl App {
         if let (Some(tracing), Some(document)) = (&self.tracing, &mut self.document) {
             for lines in tracing.lines.try_iter() {
                 match lines {
-                    Ok((bodies, plane, lines)) => document.scene.outline.extend(bodies.into_iter().map(|b| (b, (plane, lines.clone())))),
+                    Ok((bodies, plane, lines)) => {
+                        document.scene.outline.extend(bodies.into_iter().map(|b| (b, (plane, lines.clone()))));
+                        self.aim = None; // there is more to click now
+                    }
                     Err(problem) => self.untraced = Some(problem),
                 }
             }
@@ -434,6 +495,7 @@ impl App {
                     self.show(path, Model::new(structure), stamp);
                 }
                 Message::Event(Event::Body(geometry)) => {
+                    self.aim = None;
                     if let Some(document) = &mut self.document {
                         document.scene.add(geometry.clone());
                         document.revision += 1;
@@ -443,6 +505,7 @@ impl App {
                 }
                 Message::Done(Ok(model)) => {
                     self.loading = None;
+                    self.aim = None;
                     match &mut self.document {
                         Some(document) if arrived => {
                             // Somebody may have chosen a unit in the meantime.
@@ -471,7 +534,7 @@ impl App {
 
     fn show(&mut self, path: PathBuf, mut model: Model, stamp: Option<Stamp>) {
         self.settings.opened(&path);
-        let section = self.section;
+        let (section, hub) = (self.section, self.hub);
         self.cut(None);
         let before = self.document.take().filter(|d| d.path == path);
         if let Some(before) = &before {
@@ -481,17 +544,21 @@ impl App {
             }
         } else {
             self.camera = home(self.display.up);
-            self.touched = false;
+            (self.touched, self.gliding) = (false, None);
         }
         let again = before.is_some();
         self.document = Some(Document { stamp, again, ..Document::new(path, model) });
         self.selection.clear();
         self.measurement = Measurement::default();
         self.reveal = None;
+        (self.aim, self.aimed, self.hovered) = (None, None, None);
         self.looking = None;
         self.fitted = None;
         if again {
             self.cut(section);
+            self.hub = hub;
+        } else {
+            self.put_away = None;
         }
         self.new_texts = true;
         self.refresh();
@@ -618,6 +685,10 @@ impl App {
     pub fn cut(&mut self, section: Option<Section>) {
         let plane = |s: Option<Section>| s.map(|s| (s.normal(), s.offset));
         let moved = plane(section) != plane(self.section);
+        if self.section.is_none() {
+            self.hub = self.middle();
+        }
+        self.hub = section.map_or(self.hub, |s| s.nearest(self.hub));
         self.section = section;
         if section.is_none() && self.tool == Tool::Align {
             self.use_tool(Tool::Select);
@@ -627,7 +698,7 @@ impl App {
         }
         (self.tracing, self.traced, self.untraced) = (None, None, None);
         self.document.iter_mut().for_each(|d| d.scene.outline.clear());
-        let stays = |id: &Id| !matches!(id, Id::Cut(..));
+        let stays = |id: &Id| !matches!(id, Id::Cut(..) | Id::CutFace(..));
         if !self.selection.iter().all(stays) {
             self.selection.retain(stays);
             self.refresh();
@@ -638,7 +709,19 @@ impl App {
         }
     }
 
-    /// Asks the kernel for the exact lines of the cut, once for each plane and again for bodies that are shown later.
+    /// Switches it on or off. It comes back as it was.
+    pub fn show_section(&mut self, on: bool) {
+        if on {
+            let before = self.put_away.take();
+            self.cut(before.map(|b| b.0).or_else(|| self.new_section()));
+            self.hub = before.map_or(self.hub, |b| b.1);
+        } else {
+            self.put_away = self.section.map(|s| (s, self.hub));
+            self.cut(None);
+        }
+    }
+
+    /// Asks the kernel for the exact lines and faces of the cut, once for each plane and again for bodies that are shown later.
     /// Call this after drawing, because the picture knows which bodies are cut.
     pub fn trace(&mut self) {
         let (Some(section), Some(document)) = (self.section, &self.document) else { return };
@@ -688,6 +771,13 @@ impl App {
         self.tracing = Some(Tracing { lines, _wanted: wanted });
     }
 
+    /// For tests: the kernel has sent all lines of the cut, or there are none.
+    #[cfg(test)]
+    pub fn traced_all(&self) -> bool {
+        let traced = |d: &Document| d.scene.cuts().0.iter().all(|id| d.scene.outline.contains_key(&id.body()));
+        self.untraced.is_some() || self.document.as_ref().is_some_and(traced)
+    }
+
     /// Says what the numbers in an STL file mean. Everything has another size then.
     pub fn set_units(&mut self, name: &str) {
         let Some(document) = &mut self.document else { return };
@@ -698,8 +788,10 @@ impl App {
         document.scene.place(&document.model.structure);
         document.revision += 1;
         self.cut(None);
+        self.put_away = None;
         self.measure(Vec::new());
         self.home();
+        self.camera = self.gliding.take().map_or(self.camera, |way| way.to); // everything has another size
     }
 
     /// Puts the section on this face, or through its axis.
@@ -707,6 +799,7 @@ impl App {
         let Some(document) = &self.document else { return };
         match measure::along(&document.model, &document.scene, id, self.camera.axes.z_axis) {
             Ok(plane) => {
+                self.hub = self.middle();
                 self.cut(Some(plane.with_ghost(self.section.is_none_or(|s| s.ghost))));
                 self.use_tool(Tool::Select);
             }
@@ -743,6 +836,7 @@ impl App {
 
     fn change_hidden(&mut self, edit: impl FnOnce(&mut Vec<bool>)) {
         self.touched = true; // the rest should stay where it is
+        self.aim = None;
         if let Some(document) = &mut self.document {
             document.change(|show| edit(&mut show.hidden));
         }
@@ -761,8 +855,30 @@ impl App {
 
     /// Looks from another direction, at everything that is shown.
     pub fn look(&mut self, from: Camera) {
-        self.camera = from;
         self.fit();
+        *self.gliding.as_mut().map_or(&mut self.camera, |way| &mut way.to) = from;
+    }
+
+    /// Goes on to the next view of the cube, also while the camera is still on its way to one.
+    pub fn step(&mut self, right: i32, higher: i32) {
+        let now = self.gliding.as_ref().map_or(self.camera, |way| way.to);
+        self.look(now.step(right, higher, self.display.up));
+    }
+
+    /// Moves the camera on its way to another view. The time is in seconds.
+    pub fn glide(&mut self, now: f64) {
+        let Some(way) = &mut self.gliding else { return };
+        let part = (now - *way.began.get_or_insert(now)) / GLIDE;
+        if part < 1. {
+            self.camera = way.from.toward(&way.to, part * part * (3. - 2. * part)); // faster and faster, then slower and slower
+        } else {
+            (self.camera, self.gliding) = (way.to, None);
+        }
+    }
+
+    /// The user moves the camera now.
+    pub fn steer(&mut self) {
+        (self.touched, self.gliding) = (true, None);
     }
 
     pub fn home(&mut self) {
@@ -772,6 +888,9 @@ impl App {
     pub fn fit(&mut self) {
         self.touched = false;
         self.fitted = None;
+        // In the direction that it is turning to, if it is on its way.
+        let to = self.gliding.as_ref().map_or(self.camera, |way| way.to);
+        self.gliding = (!self.settings.snap).then_some(Glide { from: self.camera, to, began: None });
     }
 
     pub fn set_up(&mut self, up: Up) {
@@ -786,14 +905,15 @@ impl App {
         let Some(document) = &self.document else { return };
         // Moving around before there is anything to see would leave the camera far too close.
         self.touched &= document.again || document.model.geometry.iter().any(Option::is_some);
-        let now = Some((document.revision, self.place, self.scale, self.camera.axes));
+        let camera = self.gliding.as_mut().map_or(&mut self.camera, |way| &mut way.to);
+        let now = Some((document.revision, self.place, self.scale, camera.axes));
         if !self.touched && self.fitted != now {
             self.fitted = now;
             let [width, height] = [self.place[2], self.place[3]].map(f64::from);
             // The bar at the bottom should not cover the model, and it looks best in the middle.
             let free = (height - 2. * BAR * f64::from(self.scale)).max(height / 2.);
-            self.camera.fit(document.scene.points(&[]), width / free);
-            self.camera.height *= height / free;
+            camera.fit(document.scene.points(&[]), width / free);
+            camera.height *= height / free;
         }
     }
 
@@ -811,7 +931,8 @@ impl App {
         let [_, _, width, height] = self.place;
         let floor = self.document.as_ref().filter(|_| self.display.floor).and_then(|d| floor(d.extent()?, self.display.up));
         let edges = self.display.edges && (self.settings.stl_edges || self.document.as_ref().is_none_or(|d| !d.model.structure.mesh));
-        View { camera: self.camera, width, height, style: self.display.style, edges, palette: self.theme.palette(), scale: self.scale, floor, section: self.section }
+        let hovered = self.hovered.filter(|id| !matches!(id, Id::Cut(..) | Id::CutFace(..))); // the panels light those up
+        View { camera: self.camera, width, height, style: self.display.style, edges, palette: self.theme.palette(), scale: self.scale, floor, section: self.section, hovered, outline: false }
     }
 
     pub fn length(&self, mm: f64) -> String {
@@ -947,6 +1068,7 @@ pub mod tests {
 
     fn opened_as(model: Model, name: &str) -> App {
         let mut app = app();
+        app.settings.snap = true;
         opening(&mut app, name).send(Err(Ok(model))).unwrap();
         until(&mut app, |a| a.document.is_some());
         app
@@ -960,8 +1082,13 @@ pub mod tests {
         app.cut(app.new_section());
         app.set_units("in");
         assert_eq!((size(&app), app.section), (([254., 508., 762.], false), None));
+        // Nor does one come back that was switched off, which would now be far away from the model.
+        app.cut(Section::at(DVec3::Z, DVec3::Z * 300.));
+        app.show_section(false);
         app.set_units("mm");
         assert_eq!(size(&app).0, [10., 20., 30.]);
+        app.show_section(true);
+        assert_eq!(app.section, app.across(app.section.unwrap().normal()), "through the middle again");
 
         let mut tiny = opened_mesh("block", 0.01);
         assert!(tiny.warnings()[0].starts_with("This is only 0.3 mm large"), "{:?}", tiny.warnings());
@@ -1138,6 +1265,18 @@ pub mod tests {
         assert_eq!(app.document.as_ref().unwrap().path, Path::new("first.step"));
         // What is left of the first file must not look finished.
         assert_eq!(app.warnings(), ["Not everything was loaded: 0 of 2 bodies are here"]);
+    }
+
+    #[test]
+    fn an_stl_that_was_left_while_it_was_sorted_is_complete() {
+        let (mut app, model) = (app(), opened_mesh("block", 1.).document.unwrap().model);
+        let events = opening(&mut app, "a.stl");
+        events.send(Ok(Event::Structure(model.structure.clone()))).unwrap();
+        events.send(Ok(Event::Body(model.geometry[0].clone().unwrap()))).unwrap();
+        until(&mut app, |a| a.document.as_ref().is_some_and(|d| d.finished() == 1));
+        opening(&mut app, "b.stl").send(Err(Err("no good".into()))).unwrap();
+        until(&mut app, |a| a.error.is_some());
+        assert_eq!(app.warnings(), [""; 0]);
     }
 
     #[test]

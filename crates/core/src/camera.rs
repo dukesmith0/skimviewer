@@ -1,6 +1,6 @@
 //! Where the viewer looks from. Always a parallel projection, so sizes on screen can be compared.
 
-use glam::{DMat3, DVec2, DVec3, Mat4, Vec4};
+use glam::{DMat3, DQuat, DVec2, DVec3, Mat4, Vec4};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +106,55 @@ impl Camera {
         (right.y.atan2(right.x).to_degrees().rem_euclid(360.), toward.z.clamp(-1., 1.).asin().to_degrees())
     }
 
+    /// The next of the 26 views of the cube to the right or left (1 or -1), and up or down. From straight above and below,
+    /// right and left turn the picture by a quarter.
+    pub fn step(&self, right: i32, higher: i32, up: Up) -> Self {
+        let (around, elevation) = Self { axes: up.turn().transpose() * self.axes, ..*self }.direction();
+        // The next whole number in that direction, or the nearest one.
+        let next = |now: f64, by: i32| match by {
+            1.. => (now + 1e-6).floor() + 1.,
+            0 => now.round(),
+            _ => (now - 1e-6).ceil() - 1.,
+        };
+        let pole = |elevation: f64| elevation.abs() > 90. - 1e-6;
+        let step = if pole(elevation) { 90. } else { 45. };
+        let mut around = next(around / step, right) * step;
+        let corner = if around.rem_euclid(90.) == 0. { 45. } else { 35.264_389_682_754_654 };
+        let levels = [-90., -corner, 0., corner, 90.];
+        let to = |level: &&f64| (**level - elevation) * f64::from(higher) > 1e-6;
+        let nearest = levels.iter().min_by(|a, b| (*a - elevation).abs().total_cmp(&(*b - elevation).abs()));
+        let level = *match higher {
+            1.. => levels.iter().find(to).unwrap_or(&levels[4]),
+            0 => nearest.expect("there are five"),
+            _ => levels.iter().rev().find(to).unwrap_or(&levels[0]),
+        };
+        if pole(level) && !pole(elevation) {
+            // The picture goes along the axes. Between two of them, the one nearer to the front.
+            let signed = (around + 180.).rem_euclid(360.) - 180.;
+            around = ((signed.abs() / 90. - 1e-6).round() * 90.).copysign(signed);
+        }
+        Self::angles(around.rem_euclid(360.), level).with_up(up)
+    }
+
+    /// A part of the way to another camera: 0 is here and 1 is there.
+    pub fn toward(&self, to: &Self, part: f64) -> Self {
+        let [a, b] = [self, to].map(|c| DQuat::from_mat3(&c.axes));
+        Self { target: self.target.lerp(to.target, part), axes: DMat3::from_quat(a.slerp(b, part)), height: self.height * (to.height / self.height).powf(part) }
+    }
+
+    /// Looks from this direction, with the model upright. From straight above and below, it turns as little as possible to
+    /// have the picture along the axes.
+    pub fn from_direction(&self, toward: DVec3, up: Up) -> Self {
+        let back = up.turn().transpose();
+        let level = back * toward;
+        let around = if level.truncate().length() < 1e-9 {
+            (Self { axes: back * self.axes, ..*self }.direction().0 / 90.).round() * 90.
+        } else {
+            level.x.atan2(-level.y).to_degrees()
+        };
+        Self::angles(around, level.z.atan2(level.truncate().length()).to_degrees()).with_up(up)
+    }
+
     /// Centers the points and leaves 5% free on each side. Keeps the direction.
     pub fn fit(&mut self, points: impl IntoIterator<Item = DVec3>, aspect: f64) {
         let Some((low, high)) = extent(points.into_iter().map(|p| self.axes.transpose() * p)) else { return };
@@ -188,6 +237,67 @@ mod tests {
             camera.orbit(0., -70., about, up);
             assert!(camera.target.distance(start.target) < 1e-6 && (camera.axes - start.axes).to_cols_array().iter().all(|v| v.abs() < 1e-9));
         }
+    }
+
+    #[test]
+    fn steps_go_from_view_to_view() {
+        let corner = 35.264_389_682_754_654;
+        for up in [Up::Z, Up::Y] {
+            // As from the front to its edge with the right side, to the corner above it, to the top and back down.
+            let mut camera = Camera::angles(0., 0.).with_up(up);
+            for ((right, higher), (around, elevation)) in [
+                ((1, 0), (45., 0.)),
+                ((0, 1), (45., corner)),
+                ((0, 1), (0., 90.)),
+                ((0, 1), (0., 90.)),
+                ((1, 0), (90., 90.)),
+                ((0, -1), (90., 45.)),
+                ((1, 0), (135., corner)),
+                ((0, -1), (135., 0.)),
+                ((0, -1), (135., -corner)),
+                ((-1, 0), (90., -45.)),
+                ((0, -1), (90., -90.)),
+                ((0, 1), (90., -45.)),
+                ((0, 1), (90., 0.)),
+                ((-1, 0), (45., 0.)),
+                ((-1, 0), (0., 0.)),
+                ((-1, 0), (315., 0.)),
+                ((0, 1), (315., corner)),
+                ((0, 1), (0., 90.)),
+            ] {
+                camera = camera.step(right, higher, up);
+                let wanted = Camera::angles(around, elevation).with_up(up).axes;
+                assert!(camera.axes.abs_diff_eq(wanted, 1e-9), "{right} {higher} did not get to {around} {elevation}: {camera:?}");
+            }
+        }
+        // From anywhere else to the next one in that direction.
+        let from = Camera::angles(50., 25.);
+        for ((right, higher), wanted) in [((1, 0), (90., 45.)), ((-1, 0), (45., corner)), ((0, 1), (45., corner)), ((0, -1), (45., 0.))] {
+            let wanted = Camera::angles(wanted.0, wanted.1).axes;
+            assert!(from.step(right, higher, Up::Z).axes.abs_diff_eq(wanted, 1e-9), "{right} {higher}");
+        }
+    }
+
+    #[test]
+    fn the_way_between_two_views_stays_upright() {
+        let (from, to) = (Camera { height: 10., ..Camera::angles(0., 0.) }, Camera { height: 40., target: DVec3::X * 6., ..Camera::angles(180., 0.) });
+        assert!(from.toward(&to, 0.).axes.abs_diff_eq(from.axes, 1e-9) && from.toward(&to, 1.).axes.abs_diff_eq(to.axes, 1e-9));
+        let half = from.toward(&to, 0.5);
+        assert!((half.height - 20.).abs() < 1e-9 && half.target.distance(DVec3::X * 3.) < 1e-9 && half.axes.y_axis.distance(DVec3::Z) < 1e-9, "{half:?}");
+    }
+
+    #[test]
+    fn any_direction_can_be_looked_from() {
+        for up in [Up::Z, Up::Y] {
+            for toward in [DVec3::X, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z, DVec3::new(0.48, -0.6, 0.64), DVec3::new(-0.36, 0.48, -0.8)] {
+                let axes = some_camera().from_direction(toward, up).axes;
+                assert!(axes.z_axis.distance(toward) < 1e-9, "{toward}: {axes}");
+                assert!((axes.y_axis.dot(up.turn() * DVec3::Z) >= 0.) && axes.x_axis.dot(up.turn() * DVec3::Z).abs() < 1e-9, "{toward} is not upright: {axes}");
+            }
+        }
+        // From above, a picture that was along the axes stays as it was.
+        let from_the_right = Camera::angles(90., 20.);
+        assert!(from_the_right.from_direction(DVec3::Z, Up::Z).axes.x_axis.distance(DVec3::Y) < 1e-9);
     }
 
     #[test]

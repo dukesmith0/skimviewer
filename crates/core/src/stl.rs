@@ -6,6 +6,7 @@ use glam::{DVec3, Vec3};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
+use std::io::Write;
 
 /// The triangles as they are in the file.
 #[derive(Debug, PartialEq)]
@@ -258,11 +259,72 @@ fn points(corners: &[[f32; 3]]) -> Result<(Vec<u32>, usize), &'static str> {
 
 /// The same triangles with their edges, and what is wrong with them.
 pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
-    let (found, edges) = defects(raw.positions())?;
-    Ok((body(raw.positions(), &edges, Some(raw))?, found))
+    let mut corners = room(raw.indices().len())?;
+    corners.extend(raw.indices().iter().map(|&i| raw.positions()[i as usize]));
+    let (found, edges) = defects(&corners)?;
+    Ok((body(&corners, &edges, Some(raw))?, found))
+}
+
+/// The same triangles, for drawing them again and again: near ones follow each other and share their corners. Many files
+/// have them in almost any order, and then the graphics card works out three times as many corners.
+/// The normal of a triangle is that of its first corner, which is no other one's first. Those of the other two mean nothing.
+pub fn tidy(raw: &Geometry) -> Result<Geometry, String> {
+    let positions = raw.positions();
+    let (triangles, _) = raw.indices().as_chunks::<3>();
+    let (low, high) = [raw.header.low, raw.header.high].map(DVec3::from).into();
+    let cells = 1023. / (high - low).max(DVec3::splat(f64::MIN_POSITIVE));
+    // Along a curve that fills space (Morton): the bits of x, y and z take turns.
+    let spread = |v: u32| (0..10).fold(0, |all, bit| all | u64::from(v >> bit & 1) << (3 * bit));
+    let place = |t: &[u32; 3]| {
+        let middle = t.iter().map(|&i| Vec3::from(positions[i as usize]).as_dvec3()).sum::<DVec3>() / 3.;
+        let cell = ((middle - low) * cells).as_uvec3();
+        spread(cell.x) | spread(cell.y) << 1 | spread(cell.z) << 2
+    };
+    let mut order: Vec<u64> = room(triangles.len())?;
+    order.extend(triangles.iter().zip(0..).map(|(t, i)| place(t) << 32 | i));
+    order.sort_unstable();
+
+    const NONE: u32 = u32::MAX;
+    let (numbers, count) = points(positions)?;
+    let mut newest: Vec<u32> = room(count)?; // of the vertices at each point
+    newest.resize(count, NONE);
+    let most = count + triangles.len(); // one at each point, and at most one more for each triangle
+    let (mut vertices, mut normals) = (room::<[f32; 3]>(most)?, room::<[f32; 3]>(most)?);
+    let mut indices = room(triangles.len() * 3)?;
+    for i in order {
+        let t = triangles[i as u32 as usize];
+        let corners = t.map(|i| positions[i as usize]);
+        let at = t.map(|i| numbers[i as usize] as usize);
+        // Best a corner that is there and has no normal yet, then a new one.
+        let free = |i: &usize| newest[at[*i]] != NONE && normals[newest[at[*i]] as usize] == [0.; 3];
+        let first = (0..3).find(free).or_else(|| (0..3).find(|i| newest[at[*i]] == NONE)).unwrap_or(0);
+        for i in [first, (first + 1) % 3, (first + 2) % 3] {
+            let mut vertex = newest[at[i]];
+            if vertex == NONE || i == first && normals[vertex as usize] != [0.; 3] {
+                vertex = vertices.len() as u32;
+                newest[at[i]] = vertex;
+                vertices.push(corners[i]);
+                normals.push([0.; 3]);
+            }
+            if i == first {
+                normals[vertex as usize] = normal(&corners).to_array();
+            }
+            indices.push(vertex);
+        }
+    }
+    let header = Header { vertices: vertices.len() as u32, ..raw.header };
+    let parts: [&[u8]; 5] = [bytes_of(&header), cast_slice(raw.faces()), cast_slice(&vertices), cast_slice(&normals), cast_slice(&indices)];
+    let length = parts.iter().map(|p| p.len()).sum();
+    let bytes = aligned(length, |mut to| parts.iter().try_for_each(|part| to.write_all(part)));
+    Ok(Geometry::parse(bytes.map_err(|_| NO_ROOM)?, 0..length)?)
 }
 
 type Line = [[f32; 3]; 2];
+
+fn before(a: &[f32; 3], b: &[f32; 3]) -> std::cmp::Ordering {
+    let [x, y, z] = [0, 1, 2].map(|i| a[i].total_cmp(&b[i]));
+    x.then(y).then(z)
+}
 
 /// Triangles that hang together. The volume is six times too large, and below 0 if they face inward.
 struct Piece {
@@ -303,7 +365,13 @@ pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
     }
     found.pieces = (0..count as u32).filter(|&i| root(i, None) == i).count();
     sides.sort_unstable();
-    let normal = |triangle: u32| normal(&corners[triangle as usize * 3..][..3]);
+    // From its lowest corner on, so that the last digit does not depend on which one comes first.
+    let normal = |triangle: u32| {
+        let mut own: [_; 3] = corners[triangle as usize * 3..][..3].try_into().expect("three corners");
+        let lowest = (0..3).min_by(|a, b| before(&own[*a], &own[*b])).expect("three corners");
+        own.rotate_left(lowest);
+        normal(&own)
+    };
     let mut edges = Vec::new();
     let mut different = 0;
     for same in sides.chunk_by(|a, b| a.0 >> 1 == b.0 >> 1) {
@@ -337,6 +405,9 @@ pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
     if edges.len() > MANY_EDGES && edges.len() > different / 4 {
         edges.clear();
     }
+    // Their numbers must not depend on the order of the triangles, which is another one in the app.
+    edges.iter_mut().for_each(|ends: &mut Line| ends.sort_unstable_by(before));
+    edges.sort_unstable_by(|a, b| before(&a[0], &b[0]).then(before(&a[1], &b[1])));
     if found.closed() && found.turned_edges == 0 {
         let mut pieces: HashMap<u32, Piece> = HashMap::new();
         for (n, triangle) in numbers.as_chunks::<3>().0.iter().zip(corners.as_chunks::<3>().0) {
@@ -374,7 +445,7 @@ fn body(corners: &[[f32; 3]], edges: &[[[f32; 3]; 2]], raw: Option<&Geometry>) -
     let header = Header {
         body: 0,
         stage: FINE,
-        vertices: corners.len() as u32,
+        vertices: raw.map_or(corners.len() as u32, |raw| raw.header.vertices),
         indices: corners.len() as u32,
         faces: 1,
         edges: edges.len() as u32,
@@ -590,6 +661,46 @@ mod tests {
         let mut turned = cube(0.);
         turned[0].swap(0, 1);
         assert_eq!(checked(&read(&binary("", &turned)).unwrap()).0.edges().len(), 12, "a triangle that faces the wrong way is still flat");
+    }
+
+    #[test]
+    fn near_triangles_come_together_and_share_their_corners() {
+        // Half a wave of 60 x 60 squares with a sharp fold, a hole and a triangle that covers nothing, in a wild order.
+        let point = |x: usize, y: usize| [x as f32, y as f32, if x < 30 { (y as f32 / 9.).sin() } else { x as f32 }];
+        let mut triangles: Vec<_> = (0..3600).flat_map(|i| {
+            let (x, y) = (i * 1999 % 3600 / 60, i * 1999 % 60);
+            [[point(x, y), point(x + 1, y), point(x + 1, y + 1)], [point(x + 1, y + 1), point(x, y + 1), point(x, y)]]
+        }).collect();
+        triangles.truncate(7100);
+        triangles.push([point(3, 3), point(3, 3), point(4, 4)]);
+        let raw = read(&binary("", &triangles)).unwrap().body().unwrap();
+        let tidied = tidy(&raw).unwrap();
+        // Each triangle once, facing the same way, with its own normal at its first corner.
+        let all = |g: &Geometry| {
+            let mut all: Vec<_> = g.indices().as_chunks::<3>().0.iter().map(|t| {
+                let mut corners = t.map(|i| g.positions()[i as usize]);
+                let own = normal(&corners).to_array();
+                assert!(own == [0.; 3] || g.normals()[t[0] as usize] == own, "{corners:?}");
+                let least = (0..3).min_by(|a, b| before(&corners[*a], &corners[*b])).unwrap();
+                corners.rotate_left(least);
+                corners.map(|c| c.map(f32::to_bits))
+            }).collect();
+            all.sort_unstable();
+            all
+        };
+        assert!(all(&tidied) == all(&raw));
+        let triangles = raw.triangles();
+        assert!(tidied.positions().len() < triangles * 21 / 20, "{} corners for {triangles} triangles", tidied.positions().len());
+        let far = |g: &Geometry| g.indices().chunks(3 * 64).filter(|run| {
+            let (low, high) = run.iter().map(|&i| Vec3::from(g.positions()[i as usize])).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(p), h.max(p)));
+            (high - low).truncate().max_element() > 20.
+        }).count();
+        assert!(far(&tidied) < 15 && far(&raw) > 100, "{} and {} of 111 runs of 64 triangles are spread out", far(&tidied), far(&raw));
+        // The command line does not sort them, and must have the same names for the edges.
+        let ((a, found), (b, same)) = (check(&raw).unwrap(), check(&tidied).unwrap());
+        let ends = |g: &Geometry| g.edges().iter().map(|e| (e.start, e.end)).collect::<Vec<_>>();
+        assert!(ends(&a).len() > 100 && ends(&a) == ends(&b) && format!("{found:?}") == format!("{same:?}"));
+        assert!(b.same_triangles(&tidied) && crate::section::closed(&raw) == crate::section::closed(&tidied));
     }
 
     #[test]

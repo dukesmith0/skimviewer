@@ -11,6 +11,7 @@ use skimview_core::model::{Id, Model};
 use skimview_core::render::{self, CAP, Colors, Floor, Image, Palette, Renderer, Scene, Show, Style, View};
 use skimview_core::section::Section;
 use skimview_core::shot::{Labels, Shot, sheet, take};
+use skimview_core::stl;
 use std::path::{Path, PathBuf};
 
 fn shot(view: &str) -> Shot {
@@ -40,7 +41,7 @@ fn drawn(model: &Model, view: &View, show: impl FnOnce(&mut Show)) -> Image {
 fn view(name: &str, model: &Model) -> View {
     let mut camera = Camera::named(name).unwrap();
     camera.fit(Scene::of(model).points(&[]), 1.);
-    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, palette: white(), scale: 1., floor: None, section: None }
+    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, palette: white(), scale: 1., floor: None, section: None, hovered: None, outline: true }
 }
 
 fn white() -> Palette {
@@ -185,6 +186,28 @@ fn a_scene_can_move_to_another_graphics_device() {
 }
 
 #[test]
+fn a_cut_out_picture_looks_the_same_in_front_of_any_background() {
+    for (name, style) in [("block", Style::Solid), ("nested_assembly_colors", Style::Solid), ("nested_assembly_colors", Style::Transparent)] {
+        let model = model(name);
+        let floor = Some(Floor { middle: DVec3::ZERO, cell: [DVec3::X * 10., DVec3::Y * 10.], reach: 20. });
+        let view = View { style, ..view("iso", &model) };
+        let cut = Renderer::new(true).unwrap().cut_out(&mut Scene::of(&model), &View { floor, ..view }).unwrap();
+        assert!(cut.rgba.chunks_exact(4).filter(|p| p[3] == 0).count() > 50_000, "{name}: it is not transparent, or the floor is in it");
+        for behind in [0u8, 255] {
+            let expected = drawn(&model, &View { palette: Palette { background: [f32::from(behind) / 255.; 3], ..view.palette }, ..view }, |_| ());
+            let mut off: Vec<i32> = Vec::new();
+            for (got, wanted) in cut.rgba.chunks_exact(4).zip(expected.rgba.chunks_exact(4)) {
+                off.extend((0..3).map(|i| ((i32::from(got[i]) + i32::from(behind) * (255 - i32::from(got[3])) / 255).min(255) - i32::from(wanted[i])).abs()));
+            }
+            let average = off.iter().sum::<i32>() as f64 / off.len() as f64;
+            // A pixel has one alpha for three colors, so it cannot dim them differently as colored glass does.
+            let most = if style == Style::Transparent { 2. } else { 0.5 };
+            assert!(average < most && (name != "block" || off.iter().all(|&o| o <= 8)), "{name} {style:?} on {behind}: {average} on average, {:?} at most", off.iter().max());
+        }
+    }
+}
+
+#[test]
 fn colors_come_from_the_palette() {
     let corner = |image: &Image| [image.rgba[0], image.rgba[1], image.rgba[2]];
     let at = |background| Shot { background, ..shot("iso") };
@@ -209,6 +232,46 @@ fn a_selection_also_has_thicker_lines() {
     let faces: Vec<usize> = (0..6).map(|f| dark(vec![Id::Face(0, f)])).collect();
     assert!(faces.iter().filter(|f| **f as f64 > 1.3 * none as f64).count() >= 3, "{faces:?} instead of {none}");
     assert!(dark(vec![Id::Body(0)]) as f64 > 1.8 * none as f64, "{} instead of {none}", dark(vec![Id::Body(0)]));
+}
+
+/// In the app, where the owner wants no lines around what is selected.
+#[test]
+fn a_selection_can_be_just_a_tint_darker_than_the_one_under_the_mouse() {
+    let block = model("block");
+    let palette = Palette { accent: render::linear([0x3C, 0xC8, 0xC4]), ..white() };
+    let looks = |selected: Option<Id>, hovered| drawn(&block, &View { outline: false, hovered, palette, ..view("iso", &block) }, |show| show.highlighted = selected.into_iter().collect());
+    let dark = |image: &Image| pixels(image).filter(|p| p.2.iter().all(|c| *c < 40)).count();
+    let plain = looks(None, None);
+    for style in [Style::Solid, Style::Transparent] {
+        let [plain, tinted, outlined] = [(false, false), (true, false), (true, true)].map(|(on, outline)| {
+            let view = View { outline, style, palette, ..view("iso", &block) };
+            dark(&drawn(&block, &view, |show| show.highlighted = if on { vec![Id::Body(0)] } else { vec![] }))
+        });
+        assert!(tinted < plain + 20 && outlined > plain + 500, "{plain}, {tinted}, {outlined} dark pixels");
+    }
+    let mut seen = 0;
+    for id in (0..6).map(|f| Id::Face(0, f)).chain([Id::Body(0)]) {
+        let [selected, hovered] = [looks(Some(id), None), looks(None, Some(id))];
+        assert!(dark(&selected) < dark(&plain) + 20, "{id}: {} instead of {} dark pixels", dark(&selected), dark(&plain));
+        if pixels(&hovered).zip(pixels(&plain)).filter(|(a, b)| a != b).count() < 1000 {
+            continue; // on the other side
+        }
+        let light = |image: &Image| image.rgba.chunks_exact(4).zip(hovered.rgba.chunks_exact(4).zip(plain.rgba.chunks_exact(4))).filter(|(_, (h, p))| h != p).map(|(c, _)| c[..3].iter().map(|c| u64::from(*c)).sum::<u64>()).sum::<u64>() as f64;
+        seen += 1;
+        assert!((0.75..0.93).contains(&(light(&selected) / light(&hovered))), "{id}: {} and {}", light(&selected), light(&hovered));
+    }
+    assert_eq!(seen, 4, "three faces and the whole block");
+    // Also a red part and a blue one get the color of the selection.
+    let colored = model("nested_assembly_colors");
+    let palette = Palette { accent: render::linear([0x0B, 0x6E, 0x6B]), ..white() }; // of the light theme, where red is stronger
+    let teal = |ids: Vec<Id>| {
+        let image = drawn(&colored, &View { outline: false, palette, ..view("iso", &colored) }, |show| show.highlighted = ids);
+        pixels(&image).filter(|(_, _, [r, g, b])| *g > 30 && g / 2 > *r && g.abs_diff(*b) < 60).count()
+    };
+    assert_eq!(teal(vec![]), 0);
+    for body in 0..6 {
+        assert!(teal(vec![Id::Body(body)]) > 300, "body {body}: {}", teal(vec![Id::Body(body)]));
+    }
 }
 
 /// Lines are a little longer than their edges, so that corners are closed. The depth has to go on in the same way, or
@@ -302,23 +365,26 @@ fn labels_name_what_can_be_seen() {
 
 #[test]
 fn a_pick_sees_what_the_picture_shows() {
-    let model = model("nested_assembly_colors");
-    let (mut scene, mut renderer, view) = (Scene::of(&model), Renderer::new(true).unwrap(), view("iso", &model));
-    let all = renderer.ids(&mut scene, &view).unwrap();
-    let covered: Vec<usize> = (0..all.data.len()).filter(|&p| all.data[p][0] > 0).collect();
-    let outside = [(-1, -1), (398, 398), (-5, 200)];
-    let on_it = covered.iter().step_by(covered.len() / 60).map(|p| ((p % 400) as i32 - 1, (p / 400) as i32 - 1));
-    let at = |x: i32, y: i32| if (0..400).contains(&x) && (0..400).contains(&y) { all.data[(y * 400 + x) as usize] } else { [0; 2] };
-    for (left, top) in on_it.chain(outside) {
-        let part = renderer.ids_in(&mut scene, &view, (left, top), 3, 3).unwrap();
-        assert!((0..9).all(|p| part.data[p as usize] == at(left + p % 3, top + p / 3)), "at {left}, {top}");
-        // The point on the surface is where the pointer is, and on the box around the body.
-        if let Some(id) = part.iter().nth(4).unwrap() {
-            let pixel = DVec2::new(f64::from(left) + 1.5, f64::from(top) + 1.5);
-            let point = scene.hit(id, view.camera.point(pixel, 400, 400), view.camera.axes.z_axis, None).unwrap();
-            assert!(view.camera.pixel(point, 400, 400).distance(pixel) < 1e-6);
-            let (low, high, _) = scene.envelope(id.0).unwrap();
-            assert!((point - point.clamp(low, high)).length() < 1e-3, "{point} is outside b{}", id.0 + 1);
+    // Small, far away and round ones too, because most triangles are left out by rounded numbers.
+    for name in ["nested_assembly_colors", "torus", "tiny", "far_from_origin", "spline_cylinder"] {
+        let model = model(name);
+        let (mut scene, mut renderer, view) = (Scene::of(&model), Renderer::new(true).unwrap(), view("iso", &model));
+        let all = renderer.ids(&mut scene, &view).unwrap();
+        let covered: Vec<usize> = (0..all.data.len()).filter(|&p| all.data[p][0] > 0).collect();
+        let outside = [(-1, -1), (398, 398), (-5, 200)];
+        let on_it = covered.iter().step_by(covered.len() / 60).map(|p| ((p % 400) as i32 - 1, (p / 400) as i32 - 1));
+        let at = |x: i32, y: i32| if (0..400).contains(&x) && (0..400).contains(&y) { all.data[(y * 400 + x) as usize] } else { [0; 2] };
+        for (left, top) in on_it.chain(outside) {
+            let part = renderer.ids_in(&mut scene, &view, (left, top), 3, 3).unwrap();
+            assert!((0..9).all(|p| part.data[p as usize] == at(left + p % 3, top + p / 3)), "{name} at {left}, {top}");
+            // The point on the surface is where the pointer is, and on the box around the body.
+            if let Some(id) = part.iter().nth(4).unwrap() {
+                let pixel = DVec2::new(f64::from(left) + 1.5, f64::from(top) + 1.5);
+                let point = scene.hit(id, view.camera.point(pixel, 400, 400), view.camera.axes.z_axis, None).unwrap();
+                assert!(view.camera.pixel(point, 400, 400).distance(pixel) < 1e-6, "{name}");
+                let (low, high, _) = scene.envelope(id.0).unwrap();
+                assert!((point - point.clamp(low, high)).length() < 1e-3, "{point} is outside b{} of {name}", id.0 + 1);
+            }
         }
     }
 }
@@ -484,6 +550,112 @@ fn a_cut_has_the_color_of_its_body_and_is_hatched() {
 }
 
 #[test]
+fn what_is_hovered_is_tinted_and_an_edge_is_drawn() {
+    let block = model("block");
+    let palette = Palette { accent: [0., 1., 0.], ..white() };
+    let looks = |hovered: Option<Id>, edges: bool| drawn(&block, &View { palette, hovered, edges, ..view("iso", &block) }, |_| ());
+    let differs = |a: &Image, b: &Image| pixels(a).zip(pixels(b)).filter(|(p, q)| p.2 != q.2).count();
+    let plain = looks(None, false);
+    let mut renderer = Renderer::new(true).unwrap();
+    let seen = renderer.ids(&mut Scene::of(&block), &view("iso", &block)).unwrap();
+    let face = seen.iter().flatten().next().unwrap().1;
+    let (one, all, edge) = (looks(Some(Id::Face(0, face)), false), looks(Some(Id::Body(0)), false), looks(Some(Id::Edge(0, 0)), false));
+    let (on_face, on_all) = (seen.iter().flatten().filter(|p| p.1 == face).count(), seen.iter().flatten().count());
+    assert!(differs(&plain, &one).abs_diff(on_face) < on_face / 20, "{} of {on_face}", differs(&plain, &one));
+    assert!(differs(&plain, &all).abs_diff(on_all) < on_all / 20, "{} of {on_all}", differs(&plain, &all));
+    let strong = |image: &Image| pixels(image).filter(|p| p.2[1] > 200 && p.2[0] < 60).count();
+    assert_eq!((strong(&plain), strong(&one)), (0, 0), "only selected faces have the full color");
+    let shown = (0..12).filter(|&e| strong(&looks(Some(Id::Edge(0, e)), false)) > 100).count();
+    assert!((8..=9).contains(&shown), "{shown} of 12 edges can be seen from a corner, also if edges are not drawn: {}", strong(&edge));
+}
+
+/// Its lines belong to the part, so they must not swim over it when the camera moves.
+#[test]
+fn the_hatching_stays_on_the_cut() {
+    let model = model("nested_boxes");
+    let view = View { edges: false, section: cut([0., 0., 1.], 0.), ..view("top", &model) };
+    let mut moved = view;
+    moved.camera.pan(DVec2::new(13., 7.), view.height);
+    let [before, after] = [view, moved].map(|v| drawn(&model, &v, |_| ()));
+    let at = |image: &Image, x: usize, y: usize| image.rgba[(y * 400 + x) * 4..][..3].iter().map(|c| i32::from(*c)).sum::<i32>();
+    let changed = (100..300).flat_map(|y| (100..300).map(move |x| (x, y))).filter(|&(x, y)| (at(&before, x, y) - at(&after, x + 13, y + 7)).abs() > 12).count();
+    assert!(changed < 200, "{changed} of 40000 pixels");
+}
+
+/// The exact lines of a cut lie in the plane, are drawn wherever the body is, and are behind it if one looks from behind.
+#[test]
+fn the_exact_lines_of_a_cut_are_drawn() {
+    let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::new(30., 5., 0.))]); // 10 x 20 x 30
+    let section = Section::new([0., 0., 1.], 0.).unwrap().with_ghost(false);
+    let looks = |from: &str, lines: &[u32], hidden: bool| {
+        let mut scene = Scene::of(&model);
+        let mut show = scene.show().clone();
+        show.hidden[1] = hidden;
+        scene.set_show(show);
+        // Instead of what the kernel would send: all edges of the block, of which the lower half is behind the cut.
+        lines.iter().for_each(|&b| _ = scene.outline.insert(b, (section, scene.geometry(b).unwrap().clone())));
+        let mut renderer = Renderer::new(true).unwrap();
+        renderer.draw(&mut scene, &View { edges: false, section: Some(section), ..view(from, &model) }).unwrap();
+        renderer.image().unwrap()
+    };
+    let drawn = |lines: &[u32], hidden: bool| pixels(&looks("iso", lines, hidden)).zip(pixels(&looks("iso", &[], hidden))).filter(|(a, b)| a.2 != b.2).count();
+    let [one, other, both] = [&[0][..], &[1], &[0, 1]].map(|lines| drawn(lines, false));
+    assert!(one > 500 && one.abs_diff(other) < one / 3 && both.abs_diff(one + other) < one / 10, "{one}, {other}, {both} pixels");
+    assert_eq!((drawn(&[1], true), drawn(&[0, 1], true)), (0, drawn(&[0], true)), "a hidden body has no lines");
+
+    // They come from the kernel after the picture, which has to be drawn again for them, once.
+    let (mut scene, mut renderer) = (Scene::of(&model), Renderer::new(true).unwrap());
+    let view = View { section: Some(section), ..view("iso", &model) };
+    renderer.draw(&mut scene, &view).unwrap();
+    assert!(!scene.changed());
+    for body in [0, 1] {
+        scene.outline.insert(body, (section, scene.geometry(body).unwrap().clone()));
+        assert!(scene.changed(), "the lines of b{} are not in the picture yet", body + 1);
+        renderer.draw(&mut scene, &view).unwrap();
+        assert!(!scene.changed());
+    }
+    scene.outline.clear();
+    renderer.draw(&mut scene, &View { section: None, ..view }).unwrap();
+    assert!(!scene.changed(), "nothing more to draw");
+}
+
+/// An STL file in meters is 1000 times larger than its numbers.
+#[test]
+fn a_model_looks_the_same_in_every_unit() {
+    let looks = |scale: f64| {
+        let model = placed("block", &[DAffine3::from_scale(DVec3::splat(scale))]);
+        let section = cut([0., 0., 1.], 0.);
+        let mut scene = Scene::of(&model);
+        scene.outline.insert(0, (section.unwrap(), scene.geometry(0).unwrap().clone()));
+        let mut renderer = Renderer::new(true).unwrap();
+        renderer.draw(&mut scene, &View { section, ..view("iso", &model) }).unwrap();
+        renderer.image().unwrap()
+    };
+    let as_it_is = looks(1.);
+    for scale in [0.1, 25.4, 1000.] {
+        let differ = pixels(&looks(scale)).zip(pixels(&as_it_is)).filter(|(a, b)| (0..3).any(|i| a.2[i].abs_diff(b.2[i]) > 12)).count();
+        assert!(differ < 50, "{differ} pixels differ when it is {scale} times as large");
+    }
+}
+
+/// Twice as near, the same lines are twice as far apart, and there are no new ones between them.
+#[test]
+fn zooming_adds_no_lines_to_the_hatching() {
+    let model = model("nested_boxes");
+    let mut view = View { edges: false, section: cut([0., 0., 1.], 0.), ..view("top", &model) };
+    let mut lines = |zoom: f64| {
+        view.camera.height /= zoom;
+        let image = drawn(&model, &view, |_| ());
+        let around = (4. * f64::from(view.height) / view.camera.height) as usize; // 4 mm to each side of the middle
+        let row: Vec<i32> = image.rgba[(200 * 400 + 200 - around) * 4..][..around * 8].as_chunks::<4>().0.iter().map(|p| p[..3].iter().map(|c| i32::from(*c)).sum()).collect();
+        let half = (row.iter().min().unwrap() + row.iter().max().unwrap()) / 2;
+        row.windows(2).filter(|p| p[0] >= half && p[1] < half).count()
+    };
+    let found = [lines(2.), lines(2.)];
+    assert!(found[0] >= 3 && found[0].abs_diff(found[1]) <= 1, "{found:?}");
+}
+
+#[test]
 fn placed_copies_are_filled_as_they_are_placed() {
     let at = |x: f64, y: f64| DVec3::new(x, y, 0.);
     let places = [
@@ -518,6 +690,49 @@ fn a_body_with_a_hole_in_its_skin_stays_open() {
     }
     let (_, facts) = picture("block", &Shot { section: cut([0., 0., 1.], 0.), ..shot("top") });
     assert_eq!((&facts["section"]["cut"], &facts["section"]["left_open"]), (&"b1".into(), &"".into()));
+}
+
+/// A ring with bumps and 80,000 triangles, 80 mm across, in no useful order.
+fn bumpy() -> Model {
+    let point = |i: u32, j: u32| {
+        let (u, v) = (f64::from(i % 200) * std::f64::consts::TAU / 200., f64::from(j % 200) * std::f64::consts::TAU / 200.);
+        let thick = 10. + (9. * u).sin() * (5. * v).cos();
+        let out = 29. + thick * v.cos();
+        [out * u.cos(), out * u.sin(), thick * v.sin()].map(|v| v as f32)
+    };
+    let squares = (0..40_000).map(|i| i * 7_919 % 40_000).map(|i| (i / 200, i % 200));
+    let corners = squares.flat_map(|(i, j)| [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)].map(|(a, b)| point(i + a, j + b))).collect();
+    let mesh = stl::Mesh { corners, text: false, unreadable: 0 };
+    let mut model = Model::new(mesh.structure("bumpy"));
+    model.geometry[0] = Some(mesh.body().unwrap());
+    model
+}
+
+/// The app sorts the triangles of an STL, merges their corners, and draws only the blocks of them that can be seen. That
+/// must not show.
+#[test]
+fn a_tidied_stl_looks_the_same() {
+    for (name, raw) in [("features", mesh("features", 0)), ("torus", mesh("torus", 0)), ("bumpy", bumpy())] {
+        let mut tidy = raw.clone();
+        tidy.geometry[0] = Some(stl::tidy(raw.geometry[0].as_ref().unwrap()).unwrap());
+        let vertices = |m: &Model| m.geometry[0].as_ref().unwrap().header.vertices;
+        assert!(vertices(&tidy) * 5 < vertices(&raw) * 2);
+        let section = cut([0., 1., 0.3], 0.).map(|s| s.with_ghost(true));
+        for (style, section) in [(Style::Solid, None), (Style::Transparent, None), (Style::Solid, section)] {
+            for zoom in [1., 6.] {
+                let mut from = View { style, section, ..view("iso", &raw) };
+                from.camera.height /= zoom;
+                from.camera.pan(DVec2::new(140., 0.) * (zoom - 1.), from.height); // onto the ring
+                let [a, b] = [&raw, &tidy].map(|m| drawn(m, &from, |_| ()));
+                let differs = a.rgba.iter().zip(&b.rgba).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+                assert!(differs < 40, "{name}, {style:?}, {section:?}, {zoom} x: {differs} of {}", a.rgba.len());
+                let [a, b] = [&raw, &tidy].map(|m| Renderer::new(true).unwrap().ids_in(&mut Scene::of(m), &from, (100, 180), 200, 30).unwrap());
+                let differs = a.iter().zip(b.iter()).filter(|(a, b)| a != b).count();
+                assert!(differs < 5, "{name}, {section:?}, {zoom} x: {differs} of 6000 are something else for the mouse");
+                assert!(a.iter().flatten().count() > 200, "{name}, {zoom} x: nothing there");
+            }
+        }
+    }
 }
 
 #[test]

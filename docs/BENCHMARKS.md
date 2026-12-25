@@ -31,10 +31,10 @@ Median, then the slowest. Release build, with other programs running. A target i
 | MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
 | Turning, moving and zooming | 60 pictures a second, 16.7 ms each | 2.4 to 3.3 ms, with 10,000 bodies 10.2 ms | met |
 | Dragging a section | the same | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
-| First picture of an STL file, from launch: under 250,000 triangles | under 150 ms | 158 to 171 ms, 183 ms | **missed** by 8 to 21 ms |
-| The same with 950,000 triangles | under 300 ms | 216 ms, 220 ms | met |
-| The same with 9.5 million triangles | under 2 s | 1.15 to 1.23 s, 1.24 s | met |
-| Reopen an STL file | under 200 ms | the same as the first time, because it is not cached | met for the three files under 250,000 triangles. **Missed** by 2 ms at 807,000 (`nasa_vesta`), by 16 ms at 950,000, and by a second at 9.5 million |
+| First picture of an STL file, from launch: under 250,000 triangles | under 150 ms | 155 to 171 ms, 193 ms | **missed** by 5 to 21 ms |
+| The same with 950,000 triangles | under 300 ms | 219 ms, 223 ms | met |
+| The same with 9.5 million triangles | under 2 s | 1.04 s, 1.07 s | met |
+| Reopen an STL file | under 200 ms | the same as the first time, because it is not cached | met for the three files under 250,000 triangles. **Missed** by 10 ms at 807,000 (`nasa_vesta`), by 19 ms at 950,000, and by a second at 9.5 million |
 | Processor use when nothing happens | none | 0.0 % | met |
 | Lengths | 1e-6 mm | plane, cylinder, circle and trimmed faces match | met |
 
@@ -147,7 +147,7 @@ This comes after Step 7, when our own program is complete.
 - **Windows only**
 - **An open STL has no volume**, such as a scan with gaps, and neither has one with a part that is inside out. Nothing is repaired or guessed. The area is still there, and the answer says why the volume is missing
 - **STL files have no faces here**, so no radii, holes or flat areas are recognized on them. Points, corners and distances can be measured. Whether a mesh has holes is only checked on request
-- **A very large STL file needs much memory**: 2.0 GB for 9.5 million triangles and 0.34 GB for 950,000. If there is not enough, it says so and does not open
+- **A very large STL file needs much memory**: 2.8 GB for a moment and then 1.1 GB for 9.5 million triangles. For 950,000 it is 0.42 GB and then 0.33 GB. If there is not enough, it says so and does not open
 - **A new large file takes about a second** until its first body: 0.78 s for `KR600` and 0.95 s for `RC_Buggy`, and 1.1 to 1.3 s in one run of twenty. Everything is there after 3.1 and 3.7 s
 - **`plate_5000_holes` does not finish.** A time limit stops it cleanly, and it gets no thumbnail. Ottogeo did not finish it within 2 minutes either
 - **8 faces of `KR600` cannot be shown,** all under 1.6 mm
@@ -156,7 +156,7 @@ This comes after Step 7, when our own program is complete.
 - **Tolerances and other notes in a STEP file (PMI) are not read.** Ottogeo reads them, although not all: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's own origin, all of its faces look different
 - **The first `inspect` of a large new file takes up to 7.4 s** (`KR600`), about 4 s of it for exact volumes and areas. It is kept with the cached model
-- **Small STL files miss their target of 150 ms by 8 to 21 ms.** Most of the time is the graphics driver starting
+- **Small STL files miss their target of 150 ms by 5 to 21 ms.** Most of the time is the graphics driver starting
 - **A body that the file hides comes at the very end.** Who shows it while the file still loads waits longer for it
 - **A face that could only be converted with coarser triangles** can be up to 10 times further off than `check` assumes, but only in the size of a turned body or a distance marked "sampled". Nothing marks such a face yet
 - **Two of the kernel's 67 DLLs link to Windows' socket library:** `TKernel`, which can ask for the computer's name, and `raw`, part of a picture library that we do not use. Nothing opens a connection, which is tested
@@ -183,6 +183,62 @@ Words in the tables:
 # All timings
 
 Newest first. An idea that lost is here too, so that nobody tries it again.
+
+## Step 6c: smoother drawing (2026-12-24)
+
+The owner asked for it: large sections and STL files lagged. The files are `RC_Buggy_2_front_suspension.stp`, `3dbenchy.stl` (0.2 million triangles) and `nasa_moon_tycho.stl` (0.95 million), on a laptop without a graphics card of its own (Radeon 780M) and a screen of 2560 x 1600 at 165 Hz.
+
+**In the real window**, 10 seconds of turning each. First version of the new drawing / now. "With a section" includes the ghost of what is cut away.
+
+| | Frames a second, limit 240 | Graphics card busy, limit 60 | Memory of the app |
+|---|---|---|---|
+| Medium STL | 162 / 165 | 13 / 9 % | 211 / 182 MB |
+| with a section | 162 / 165 | 19 / 12 % | 226 / 194 MB |
+| with a section, zooming in and out | 151 / 153 | 22 / 21 % | 195 MB |
+| Complex STL | 82 / 123 | 29 / 18 % | 403 / 350 MB |
+| with a section | 81 / 84 | 43 / 26 % | 429 / 359 MB |
+| with a section, zooming in and out | 83 / 106 | 35 / 29 % | 363 MB |
+| Large assembly | 162 / 165 | 19 / 15 % | 179 / 177 MB |
+| with a section | 161 / 164 | 23 / 18 % | 203 / 202 MB |
+| with a section, zooming in and out | 83 / 83 | 27 / 26 % | 193 MB |
+
+With the usual limit of 60, all nine hold 60, and the longest gap between two frames is 18.4 ms instead of 16.7. The processor is 7 to 18 % of one core busy, which is about 1 % of all 16.
+
+**One frame**, everything together in ms, 2560 x 1500, one every 16.7 ms (`frames` in `ui.rs`). Before any of this / now:
+
+| | Large assembly | Medium STL | Complex STL |
+|---|---|---|---|
+| Turning | 6.1 / 6.1 | 4.1 / 3.6 | 8.3 / 7.0 |
+| Turning with a section | 12.8 / 8.8 | 9.2 / 6.3 | 14.0 / 13.3 |
+| the same without the ghost | 8.7 / 6.6 | 6.4 / 5.5 | 13.1 / 10.7 |
+| Moving the section | 11.3 / 7.1 | | |
+
+What helped:
+
+- **Sorting an STL's triangles by place, and sharing corners.** A file can hold its triangles in almost any order. In the complex one, 1,000 that follow each other were spread over 70 % of the model. Now about one corner is stored for each triangle instead of three. It happens after the first picture, so opening is about as fast as before: 0.95 million triangles after 219 ms (216 before), 9.5 million after 1.04 s (1.15 s before). While it sorts, the app needs more memory for a moment, up to 2.8 GB instead of 2.0 for that largest file. See Step 6
+- **Drawing an STL in blocks of 4,096 triangles,** the nearest first, and none that are outside the window or cut away
+- **Reading the depth back from the graphics card** to find the point to turn around, instead of looking through all triangles
+- **Mixing the ghost straight into the picture** instead of sorting its layers, and drawing bodies that lie on one side of the plane once instead of twice
+- **The graphics card draws the lines of a cut**, not the panels
+
+What did not help and is not in: leaving out triangles that face away (0.5 ms, and wrong where a mesh is inside out), and a simpler shader for small triangles (nothing).
+
+## Step 6c: what lights up under the mouse (2026-12-24)
+
+What one mouse move costs, from the event until it is known what a click would take. 200 moves across the model in a window of 1900 x 1100, release build, on the graphics card. The median, and in brackets what 95 % stay under. Drawing the panels alone is 0.1 ms.
+
+| File | Select | Measure |
+|---|---|---|
+| `RC_Buggy` (211 bodies) | 1.6 ms (1.9) | 2.0 ms (11.9) |
+| `KR600` | 1.3 ms (2.0) | 1.2 ms (1.8) |
+| `screws_10000` | 3.1 ms (3.6) | 3.5 ms (3.7) |
+| `plate_5000_holes` | 5.7 ms (11.7) | 6.0 ms (11.4) |
+| `nasa_moon_tycho.stl` (950,000 triangles) | nothing lights up | 47 ms (52) |
+
+- Before triangles and edges far from the mouse were left out with rounded numbers, the plate took 15 ms and the moon 91 ms
+- 47 ms would make the mouse stutter. Where it takes 10 ms or more, the app waits until the mouse rests
+
+**The faces of a cut** cost the kernel 3 % more than its lines alone. The 14 largest bodies of `RC_Buggy`, each cut once at half its height, took 46.1 s together instead of 44.8 s, one run each, taking turns. **A limitation that was there before:** three of them take nearly all of that, 23, 17 and 3 s. The picture of the cut does not wait for it, but its lines and faces can only be clicked afterwards.
 
 ## Step 6b: Explorer thumbnails (2026-12-24)
 
@@ -368,8 +424,8 @@ Measured by research agents with throwaway prototypes, commit 317d331. The main 
 | random order, the worst case | 1.28 | 1.57 | **30.05** |
 
 - The loss on the STL comes with the step against overdraw. Without it, it breaks even
-- Only one STL was measured, and it came in a good order. If a real STL ever draws slowly, try `meshopt-pure` without that step
-- Merging equal corners, which our STL reader does, makes the same file 2.1 times faster to draw than its raw triangles
+- Only one STL was measured, and it came in a good order. One in a bad order turned up in Step 6c. Sorting it by place, in our own 60 lines, solved that
+- Merging equal corners makes the same file 2.1 times faster to draw than its raw triangles. The app does it since Step 6c
 
 **Reading STEP text differently**, first body in ms, median of 12 runs:
 
@@ -383,12 +439,14 @@ From launch of the app to the first picture of the model, as median / slowest of
 
 | File | Triangles | First picture | Target | Memory, at most |
 |---|---|---|---|---|
-| prusa_motor_holder.stl | 2,802 | 158 / 160 | 150 | 86 MB |
+| prusa_motor_holder.stl | 2,802 | 155 / 159 | 150 | 91 MB |
 | prusa_einsy_base_ascii.stl (text) | 9,142 | 165 / 183 | 150 | 87 MB |
-| 3dbenchy.stl | 225,706 | 171 / 175 | 150 | 140 MB |
-| nasa_vesta.stl | 807,327 | 202 / 206 | 300 | 301 MB |
-| nasa_moon_tycho.stl | 950,000 | 216 / 220 | 300 | 340 MB |
-| ten copies of it side by side | 9,500,000 | 1146 / 1167 | 2000 | 2046 MB |
+| 3dbenchy.stl | 225,706 | 171 / 193 | 150 | 107 MB |
+| nasa_vesta.stl | 807,327 | 210 / 215 | 300 | 356 MB |
+| nasa_moon_tycho.stl | 950,000 | 219 / 223 | 300 | 418 MB |
+| ten copies of it side by side | 9,500,000 | 1043 / 1071 | 2000 | 2825 MB |
+
+These are the times since the triangles are sorted (Step 6c), which happens after the first picture: 0.09 s later for `nasa_vesta`, 0.14 s for `nasa_moon_tycho` and 2.3 s for the ten copies. The file with text is from before.
 
 - An earlier series of two runs with the last file took 1226 and 1244 ms
 - The app answers within 40 ms while it loads. With the last file usually within 102 ms, once 517 ms

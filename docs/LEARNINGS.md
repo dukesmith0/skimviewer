@@ -23,6 +23,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **The smallest distance misses shapes that cross with no edge nearby**, such as two balls. Check for crossing separately (`exact.cpp`)
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
 - **It writes to stdout in two different ways**, which corrupts a pipe. Clear the message printers and disconnect `std::cout`
+- **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines. With a cut on one, the kernel gave 5,439 mm² instead of 5,681 mm² until it asked `GeomLib_IsPlanarSurface`. `flat_faces_as_splines` in `tests/kernel.rs` rewrites a file that way
 
 ## Windows
 
@@ -62,8 +63,18 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **A better order for the graphics card's vertex cache can be slower.** meshoptimizer halved the vertex work for `nasa_moon_tycho`, and the picture took 20 % longer, because of its step against overdraw. Measured by a research agent on one STL
 - **A line that is made longer on the screen must also go on into the depth.** Edges are drawn a little too long, so that corners close. The depth stayed as it was, and the face beside a line hid 5 to 36 % of it. Nobody saw the thin gaps until the lines around a selection became thicker (`lines_have_no_gaps` in `visual.rs`)
 
+- **A pattern made from screen pixels swims over the part when the camera moves.** The lines on a cut did, and the owner saw it first. Count in mm along the plane. A distance that doubles or halves with the zoom was still wrong for the owner: it looked like the part was changing. Keep it fixed, and fade the lines out where they would run into each other (`cap_ps`, `the_hatching_stays_on_the_cut`)
+- **A quick time for one picture says little about a real window.** With a frame every 16.7 ms the graphics card saves power and takes up to 1.6 times as long for each as at 165 a second. Measure at the pace of the screen, and ask how fast that really is: this one shows 165 a second, not 60
+- **Ask the graphics card where something is, not the triangles.** The depth under the mouse is one read. Looking through a million triangles was a stutter at the start of every drag. But the answer waits for the picture before it, so do not ask while zooming
+- **When a plane lies exactly on a face, "cut" needs a rule.** Ours is the material just behind the plane. The kernel's lines alone left such a face out, and the area was 4 % too small. "Align to a face" makes this case every time
+- **Mixing a faint ghost needs no sorting.** At 3 to 11 % per layer the order cannot be seen
+- **A size from `Geometry::bounds` is in the numbers of the file.** An STL in meters is placed 1,000 times larger, so its hatching was too fine to see and its edges faded out. `size` in `render.rs` counts the placement
+- **What arrives after a picture must ask for a new one.** The exact lines of a cut came a moment later and stayed invisible until something else moved. Tests that call `Renderer::draw` themselves never see that, so `Scene::changed` has its own
+
 ## App window (egui 0.38.1)
 
+- **`consume_key` without Shift also takes the key with Shift.** Shift + arrow would have opened the next file. Ask for the one with Shift first
+- **A `ScrollArea` in a panel that sizes itself never grows.** It only takes the height that the panel had before. `min_scrolled_height` makes it ask for more
 - **A floating `Area` takes every click in its box, also where it shows nothing.** It starts 600 points wide and only shrinks to its contents if they are left-aligned. Our right-aligned buttons left an invisible strip that reached the middle of the model. Give each panel an area of its own (`view_buttons` in `ui.rs`)
 - **In a menu, switches that are off are invisible.** egui takes the borders away there, and the empty box has the color of the menu. `theme::switches` gives them back
 - **egui shows a button with the focus like one that is held down.** With the same look for both, nobody sees where the keyboard is
@@ -82,6 +93,8 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Rust ends the program when a `Vec` gets no memory.** For lists as long as a file says, ask with `try_reserve_exact` and give an error (`room` in `stl.rs`)
 - **Copies are what makes a large mesh expensive.** Not joining a single body before the upload, and sharing the triangles between its two versions, took the peak for 9.5 million triangles from 3.8 to 2.7 GB. Without the check it is 2.0 GB
 - **A file without a color cannot look like its STEP original.** A test compared the two pictures and blamed the mesh. The STEP file simply stated a color. Also compare outlines without edge lines, which are a pixel wide themselves
+- **An STL can hold its triangles in almost any order,** and that decides how fast it draws. Sorting them along a Morton curve (the bits of x, y and z in turn) puts neighbours together. Then runs of 4,096 make small blocks, which can be left out when they are not in view
+- **Corners can be shared although every triangle has a normal of its own:** keep the normal at the triangle's first corner (`nointerpolation`), and give each triangle a first corner that no other one starts with
 
 ## Names for holes, fillets and pockets
 
@@ -126,3 +139,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Only the program that made a file may delete it.** The kernel was told to delete a damaged cache file that it could not read. A test gives it a STEP file in that place, to see it refused, and `benchmarks/generated/block.step` was gone. Now the kernel only reads, and the cache, which knows its own files, deletes
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
 - **A lock that is taken back at once starves everyone who polls for it.** One timing run kept three agents waiting for 17 minutes, although it released the lock after each file. Whoever arrives has to wait longer than one polling interval before the first try
+- **egui shows no tooltips in a layer while a menu that belongs to it is open.** The three buttons at the top right had their names, but not while one of them had opened its menu, which is when the owner looked for them. A menu made with `Popup::new` and a layer of its own leaves the buttons alone
+- **egui's scroll bar lies on top of what is there.** It reserves no room and grows to 10 points under the mouse, so the right half of a button at the edge could not be clicked. `spacing.scroll.floating_allocated_width` reserves the room
+- **`BOPAlgo_Tools::WiresToFaces` also returns the air inside a hollow cut.** Going from outside in, material and air take turns at every line. `BRepAlgoAPI_Common` returns only material, but took three times as long as the whole section
+- **A window station has a clipboard of its own.** That way a test can check what other programs get to paste without touching the clipboard of whoever uses the computer

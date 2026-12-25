@@ -45,13 +45,15 @@ pub fn filled(ui: &Ui, text: &'static str) -> Button<'static> {
 }
 
 /// README.md has the same list.
-const KEYBOARD: [(&str, &str); 12] = [
+const KEYBOARD: [(&str, &str); 14] = [
     ("Ctrl+O", "Open a file"),
-    ("← →", "Previous and next file in the folder"),
+    ("Ctrl+← →", "Previous and next file in the folder"),
     ("F5", "Reload the file, and keep looking at the same place"),
-    ("Ctrl+C", "Copy the picture, or the text that is selected"),
+    ("Ctrl+C", "Copy the value or the text that is selected"),
+    ("Ctrl+Shift+C", "Copy the picture, at any time"),
     ("4", "Home view"),
     ("F", "Fit everything into the view"),
+    ("Shift+← → ↑ ↓", "Turn to the next view of the cube"),
     ("M", "Measure"),
     ("Shift+T", "Solid or transparent"),
     ("Ctrl+Plus, Ctrl+Minus", "Larger and smaller text and buttons"),
@@ -60,13 +62,14 @@ const KEYBOARD: [(&str, &str); 12] = [
     ("Esc", "Put the tool away, or close the window"),
 ];
 
-fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 7] {
+fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 8] {
     let (rotate, pan) = if middle_rotates { ("Middle drag", "Left drag, Shift + drag") } else { ("Left drag", "Middle drag, Shift + drag") };
     [
         (rotate, "Rotate"),
         (pan, "Pan"),
         ("Wheel", "Zoom in and out where the pointer is"),
         ("Click", "Select a face, an edge or a body"),
+        ("Click again", "Select the body it belongs to"),
         ("Ctrl + click", "Select more, or less"),
         ("Shift + click", "While measuring: exactly this point"),
         ("Right click", "Hide, isolate and fit"),

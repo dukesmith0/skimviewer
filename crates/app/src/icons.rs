@@ -15,8 +15,11 @@ pub enum Icon {
     CutCube,
     Eye,
     Sidebar,
+    Expand,
+    Collapse,
     /// Opens a menu above.
     Up,
+    Close,
 }
 
 /// Around a middle, from one angle to another. 0 is to the right, and a quarter turn is down.
@@ -64,6 +67,9 @@ fn lines(icon: Icon) -> Vec<Vec<[f32; 2]>> {
             let lid = |up: f32| (0..=16).map(|i| i as f32 / 16.).map(|t| [1.2 + 13.6 * t, 8. - up * 4.9 * (PI * t).sin().max(0.).powf(0.85)]).collect::<Vec<_>>();
             vec![lid(1.), lid(-1.), arc(8., 8., [2.1, 2.1], 0., TAU)]
         }
+        Icon::Expand => vec![vec![[4.5, 6.], [8., 2.5], [11.5, 6.]], vec![[4.5, 10.], [8., 13.5], [11.5, 10.]]],
+        Icon::Collapse => vec![vec![[4.5, 2.5], [8., 6.], [11.5, 2.5]], vec![[4.5, 13.5], [8., 10.], [11.5, 13.5]]],
+        Icon::Close => vec![vec![[4.5, 4.5], [11.5, 11.5]], vec![[4.5, 11.5], [11.5, 4.5]]],
         Icon::Up => vec![vec![[4.5, 9.8], [8., 6.3], [11.5, 9.8]]],
         Icon::Sidebar => vec![vec![[2., 3.], [14., 3.], [14., 13.], [2., 13.], [2., 3.]], vec![[6., 3.], [6., 13.]]],
     }
@@ -88,7 +94,12 @@ pub fn atom(icon: Icon) -> Atom<'static> {
 
 /// An icon to click. `name` is what people see under the mouse, with the key if there is one. `on` marks the tool in use.
 pub fn button(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(if icon == Icon::Up { 20. } else { 30. }, 28.), Sense::click());
+    let size = match icon {
+        Icon::Up => vec2(20., 28.),
+        Icon::Expand | Icon::Collapse | Icon::Close => vec2(22., 22.), // in a line of text
+        _ => vec2(30., 28.),
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
     #[cfg(test)]
@@ -105,6 +116,33 @@ pub fn button(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Respo
     response.on_hover_text(if key.is_empty() { name.to_string() } else { format!("{name}  ({key})") })
 }
 
+/// The mouse pointer for turning something, because Windows has none: a round arrow, white with a black border. Returns its
+/// pixels, and how many there are on each side.
+pub fn turning(scale: f32) -> (Vec<u8>, u16) {
+    const RADIUS: f32 = 8.5;
+    let size = (32. * scale).round() as u16;
+    let pixel = 32. / f32::from(size);
+    // Open at the top right, where the head points into the gap. Down is positive, so this goes clockwise.
+    let (from, to) = (-0.05 * PI, 1.52 * PI);
+    let round = |a: f32| vec2(a.cos(), a.sin());
+    let away = |p: egui::Vec2| {
+        let along = (p.y.atan2(p.x) - from).rem_euclid(TAU);
+        let line = if along <= to - from { (p.length() - RADIUS).abs() } else { (p - round(from) * RADIUS).length() } - 1.6;
+        let (p, ahead) = (p - round(to) * RADIUS, round(to).rot90());
+        let (ahead, aside) = (p.dot(-ahead), p.dot(ahead.rot90()).abs());
+        let head = (-ahead).max((aside - 5. * (1. - ahead / 7.)) * 0.81);
+        line.min(head)
+    };
+    let mut rgba = Vec::new();
+    for (y, x) in (0..size).flat_map(|y| (0..size).map(move |x| (y, x))) {
+        let away = away((vec2(f32::from(x), f32::from(y)) + vec2(0.5, 0.5)) * pixel - vec2(16., 16.)) / pixel;
+        let (white, all) = ((0.5 - away).clamp(0., 1.), (0.5 + 1.3 / pixel - away).clamp(0., 1.));
+        let gray = (255. * white / all.max(1e-3)) as u8;
+        rgba.extend([gray, gray, gray, (255. * all) as u8]);
+    }
+    (rgba, size)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -115,8 +153,25 @@ pub mod tests {
     }
 
     #[test]
+    fn the_pointer_for_turning_is_a_round_arrow() {
+        for scale in [1., 1.5, 2.] {
+            let (rgba, size) = turning(scale);
+            let at = |x: f32, y: f32| { let i = ((y * scale) as usize * usize::from(size) + (x * scale) as usize) * 4; <[u8; 4]>::try_from(&rgba[i..i + 4]).unwrap() };
+            assert_eq!(rgba.len(), usize::from(size) * usize::from(size) * 4);
+            for (x, y) in [(16., 16.), (0., 0.), (31., 31.), (27., 9.)] {
+                assert_eq!(at(x, y)[3], 0, "{x}, {y} is not empty");
+            }
+            for (x, y) in [(7.5, 16.), (16., 24.5), (19., 7.5)] {
+                assert_eq!(at(x, y), [255; 4], "{x}, {y} is not on the arrow");
+            }
+            let border = at(5.1, 16.);
+            assert!(border[0] < 40 && border[3] == 255, "the border is {border:?}");
+        }
+    }
+
+    #[test]
     fn every_icon_stays_inside_its_square() {
-        for icon in [Icon::Pointer, Icon::Hand, Icon::Dashed, Icon::Ruler, Icon::Cube, Icon::CutCube, Icon::Eye, Icon::Sidebar, Icon::Up] {
+        for icon in [Icon::Pointer, Icon::Hand, Icon::Dashed, Icon::Ruler, Icon::Cube, Icon::CutCube, Icon::Eye, Icon::Sidebar, Icon::Expand, Icon::Collapse, Icon::Up, Icon::Close] {
             let points = lines(icon).concat();
             assert!(points.len() > 2 && points.iter().flatten().all(|v| (0.6..=15.4).contains(v)), "{icon:?}: {points:?}");
         }

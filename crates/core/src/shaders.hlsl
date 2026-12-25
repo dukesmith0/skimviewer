@@ -12,10 +12,13 @@ cbuffer Frame : register(b0) {
     uint finish;                   // 0 standard, 1 realistic
     float edge_strength;           // 0 to 1
     float veil;                    // how much of the color stays when seeing through, 0 to 1
-    float2 unused;
+    uint2 hovered;                 // instance ID, and face, or edge (top bit), or all bits for the whole body
     float4 floor_lines[2];         // cell at the top left pixel, cells per pixel right and down, cells until it has faded
     float4 cut;                    // what is above this plane is cut away: its normal, and its distance from the scene's center
     float4 accent, grid, edge;     // colors
+    uint outlined;                 // what is highlighted has the accent's color and thick lines around it, and is not only tinted
+    uint flat_faces;               // the normal of a triangle is that of its first corner
+    uint2 unused;
 };
 
 struct Instance {
@@ -38,6 +41,7 @@ struct Cap {                       // a rectangle that covers a body's cut
     float3 corner; uint color;
     float3 across; uint id;
     float3 up; uint highlighted;
+    float spacing;                 // of the hatching, in mm
 };
 StructuredBuffer<Cap> caps : register(t0);
 
@@ -52,6 +56,18 @@ bool listed(uint instance, uint element) {
     return false;
 }
 
+// What a click would take is only tinted, to look different from what is selected.
+float3 tinted(float3 color, uint instance, uint element) {
+    return instance == hovered.x && (hovered.y == element || hovered.y == 0xffffffff) ? lerp(color, accent.rgb, 0.6) : color;
+}
+
+// A little darker than what the mouse is on. Only the accent's color, because a mix of red and teal would be gray.
+float3 chosen(float3 color) {
+    static const float3 bright = float3(0.21, 0.72, 0.07);
+    float darker = 0.75 * dot(lerp(color, accent.rgb, 0.6), bright) / max(dot(accent.rgb, bright), 1e-3);
+    return outlined ? accent.rgb : saturate(accent.rgb * darker);
+}
+
 float3 place(Instance i, float3 p) {
     return float3(dot(i.row0, float4(p, 1)), dot(i.row1, float4(p, 1)), dot(i.row2, float4(p, 1)));
 }
@@ -59,6 +75,7 @@ float3 place(Instance i, float3 p) {
 struct Surface {
     float4 position : SV_Position;
     float3 normal : NORMAL;
+    nointerpolation float3 first : FIRST; // the normal of the first corner
     nointerpolation float4 color : COLOR;
     nointerpolation uint2 id : ID;
     float kept : SV_ClipDistance;
@@ -73,15 +90,18 @@ Surface surface_vs(float3 position : POSITION, float3 normal : NORMAL, uint face
     o.position = mul(clip, float4(at, 1));
     o.kept = kept(at);
     float3 n = float3(dot(i.row0.xyz, normal), dot(i.row1.xyz, normal), dot(i.row2.xyz, normal));
-    o.normal = mul((float3x3)view, n);
+    o.normal = o.first = mul((float3x3)view, n);
     uint own = (i.state & 8) ? 0 : face_colors[i.first_face + face];
     float4 color = unpack(own ? own : i.color);
     bool highlighted = (i.state & 1) || ((i.state & 2) && listed(i.id, face));
-    o.color = highlighted ? accent : float4(to_linear(color.rgb), color.a);
+    float3 paint = to_linear(color.rgb);
+    o.color = highlighted ? float4(chosen(paint), 1) : float4(tinted(paint, i.id, face), color.a);
     o.id = uint2(i.id, face) + 1;
     if ((pass_kind == 1 && !highlighted) || (pass_kind == 2 && highlighted)) o.position = float4(outside, outside, outside, 1);
     return o;
 }
+
+float3 facing(Surface i) { return flat_faces ? i.first : i.normal; }
 
 float3 light(float3 color, float3 normal) {
     float3 n = normalize(normal);
@@ -103,19 +123,23 @@ float3 light(float3 color, float3 normal) {
     return color * (diffuse + ambient) + 0.05 * pow(shine, 24) + 0.03 * pow(1 - n.z, 3);
 }
 
-float4 surface_ps(Surface i) : SV_Target { return float4(light(i.color.rgb, i.normal), 1); }
+float4 surface_ps(Surface i) : SV_Target { return float4(light(i.color.rgb, facing(i)), 1); }
 
 uint2 id_ps(Surface i) : SV_Target { return i.id; }
+
+// How much a surface hides. More where it is seen from the side, as there is more of it on the way.
+float seen_through(Surface i) { return i.color.a * lerp(0.55, 0.16, sqrt(abs(normalize(facing(i)).z))) * veil; }
+
+float4 ghost_ps(Surface i) : SV_Target { return float4(light(i.color.rgb, facing(i)), seen_through(i)); }
 
 // Weighted blended transparency (McGuire and Bavoil 2013): any number of layers in any order.
 struct Layers { float4 sum : SV_Target0; float hidden : SV_Target1; };
 
 Layers layers_ps(Surface i) {
-    float facing = abs(normalize(i.normal).z);
-    float alpha = i.color.a * lerp(0.55, 0.16, sqrt(facing)) * veil;
+    float alpha = seen_through(i);
     float weight = alpha * clamp(300 * pow(1 - i.position.z, 3), 0.01, 300);
     Layers o;
-    o.sum = float4(light(i.color.rgb, i.normal) * alpha, alpha) * weight;
+    o.sum = float4(light(i.color.rgb, facing(i)) * alpha, alpha) * weight;
     o.hidden = alpha;
     return o;
 }
@@ -143,13 +167,14 @@ float4 floor_ps(float4 at : SV_Position) : SV_Target {
 struct Inside {
     float4 position : SV_Position;
     sample float kept : KEPT;
+    float all : SV_CullDistance;      // triangles that are cut away as a whole
 };
 
 Inside inside_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
     float3 at = place(instances[index], position);
     Inside o;
     o.position = mul(clip, float4(at, 1));
-    o.kept = kept(at);
+    o.kept = o.all = kept(at);
     return o;
 }
 
@@ -157,8 +182,10 @@ void inside_ps(Inside i) { if (i.kept < 0) discard; }
 
 struct CapPoint {
     float4 position : SV_Position;
+    float2 at : PLANE;                // in mm, along the plane
     nointerpolation float3 color : COLOR;
     nointerpolation uint id : ID;
+    nointerpolation float spacing : SPACING;
 };
 
 CapPoint cap_vs(uint v : SV_VertexID, uint index : INSTANCE) {
@@ -166,20 +193,26 @@ CapPoint cap_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     static const uint corners[6] = {0, 1, 2, 2, 1, 3};
     uint corner = corners[v];
     CapPoint o;
-    o.position = mul(clip, float4(c.corner + c.across * (corner & 1) + c.up * (corner >> 1), 1));
-    o.color = c.highlighted ? accent.rgb : to_linear(unpack(c.color).rgb);
+    float3 at = c.corner + c.across * (corner & 1) + c.up * (corner >> 1);
+    o.position = mul(clip, float4(at, 1));
+    o.at = float2(dot(at, normalize(c.across)), dot(at, normalize(c.up)));
+    float3 paint = to_linear(unpack(c.color).rgb);
+    o.color = c.highlighted ? chosen(paint) : tinted(paint, c.id, 0xffffffff);
     o.id = c.id;
+    o.spacing = c.spacing;
     return o;
 }
 
-// Hatched, as in a drawing. Neighbours differ in direction and distance of the lines.
+// Hatched, as in a drawing. Neighbours differ in direction and distance of the lines, which belong to the part: they move
+// with it and grow with it.
 float4 cap_ps(CapPoint i) : SV_Target {
     float3 color = light(i.color, mul((float3x3)view, cut.xyz));
     float point_size = edge_width / 1.3;
-    float spacing = (8 + 3 * (i.id / 2 % 3)) * point_size;
-    float along = (i.id & 1) ? i.position.x + i.position.y : i.position.x - i.position.y;
-    float away = abs(frac(along / spacing) - 0.5) * spacing / sqrt(2.0);
+    float along = (i.id & 1) ? i.at.x + i.at.y : i.at.x - i.at.y;
+    float pixel = max(length(float2(ddx(along), ddy(along))), 1e-9);
+    float away = abs(frac(along / i.spacing + 0.5) - 0.5) * i.spacing / pixel;
     float ink = saturate(point_size * 0.5 + 0.5 - away) * 0.55;
+    ink *= saturate(i.spacing / pixel / point_size / 1.5 - 1); // from far away or almost from the side, they would run into each other
     return float4(lerp(color, dot(color, 1) < 0.25 ? 0.5 : 0.01, ink), 1);
 }
 
@@ -206,9 +239,10 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     along = size > 1e-6 ? along / size : float2(1, 0);
     float2 across = float2(-along.y, along.x);
     float4 at = (corner & 1) ? b : a;
-    bool chosen = (i.state & 4) && listed(i.id, segment.y | 0x80000000);
-    bool outline = (i.state & 1) || ((i.state & 4) && listed(i.id, segment.y | 0x40000000));
-    bool highlighted = chosen || outline;
+    bool aimed = i.id == hovered.x && (segment.y | 0x80000000) == hovered.y;
+    bool meant = aimed || ((i.state & 4) && listed(i.id, segment.y | 0x80000000));
+    bool outline = outlined && ((i.state & 1) || ((i.state & 4) && listed(i.id, segment.y | 0x40000000)));
+    bool highlighted = meant || outline;
     float width = highlighted ? edge_width * 2.5 : edge_width;
     float end = (corner & 1) ? 1 : -1;
     at.xy += (across * ((corner & 2) ? 1 : -1) + along * end) * width / pixels;
@@ -222,7 +256,7 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     o.kept = kept((corner & 1) ? to : from);
     // Edges of parts only a few pixels across would cover them completely.
     float fade = saturate((i.size * pixels_per_mm - 8) / 40);
-    o.color = chosen ? accent : float4(edge.rgb, (outline ? 1 : edge_strength) * fade);
+    o.color = meant ? accent : float4(edge.rgb, (outline ? 1 : edge_strength) * fade);
     if (o.color.a <= 0 || (pass_kind == 1 && !highlighted)) o.position = float4(outside, outside, outside, 1);
     return o;
 }

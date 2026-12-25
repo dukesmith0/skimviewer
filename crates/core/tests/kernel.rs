@@ -7,7 +7,7 @@ use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::cut;
 use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::mass::{self, Mass};
-use skimview_core::measure::{self, Basis, Filter, Item, Spot};
+use skimview_core::measure::{self, Basis, Filter, Item, Kind, Spot};
 use skimview_core::model::{FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
@@ -312,6 +312,16 @@ fn outlines(folder: &Path) {
     };
     let edges = |scene: &Scene, body: u32| (0..scene.outline[&body].1.edges().len() as u32).map(|i| Item::Whole(Id::Cut(body, i))).collect::<Vec<_>>();
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
+    // The faces that the cut makes, and not the air that they surround.
+    let areas = |model: &Model, scene: &Scene, body: u32| {
+        let faces = 0..scene.outline[&body].1.faces().len() as u32;
+        let area = |f| measure::one(model, scene, Item::Whole(Id::CutFace(body, f))).unwrap()[0];
+        faces.map(area).inspect(|v| assert_eq!((v.name, v.kind), ("area", Kind::Area))).map(|v| (v.amount, v.basis)).collect::<Vec<_>>()
+    };
+    let apart = |model: &Model, scene: &Scene, a: Item, b: Item| {
+        let question = measure::question(model, scene, a, b)?;
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+    };
     let length = |model: &Model, scene: &Scene, body: u32| {
         edges(scene, body).iter().map(|e| measure::one(model, scene, *e).unwrap()[0]).inspect(|v| assert_eq!((v.name, v.basis), ("length", Basis::Exact))).map(|v| v.amount).sum::<f64>()
     };
@@ -327,12 +337,38 @@ fn outlines(folder: &Path) {
     let gaps = edges(&scene, 0).into_iter().flat_map(|a| edges(&scene, 2).into_iter().map(move |b| (a, b)));
     let nearest = gaps.map(|(a, b)| measure::two(&boxes, &scene, a, b).unwrap().closest.map(|[p, q]| p.distance(q)).unwrap()).fold(f64::INFINITY, f64::min);
     near(nearest, 15.);
+    for (body, want) in [(0, 1100.), (1, 700.), (2, 400.)] {
+        let [(area, Basis::Exact)] = areas(&boxes, &scene, body)[..] else { panic!("{:?}", areas(&boxes, &scene, body)) };
+        near(area, want);
+    }
+    let [outer, core] = [0, 2].map(|b| Item::Whole(Id::CutFace(b, 0)));
+    near(apart(&boxes, &scene, outer, core).unwrap(), 15.);
+    let top = scene.geometry(2).unwrap().faces().iter().zip(0..).max_by(|a, b| (a.0.origin[2]).total_cmp(&b.0.origin[2])).unwrap();
+    let values = measure::two(&boxes, &scene, outer, Item::Whole(Id::Face(2, top.1))).unwrap().values;
+    assert_eq!(values.iter().map(|v| (v.name, v.amount, v.basis)).collect::<Vec<_>>(), [("angle", 0., Basis::Exact), ("plane distance", 10., Basis::Exact)]);
     // A plane beside a body gives an empty outline, and one that lies on a face gives the outline of that face.
     let scene = cut(&boxes, Section::new([0., 0., 1.], 22.).unwrap());
     assert_eq!([0, 1, 2].map(|b| edges(&scene, b).len()), [8, 0, 0]);
     let block = open("block.step");
     let scene = cut(&block, Section::new([0., 0., 1.], 15.).unwrap());
     near(length(&block, &scene, 0), 60.);
+    // On the floor of a pocket, on the flat face around a boss, and on the bottom of the part, looking from below: what counts
+    // is the material just behind the plane, as in the picture and for the CLI.
+    let plate = open("features.step");
+    let file = folder.join("splines.step");
+    std::fs::write(&file, flat_faces_as_splines("features.step")).unwrap();
+    let splines = open(file.to_str().unwrap());
+    for (normal, offset) in [([0., 0., 1.], 14.), ([0., 0., 1.], 12.), ([0., 0., 1.], 20.), ([0., 0., -1.], 0.), ([0., 0., -1.], -14.)] {
+        let section = Section::new(normal, offset).unwrap();
+        let want = cut::report(&|| Ok((common::kernel(), plate.exact.clone().unwrap())), &plate, &Scene::of(&plate), &[], &section, None, 0..9, &|| true).unwrap()["area"].as_f64().unwrap();
+        let scene = cut(&plate, section);
+        let found: f64 = areas(&plate, &scene, 0).iter().map(|a| a.0).sum();
+        assert!((found / want - 1.).abs() < 1e-3, "at {offset} mm along {normal:?}: {found} instead of {want}");
+        // Some programs write flat faces as splines too.
+        let scene = cut(&splines, section);
+        let found: f64 = areas(&splines, &scene, 0).iter().map(|a| a.0).sum();
+        assert!((found / want - 1.).abs() < 1e-3, "with splines at {offset} mm along {normal:?}: {found} instead of {want}");
+    }
 
     // Radius 5, from z = 0 to 20: a circle, an ellipse, and a rectangle.
     let cylinder = open("cylinder.step");
@@ -349,6 +385,15 @@ fn outlines(folder: &Path) {
     let question = measure::question(&cylinder, &scene, circle, "20,0,13".parse().unwrap()).unwrap();
     let [p, q] = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
     near(p.distance(q), 15f64.hypot(3.));
+    let disc = Item::Whole(Id::CutFace(0, 0));
+    assert_eq!(areas(&cylinder, &scene, 0).len(), 1);
+    assert!((areas(&cylinder, &scene, 0)[0].0 - 25. * pi).abs() < 1e-6 && areas(&cylinder, &scene, 0)[0].1 == Basis::Exact, "{:?}", areas(&cylinder, &scene, 0));
+    near(apart(&cylinder, &scene, disc, "20,0,13".parse().unwrap()).unwrap(), 15f64.hypot(3.));
+    // It faces what is cut away, like the plane.
+    let along = measure::along(&cylinder, &scene, Id::CutFace(0, 0), DVec3::X).unwrap();
+    assert!((along.normal(), along.offset) == (half.normal(), half.offset), "{along}");
+    let flipped = cut(&cylinder, half.flipped());
+    assert_eq!(measure::along(&cylinder, &flipped, Id::CutFace(0, 0), DVec3::X).unwrap().normal(), DVec3::NEG_Z);
 
     // A cylinder written as a spline: a circle again, but never called exact.
     let spline = open("spline_cylinder.step");
@@ -361,6 +406,14 @@ fn outlines(folder: &Path) {
     let scene = cut(&torus, Section::new([1., 0., 0.], 3.).unwrap());
     let problem = measure::question(&torus, &scene, edges(&scene, 0)[0], "20,0,13".parse().unwrap()).err().unwrap();
     assert!(problem.contains("b1.c1") && problem.contains("point to point"), "{problem}");
+    // Its area is only as good as that, and there is no exact distance to it either.
+    assert!(areas(&torus, &scene, 0).iter().all(|a| a.1 == Basis::Sampled) && !areas(&torus, &scene, 0).is_empty());
+    let problem = apart(&torus, &scene, Item::Whole(Id::CutFace(0, 0)), "20,0,13".parse().unwrap()).unwrap_err();
+    assert!(problem.contains("b1.s1") && problem.contains("point to point"), "{problem}");
+    // Through the axis, a ring gives two discs.
+    let scene = cut(&torus, Section::new([1., 0., 0.], 0.).unwrap());
+    let discs = areas(&torus, &scene, 0);
+    assert!(discs.len() == 2 && (discs[0].0 / discs[1].0 - 1.).abs() < 1e-9, "{discs:?}");
 
     // Copies: moved, turned, mirrored, and twice as large. The cut is where it is in the assembly.
     let mut copies = open("cylinder.step");
@@ -372,6 +425,8 @@ fn outlines(folder: &Path) {
     ]);
     let scene = cut(&copies, Section::new([0., 0., 1.], 4.).unwrap());
     [10. * pi, 40. + 12., 10. * pi, 20. * pi].iter().zip(0..).for_each(|(want, body)| near(length(&copies, &scene, body), *want));
+    [25. * pi, 20. * 6., 25. * pi, 100. * pi].iter().zip(0..).for_each(|(want, body)| near(areas(&copies, &scene, body)[0].0, *want));
+    assert_eq!((0..4).map(|b| measure::along(&copies, &scene, Id::CutFace(b, 0), DVec3::X).unwrap().normal().round()).collect::<Vec<_>>(), [DVec3::Z; 4]);
     for body in [0, 1, 2, 3] {
         for point in scene.points(&edges(&scene, body).iter().filter_map(|e| e.id()).collect::<Vec<_>>()) {
             assert!((point.z - 4.).abs() < 1e-4, "b{}: {point}", body + 1);
@@ -551,6 +606,30 @@ fn awkward_shapes(folder: &Path) {
         let middle = measure::point(&spline, &scene, Item::Spot(Id::Edge(0, edge), Spot::Middle)).unwrap().unwrap();
         assert!(middle.0.distance(dvec3(-5., -10., 0.)) < 1e-6 && middle.1 == Basis::Fitted, "{middle:?}");
     }
+}
+
+/// The same file, but with splines that have the same u and v as the planes, so that the curves on them still fit.
+fn flat_faces_as_splines(name: &str) -> String {
+    let text = std::fs::read_to_string(generated(name)).unwrap().replace("\r\n", "\n");
+    let line = |id: &str| text.split_once(&format!("\n{id} = ")).unwrap().1.split_once(';').unwrap().0;
+    let inner = |line: &str| line.rsplit_once('(').unwrap().1.trim_end_matches(')').to_string();
+    let vector = |id: &str| DVec3::from_slice(&inner(line(id)).split(',').map(|n| n.trim().parse().unwrap()).collect::<Vec<f64>>());
+    let (mut out, mut points) = (text.clone(), String::new());
+    for (i, plane) in text.split(" = PLANE('',").skip(1).map(|rest| rest.split_once(");").unwrap().0).enumerate() {
+        let place = inner(line(plane));
+        let [_, at, z, x] = place.split(',').collect::<Vec<_>>()[..] else { panic!("{place}") };
+        let (at, z, x) = (vector(at), vector(z), vector(x));
+        let ids = [0, 1, 2, 3].map(|corner| 900_000 + i * 4 + corner);
+        for (id, (u, v)) in ids.iter().zip([(-100., -100.), (-100., 100.), (100., -100.), (100., 100.)]) {
+            let p = at + x * u + z.cross(x) * v;
+            points += &format!("#{id} = CARTESIAN_POINT('',({:.9},{:.9},{:.9}));\n", p.x, p.y, p.z);
+        }
+        let [a, b, c, d] = ids;
+        let spline = format!("B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{a},#{b}),(#{c},#{d})),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(-100.,100.),(-100.,100.),.UNSPECIFIED.);");
+        out = out.replace(&format!("PLANE('',{plane});"), &spline);
+    }
+    assert!(!points.is_empty());
+    out.replace("ENDSEC;\nEND-ISO", &format!("{points}ENDSEC;\nEND-ISO"))
 }
 
 fn damaged_and_missing(folder: &Path) {

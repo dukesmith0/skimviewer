@@ -2,6 +2,7 @@
 /benchmarks/speed/
 /benchmarks/correctness/
 /benchmarks/stl/
+/benchmarks/hand-check/
 /benchmarks/robustness/
 /benchmarks/results/
 /benchmarks/generated/plate_5000_holes.step

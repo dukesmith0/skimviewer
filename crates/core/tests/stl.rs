@@ -91,7 +91,7 @@ fn an_stl_comes_at_once_and_the_kernel_is_not_needed() {
             true
         });
         let model = model.unwrap();
-        assert_eq!((seen, structures), (vec![FINE], 1));
+        assert_eq!((seen, structures), (vec![FINE; if preview { 2 } else { 1 }], 1), "to look at, once more in a better order");
         assert!(model.check_complete().is_ok() && model.exact.is_none() && model.warnings().is_empty());
         assert!(model.structure.nodes[0].name.starts_with("skimview first"));
     }

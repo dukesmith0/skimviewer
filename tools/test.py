@@ -20,7 +20,9 @@ began = time.perf_counter()
 failed = False
 for program, folder in programs:
     # Windows starts processes one at a time, so tests that do so would only measure waiting for each other.
-    threads = ["--test-threads=1"] if os.path.basename(program).startswith("cli-") else []
+    # The app's tests draw without the graphics card, which takes several cores for each. With 8 at once, all of them together are as fast as with 16.
+    most = {"cli": 1, "skimviewer": 8}.get(os.path.basename(program).rsplit("-", 1)[0])
+    threads = [f"--test-threads={most}"] if most else []
     run = subprocess.run([program, "-Zunstable-options", "--report-time", "--ensure-time", *threads], cwd=folder, env=environment, capture_output=True, text=True, encoding="utf-8")
     if run.returncode:
         failed = True

@@ -37,6 +37,7 @@ After Step 6b:
 - The section view: any plane, in the app, with `--section` and over MCP. Cuts are filled and hatched for each body, and can be measured in the app
 - STL files, binary and text, in the app, the CLI and over MCP, without the kernel. All 12 files in `benchmarks/stl` have the triangles and defects of `expected.json`, and every picture was looked at. Edges and holes are looked for on request
 - Thumbnails of STEP and STL files in Explorer, if they are switched on (`just thumbnails on`, later in the installer). A small part takes 0.07 s, `KR600` 1.9 s, and Windows keeps the picture. All 57 pictures of the example files were looked at
+- `skimview open FILE` shows a file in the app's window and returns at once, in 0.06 s
 - Export: STL of everything or of one body, from the app and with `skimview export`, and a PNG of the view
 - Preferences: how the app starts, mouse buttons, scroll direction, and the cache with its size
 - All 33 NIST files and all 6 speed files open and match the reviewed values. Every render was looked at
@@ -146,6 +147,10 @@ Two findings changed the picture:
 | No `ThumbnailCutoff` is set (Step 6b) | The owner wants the same rule as for images, and they have none either: below 20 pixels Windows shows the icon |
 | Our thumbnails replace those of other programs by making SkimViewer the default program for the type (the owner, 2026-12-24, built in Step 7) | Tested with made-up endings: Windows asks the default program first, then whoever is registered for the ending (PowerToys, for `.stl`), then the general place where `just thumbnails on` puts ours. Overwriting the entry of PowerToys would not last, because it corrects its entries at each start |
 | The installer copies everything, and the app can switch each option on and off later (the owner, 2026-12-24, built in Step 7) | The app never goes online, so it cannot fetch a missing part. It costs 5.6 MB of 56 |
+| Two repositories: `skimviewer` for everything that runs, `skimviewer-ai` for the MCP plugin and the CLI skill (the owner, 2026-12-24) | The installer stays simple and is only about the viewer. Most people will let an assistant set up the rest, and that is commands in a terminal. One repository would have worked as well, but then nobody could correct the skill without a release of the app |
+| The MCP server stays inside `skimview`, 119 lines, and `skimviewer-ai` only starts it (the owner, 2026-12-24) | One kernel, one cache, and the same answers as the CLI |
+| The command `skimview` is on the PATH unless somebody unticks it (the owner, 2026-12-24) | It does no harm, and without it both plugins fail: in a test where the shell did not find it, the assistant got 1 of 12 answers right |
+| MCP and the CLI with the skill are offered as equals, MCP first (2026-12-24) | Four questions, three sessions each, both 12 of 12 right for 2 cents a session. MCP took 6.5 s and the skill 8 to 10. The MCP server reads only allowed folders, the command reads what the shell can |
 
 ## Missed or open
 

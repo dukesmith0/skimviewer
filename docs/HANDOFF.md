@@ -6,10 +6,11 @@ Written on 2026-12-24 for a session with no other context. Read in this order: `
 
 | | |
 |---|---|
-| Folder | `C:\Users\craigs\source\projects\skimviewer` |
-| Branch to open | `step-6c-looks`, in the worktree `.claude/worktrees/step-6` |
-| `main` | Steps 0 to 6b and the audit's fixes, complete, all checks passed. Pushed |
-| Prepared | `.claude/worktrees/later`, branch `steps-6b-6c-7`, one commit, not pushed: first code for the theme colors, the installer, the license list and the README. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its plans, its thumbnails and its `DESIGN.md` are older than those in `main` |
+| Folder | `C:\Users\craigs\source\projects\skimviewer\skimviewer`. It was one level higher until 2026-12-24. Start the session in here |
+| Second repository | `C:\Users\craigs\source\projects\skimviewer\skimviewerai`, `skimviewer-ai` on GitHub, private: the MCP plugin and the CLI skill. Section 1 of `DESIGN.md` says how both fit together |
+| Branch to open | `step-6c-looks` |
+| `main` | Steps 0 to 6b, the audit's fixes and `skimview open`, complete, all checks passed. Pushed |
+| Prepared | The branch `steps-6b-6c-7`, one commit, only on this PC: first code for the theme colors, the installer, the license list and the README. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its plans, its thumbnails and its `DESIGN.md` are older than those in `main` |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
 | Running in the background | Nothing |
 
@@ -38,7 +39,7 @@ The owner asked for these on 2026-12-24, and to check the agents' work. An idea 
 
 | Question | Report |
 |---|---|
-| Ottogeo: which features of this MCP server are worth having? | `docs/ottogeo-report.md`, done. What was worth it is built in Step 6a, and 20 questions for each tool compare both, see `docs/perf.md`. `benchmarks/questions.py` needs its server, which is in `benchmarks/results/tools/ottogeo` |
+| Ottogeo: which features of this MCP server are worth having? | `docs/ottogeo-report.md`, done. What was worth it is built in Step 6a, and 20 questions for each tool compare both, see `docs/perf.md`. `tests/questions.py` in `skimviewer-ai` needs its server, which is in `benchmarks/results/tools/ottogeo` |
 | mimalloc in the kernel, and the first body in under 1 s | `mimalloc/report.md`, done, repeated and **built** |
 | Several kernel processes, and visible bodies first | `workers/report.md`, done. The processes lost. Hidden bodies last is **built** |
 | meshoptimizer for STEP and STL meshes | `meshopt/report.md`, done. Skipped, and recorded in `docs/perf.md` |
@@ -102,7 +103,8 @@ export PATH="$HOME/miniforge3/envs/skimviewer/Library/bin:$HOME/miniforge3/envs/
 | `just test-safety` | Real kernel: crashes, hangs, memory limits, damaged files, no network, licences | 1 to 2 minutes |
 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | Lint. Must be clean | 10 s |
 | `python benchmarks/correctness_check.py` | All 39 NIST and speed files against reviewed values. Needs the release build | 1 minute |
-| `python benchmarks/questions.py EXE --ottogeo FOLDER` | 20 questions to an AI for each tool, three sessions each. Uses the plan of whoever is signed in | 8 minutes |
+| `python ../skimviewerai/tests/connect.py EXE` | Do the plugins in the second repository still fit this `skimview`? | seconds |
+| `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions to an AI for each tool, three sessions each. Uses the plan of whoever is signed in | 8 minutes |
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/app.py time FILE...` | Start and reopen times of the app, processor use when idle | 20 s for each file |
 | `python benchmarks/mcp_time.py FILE...` | MCP render times | 10 s for each file |

@@ -97,7 +97,19 @@ An AI (Claude Haiku 5.5) answers 20 questions with known answers about the gener
 - **"Not available" was right in all 63 sessions.** No way made an AI invent a material, a tolerance or a name
 - **Limits of this test:** we wrote the questions, about small models that we made ourselves, for the seven tools that we have. The `render` questions ask about colors and places, which Ottogeo has no tool for. Its strength, tolerances stored in the file, is not asked about, because these models have none
 - **An earlier version got 15 and then 20 of 20 for `render`, and 19 and 20 for `diff`.** The colors were hard to find, and "Author" passed for a person's name. Both are changed
-- To repeat: `python benchmarks/questions.py target/release/skimview.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
+- To repeat, since 2026-12-24 from the repository `skimviewer-ai`: `python tests/questions.py SKIMVIEW.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
+
+### MCP server or CLI with a skill? (2026-12-24)
+
+Four questions about `features.step` in one session of Claude Code (Haiku), three sessions each: volume, holes with their diameters, longest side, material. The last one cannot be answered from the file.
+
+| | Right | Turns | Seconds | Dollars for a session |
+|---|---|---|---|---|
+| MCP plugin | 12 of 12 | 3 | 6.4 to 6.5 | 0.020 |
+| CLI with the skill | 12 of 12 | 5 | 8.4 to 9.6 | 0.019 |
+
+- **No reason to prefer one for its cost.** This is one easy set of questions, and the sessions ran side by side, so the seconds are rough
+- **The skill depends on the command being found.** In a first try the shell did not find `skimview`. Only 1 of the 12 answers was right, a "not stated", and the sessions took 23 to 29 s. The skill now names the folder of the installer as well
 
 ## Step 6a: names for holes, fillets, chamfers and pockets (2026-12-24)
 

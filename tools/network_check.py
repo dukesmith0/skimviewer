@@ -2,7 +2,7 @@
 
     python tools/network_check.py
 """
-import json, os, subprocess, sys, tempfile, threading
+import json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,13 +71,13 @@ def load_and_render():
         server.stdin.close()
         server.wait(10)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        app = subprocess.Popen([OURS[1], model], env=os.environ | {"SKIMVIEW_CACHE": str(Path(folder) / "cache")})
-        try:
-            app.wait(8)
-            sys.exit(f"the app ended with {app.returncode}")
-        except subprocess.TimeoutExpired:
-            app.kill()  # it had time to load everything
-            app.wait()
+        # Whoever reads the command's output must not have to wait until the window is closed.
+        opened = subprocess.run([OURS[0], "open", model, "--json"], capture_output=True, check=True, timeout=5, env=os.environ | {"SKIMVIEW_CACHE": str(Path(folder) / "cache")})
+        app = str(json.loads(opened.stdout)["process"])
+        time.sleep(8)  # time to load everything
+        if app not in pids():
+            sys.exit("the app has ended")
+        subprocess.run(["taskkill", "/F", "/PID", app], check=True, capture_output=True)
 
 
 failed = False

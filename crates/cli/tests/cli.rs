@@ -84,6 +84,21 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
     assert!(!PathBuf::from("never-written.png").exists());
 }
 
+/// That it opens a window and returns at once is in tools/network_check.py, with the real app.
+#[test]
+fn only_a_file_that_is_there_is_opened_and_only_with_the_app() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("open {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let alone = folder.join("skimview.exe");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_skimview"), &alone).unwrap();
+    for (file, message) in [(folder.join("none.step"), "cannot open "), (fixture("block"), "skimviewer.exe is not beside this program")] {
+        let out = Command::new(&alone).arg("open").arg(&file).output().unwrap();
+        assert_eq!((out.status.code(), out.stdout.len()), (Some(1), 0));
+        assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn a_check_has_an_exit_code_for_each_result() {
     let block = fixture("block");

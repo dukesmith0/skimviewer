@@ -13,8 +13,8 @@
 - **File types:** ProgIDs `SkimViewer.step` and `SkimViewer.stl`, `OpenWithProgids`, and `RegisteredApplications` with its capabilities. "Make SkimViewer the default for:" has a checkbox for each ending (the owner, 2026-12-24), see DESIGN.md section 10. For a type without a chosen program, the default value of `Software\Classes\.ext` becomes our ProgID, and uninstalling puts the old value back if ours is still there. For the others the last page opens our page in the Default Apps settings
 - **Everything is copied, and options only switch things on** (the owner, 2026-12-24): the app has to be able to do it later, and never goes online. A module in `crates/app` registers and unregisters the default types, the thumbnails and the PATH. The installer calls `skimviewer.exe` with the choices, the uninstaller calls it to undo all, and Preferences shows the same switches. Tests use a registry key of their own. `installer/skimviewer.iss` loses its `[Registry]` part, and `tools/thumbnails.ps1` can go
 - **Thumbnails are registered in two places:** under our ProgIDs, which win when SkimViewer is the default program, and under `SystemFileAssociations`, for when it is not and nobody else has any
-- **Options:** default program for each type (on where nobody has chosen one), thumbnails, `skimview` on the PATH and desktop shortcut (all off)
-- **`SkimViewer-AI.mcpb`** for Claude Desktop: `skimview.exe` and the kernel, with a dialog for the folders. `--allow` has to take several folders at once for that
+- **Options:** default program for each type (on where nobody has chosen one), `skimview` on the PATH (on), thumbnails and desktop shortcut (both off). Nothing about AI
+- **`SkimViewer.mcpb`** for Claude Desktop lives in the repository `skimviewer-ai`. Only settings: it starts the installed `skimview`, with a dialog for the folders. `--allow` has to take several folders at once for that
 - **PATH:** added at the end of the user's PATH, never twice, and exactly that entry is removed on uninstall
 - **Uninstall** asks whether to delete the cache and the settings as well. Both are in `%LOCALAPPDATA%\SkimViewer`
 - **Microsoft's runtime DLLs** stay beside the kernel, so nothing has to be installed first. Our own programs link theirs in (`+crt-static`), if that works with every dependency
@@ -34,9 +34,9 @@ OCCT's package pulls in picture libraries that we never use: FreeImage, LibRaw, 
 4. Install, open one file of each type, uninstall, and compare registry, PATH and folders before and after. From a normal terminal
 5. Upgrade over an older version while the app is open
 6. `README.md`: what it does with pictures, how to install and why SmartScreen warns, the CLI, connecting an AI over MCP, measured speed, limitations, building it yourself
-7. `.mcpb`: pack it, install it in Claude Desktop, ask for a size, remove it
+7. In `skimviewer-ai`: the `.mcpb`. Pack it, install it in Claude Desktop, ask for a size, remove it. Then follow its README with an assistant on an installed SkimViewer
 8. Portable zip: runs from any folder, also one with spaces and umlauts
-9. Draft release with the installer, the `.mcpb`, the zip and their SHA-256
+9. Draft release with the installer, the zip and their SHA-256. The `.mcpb` goes into a draft release of `skimviewer-ai`
 
 ## Review focus
 

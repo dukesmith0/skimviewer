@@ -28,6 +28,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 ## Windows
 
+- **A program that starts another one passes on its output, even if the new one's is set to nothing.** Whoever reads `$(skimview open FILE)` would then wait until the window is closed: 3.3 s in a trial that closed itself after 3. `SetHandleInformation` on our own three handles before the start ends that, now 0.06 s
 - **After running out of memory, cleaning up can hang forever**, because Windows' heap waits for itself. End the process at once instead. `malloc` needs `_set_new_mode(1)` to get there
 - **A Job Object does not say that its memory limit was hit.** Compare the peak with the limit: 90 % or more counts as hit
 - **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is gone after 0.14 s. The kernel had that, its stand-in in the tests did not, and a safety test failed

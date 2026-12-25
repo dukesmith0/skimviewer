@@ -67,6 +67,8 @@ enum Command {
         #[arg(long, value_parser = ["coarse", "fine"], default_value = "fine")]
         quality: String,
     },
+    /// Open a file in the app's window. Returns at once
+    Open { file: PathBuf },
     /// Let an AI assistant look at models. It talks over standard input and output, and never over a network
     Mcp {
         /// A folder it may read from, with everything in it. Can be repeated
@@ -113,6 +115,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
             facts["file"] = json!(output.to_string_lossy());
             facts
         }
+        Command::Open { file } => json!({"file": file.to_string_lossy(), "process": skimview_core::open_window(file)?}),
         Command::Mcp { allow } => return mcp::serve(allow).map(|()| 0),
     };
     let code = match facts["result"].as_str() {

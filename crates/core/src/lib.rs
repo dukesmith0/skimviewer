@@ -19,7 +19,10 @@ pub mod shot;
 pub mod stl;
 pub mod thumbnail;
 
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 
 /// The product's name. Change it here and in `PRODUCT_CLI` in kernel/CMakeLists.txt.
 pub const PRODUCT: &str = "SkimViewer";
@@ -51,6 +54,27 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         format!("cannot write {}: {e}", path.display())
     })
+}
+
+/// Opens a file in the app, which is beside this program and stays when this program ends. Returns its process ID.
+pub fn open_window(file: &Path) -> Result<u32, String> {
+    let cannot = |e| format!("cannot open {}: {e}", file.display());
+    std::fs::File::open(file).map_err(cannot)?;
+    let file = std::path::absolute(file).map_err(cannot)?;
+    let name = format!("{}.exe", PRODUCT.to_lowercase());
+    let app = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(&name);
+    if !app.is_file() {
+        return Err(format!("{name} is not beside this program. Install {PRODUCT} again"));
+    }
+    // Otherwise the app would hold them open, and whoever reads our output would wait until its window is closed.
+    for ours in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        // Safety: these handles stay open for as long as this program runs. Without one, this only fails.
+        let _ = unsafe { SetHandleInformation(HANDLE(ours), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    }
+    // In its own folder, because the one it runs in cannot be renamed or deleted.
+    let folder = app.parent().unwrap_or(Path::new("."));
+    let started = Command::new(&app).arg(file).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    started.map(|app| app.id()).map_err(|e| format!("cannot start {name}: {e}"))
 }
 
 #[cfg(test)]

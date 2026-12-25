@@ -1,6 +1,7 @@
 # SkimViewer
 
 Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one engine.
+What connects AI assistants (an MCP plugin and a CLI skill) is in a second repository, `skimviewer-ai`, in the folder `../skimviewerai`.
 `DESIGN.md` is the approved spec. `docs/STATUS.md` says what works and what was decided, and
 `docs/HANDOFF.md` what comes next. `docs/perf.md` has every timing,
 `docs/benchmarks.md` how we compare with other programs, and `docs/learnings.md` the traps we fell into.
@@ -31,7 +32,8 @@ Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one en
 | `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses. 1 to 2 minutes, in the background |
 | `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. In the background |
 | `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything. Half a minute, in the background |
-| `python benchmarks/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool, against Ottogeo and a picture. After a change to what a tool answers. 8 minutes, in the background, and uses the plan of whoever is signed in |
+| `python ../skimviewerai/tests/connect.py EXE` | In the second repository, `skimviewer-ai`: do its plugins still fit this `skimview`? Seconds. After a change to a command, an option or the MCP server |
+| `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool, against Ottogeo and a picture. After a change to what a tool answers. 8 minutes, in the background, and uses the plan of whoever is signed in |
 | `just thumbnails on` | Explorer shows thumbnails from this folder's release build, for the signed-in user. `off` takes them away. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt |
 | `just bench` | Heavy tier. Background only, never wait on it. Results: `benchmarks/results/latest.json` |
 

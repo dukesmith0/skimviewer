@@ -61,44 +61,45 @@ Licenses and About have to be there before a release. Reload, Copy picture, and 
 
 ## 2. How it ships
 
-**One installer. It copies everything, and the add-ons are switched off by default.**
+**One installer for everything that runs, and it is only about the viewer** (the owner, 2026-12-24). It copies everything, and its options only switch things on. What connects an assistant is in a second repository, `skimviewer-ai`, and is installed with commands in a terminal.
 
 The app never goes online, so it could not fetch a missing part later. With all files there, the installer and Preferences switch the same things on and off.
 
 | Part | Switched on | Size |
 |---|---|---|
 | SkimViewer | always | 6.8 MB app and 49 MB engine |
-| Command line and AI tools (`skimview`) | off | 4.7 MB. On means that the command works in every terminal. An assistant can be connected either way |
+| Command line (`skimview`), with the MCP server in it | on | 5.9 MB. On means that the command works in every terminal |
 | Pictures of models in Explorer | off | 0.9 MB, Step 6b |
 
-The text beside the second one: "Lets scripts and AI assistants, such as Claude, measure and draw your models. Nothing runs in the background, and nothing goes online."
+The text beside the second one: "The command skimview, for terminals and scripts. Nothing runs in the background, and nothing goes online." The installer does not mention AI.
 
-**Why not a second installer for the AI tools?** They use the same 49 MB engine, so it would save people only 4.7 MB. And two installers can have two versions, which would convert and cache every model twice.
+**Why not a second installer for the CLI or the MCP server?** They use the same 49 MB engine, so it would save people 7 of 63 MB. And two installers can have two versions, which would convert and cache every model twice.
 
 **Three files to download:**
 
 | File | For |
 |---|---|
 | `SkimViewer-setup.exe` | Most people. No admin rights |
-| `SkimViewer-AI.mcpb` | People who only want it in Claude Desktop. A double-click installs it, and a dialog asks which folders it may read. It holds the command and the engine, and works without the app |
+| `SkimViewer.mcpb`, in `skimviewer-ai` | Claude Desktop, which has no terminal commands. A dialog asks which folders it may read. It holds only settings and starts the installed `skimview`, so SkimViewer has to be there. Not built or tested yet |
 | `SkimViewer-portable.zip` | PCs where nothing may be installed |
 
-**Connecting an assistant.** The installer never changes the settings of other programs. "Help > Connect an AI assistant…" shows the finished text with a Copy button, with the right path and the folder of the current file:
+**Connecting an assistant.** The installer never changes the settings of other programs. The README of `skimviewer-ai` has the commands, for people and for an assistant that does it for them. People take one of the two:
 
-- Claude Code: `claude mcp add --scope user skimviewer -- "C:\…\skimview.exe" mcp --allow "C:\Models"`
-- Claude Desktop: the `.mcpb` file
-- Others: the same as JSON
+| | MCP server, seven tools | CLI with a skill |
+|---|---|---|
+| Claude Code | `claude plugin marketplace add dukesmith0/skimviewer-ai`, then `claude plugin install skimviewer-mcp@skimviewer` | The same first command, then `claude plugin install skimviewer-cli@skimviewer` |
+| Codex | `codex mcp add skimviewer -- skimview mcp` | `codex plugin marketplace add dukesmith0/skimviewer-ai`, then `codex plugin add skimviewer-cli@skimviewer` |
 
-The command is always there, so this works without the installer.
+"Help > Connect an AI assistant…" in the app shows one sentence to give to the assistant, with a Copy button: "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai".
 
 **The installer, page by page** (asked for by the owner on 2026-12-24, built in Step 7). One page with choices, then a progress bar, then the end. Install with nothing changed gives a working viewer.
 
 | Page | What is on it |
 |---|---|
 | Before it starts | Windows warns, because the installer is not signed: "More info", then "Run anyway". No question for admin rights |
-| 1. Options | "Make SkimViewer the default for:" `.step`, `.stp`, `.stl`, each with the name of the current program if somebody chose one. Pictures of models in Explorer: off. The command `skimview` for scripts and AI assistants: off. Shortcut on the desktop: off. Below: "All of this can be changed later under Preferences" |
+| 1. Options | "Make SkimViewer the default for:" `.step`, `.stp`, `.stl`, each with the name of the current program if somebody chose one. Pictures of models in Explorer: off. The command `skimview` for terminals and scripts: on. Shortcut on the desktop: off. Below: "All of this can be changed later under Preferences" |
 | 2. Installing | The progress bar. Nothing to click |
-| 3. Finished | "Start SkimViewer": on. "Choose SkimViewer for .stl in Windows Settings": only if a ticked type needs it. If the command was ticked: "Show how to connect an assistant" |
+| 3. Finished | "Start SkimViewer": on. "Choose SkimViewer for .stl in Windows Settings": only if a ticked type needs it. |
 
 - **Not asked:** the license, because the MIT license needs no agreement and all of them are under Help > Licenses. Neither the folder, `%LOCALAPPDATA%\Programs\SkimViewer`: `/DIR="D:\Tools\SkimViewer"` changes it. The start menu always gets an entry
 - **Update:** the same installer over the old version. It closes SkimViewer after asking, and the page shows what is switched on now
@@ -111,6 +112,7 @@ The command is always there, so this works without the installer.
 
 - Inno Setup only copies files and asks. `skimviewer.exe` registers and unregisters, called with the choices, and tests of ours can reach that code
 - If the portable folder was moved, what is registered points to the old place. The app notices when Preferences opens and offers to correct it
+- A terminal or an assistant that is already open does not know the new command. It has to be started again, and the last page says so
 - `.mcpb` is a zip with a `manifest.json`: server type `binary`, platform `win32`, and `user_config` of type `directory` with `multiple`. Several folders arrive as several arguments after one `--allow`, which has to accept that. Test it in Claude Desktop itself
 - Claude's directory takes no `.mcpb` files any more. A plugin is the way in there, if that is ever wanted
 

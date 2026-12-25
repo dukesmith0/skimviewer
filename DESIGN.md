@@ -12,6 +12,19 @@ A very fast, very simple STEP and STL viewer for Windows, with three front ends 
 
 Analysis uses ordinary geometry code only: no language models and no trained models, in any of the three.
 
+### How it is packaged
+
+Decided by the owner on 2026-12-24. Two repositories, and three things to install:
+
+| Repository | Holds | Installed with |
+|---|---|---|
+| `skimviewer` | Everything that runs: app, thumbnails, CLI with the MCP server in it, core, kernel, installer. One version number | One installer, later also winget. Or the portable zip |
+| `skimviewer-ai` | Only text: the MCP plugin and the CLI skill, as two separate plugins for Claude Code and Codex, the settings for other assistants, and the 20 questions | Commands in a terminal. Mostly an assistant will run them, so its README is written for one as well |
+
+- **The installer is only about the viewer.** It never mentions AI. The command `skimview` is one of its checkboxes, ticked, because it does no harm to whoever never uses it
+- **The MCP plugin and the skill do not need each other,** and people take one of them. Both need SkimViewer, which does the work
+- **No repository or installer of its own for the core, the CLI or the MCP server.** Each would need the same 49 MB kernel, and with two versions on one PC every model would be converted and cached twice
+
 **Name:** the product is named after the repository's root folder. The product is SkimViewer, the repository is `skimviewer`, the CLI command is `skimview`. Keep the name in one constant and one build variable.
 
 Open source, on GitHub. The owner does not write C++ and will not hand-review it, so prefer designs where the compiler, the tests or process isolation catch mistakes.
@@ -318,10 +331,11 @@ skimview section FILE NX,NY,NZ,OFFSET [--body ID]         # outlines, area and s
 skimview check   FILE [ID] [ID] --value diameter [--min N] [--max N] [--density KG/M3]
 skimview diff    OLD NEW
 skimview export  FILE -o out.stl [--body ID] [--quality coarse|fine]
+skimview open    FILE                                    # in the app's window, and returns at once
 skimview mcp
 ```
 
-`inspect`, `find`, `diff` and every other command that lists things take `--limit N` and `--from N`. `export` has no MCP tool. `--view four` shows iso, front, top and right in one image. `--camera` also takes the six numbers from the reply of an earlier picture, and repeats it.
+`inspect`, `find`, `diff` and every other command that lists things take `--limit N` and `--from N`. `export` and `open` have no MCP tool. `--view four` shows iso, front, top and right in one image. `--camera` also takes the six numbers from the reply of an earlier picture, and repeats it.
 
 - `--json` on every command, with a versioned schema. Always include units
 - Data goes to stdout, messages to stderr. Exit codes are documented: 0 done, 1 it could not be done, 2 wrong usage. For `check`, 0 is only a pass, 3 is a fail and 4 is not verified
@@ -331,7 +345,7 @@ skimview mcp
 
 ## 9. MCP server
 
-`skimview mcp` over stdio. It stays running with the graphics device and only the current model in memory, so repeat images of that model are near-instant. Switching models reloads from the disk cache.
+`skimview mcp` over stdio. The repository `skimviewer-ai` connects it to assistants, see section 1. It stays running with the graphics device and only the current model in memory, so repeat images of that model are near-instant. Switching models reloads from the disk cache.
 
 | Tool | Returns |
 |---|---|
@@ -417,7 +431,7 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 - Register for `.step`, `.stp` and `.stl` through ProgIDs and Registered Applications capabilities
 - **"Make SkimViewer the default for:"** with a checkbox for each of `.step`, `.stp` and `.stl`, in the installer and in Preferences (the owner, 2026-12-24). Ticked if nobody has chosen a program for that type, otherwise not ticked and with the name of the current program
 - Where no program was chosen, the tick registers SkimViewer for the type. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
-- Options: default program for each file type, desktop shortcut, Explorer thumbnails (off by default), `skimview` on the PATH (off). The command line and the MCP server are an add-on for scripts and AI. How that ships is in `docs/menus-and-shipping.md`
+- Options: default program for each file type, desktop shortcut, Explorer thumbnails (off by default), `skimview` on the PATH (on, the owner, 2026-12-24): only the user's own PATH, and the uninstaller removes it. Details are in `docs/menus-and-shipping.md`
 - **All of them can be switched on and off later in the app** (the owner, 2026-12-24), under Preferences. The app never goes online, so the installer always copies every file, and an option only decides what is registered with Windows. One piece of code does that, in `skimviewer.exe`. The installer, the uninstaller and the portable version call it too
 - Also ship a portable zip
 - Unsigned builds will probably trigger SmartScreen. Note this in the README; look at code signing later
@@ -633,5 +647,6 @@ Written first, and in the fast tier unless it says otherwise.
 | License | MIT |
 | First visible milestone | CLI renderer |
 | Explorer thumbnails | Yes, as an optional add-on for STL, STEP and STP |
+| Repositories | Two: `skimviewer` for everything that runs, `skimviewer-ai` for the MCP plugin and the CLI skill. See section 1 |
 
 Assumed, tell the owner if either causes trouble: large assemblies stream in body by body, and the oldest supported Windows is Windows 10 22H2, 64-bit.

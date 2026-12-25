@@ -23,7 +23,34 @@
 
 ## Install
 
-There is no release yet. Until then, [build it yourself](#build-it-yourself). It is made for Windows 10 (22H2) and 11, 64 bit, and was tested on Windows 11.
+Download `SkimViewer-setup.exe` from the [latest release](https://github.com/dukesmith0/skimviewer/releases) and start it. It installs for you alone and needs no admin rights. Made for Windows 10 (22H2) and 11, 64 bit, and tested on Windows 11.
+
+**Windows will warn you,** because the installer is not signed. Click **More info**, then **Run anyway**. To be sure that the file is the right one, compare what `Get-FileHash SkimViewer-setup.exe` says in PowerShell with `SHA256SUMS.txt`.
+
+One page asks what you want. All of it can be changed later in SkimViewer, under Preferences, File types and Explorer.
+
+| Option | Preset |
+|---|---|
+| Default program for `.step`, `.stp`, `.stl` | On for each type that no other program opens yet. For the others only you can change it, in Windows Settings, and the installer takes you there |
+| Pictures of models in Explorer | Off |
+| The command `skimview` for terminals and scripts | On. A terminal that is already open has to be started again to know it |
+| Shortcut on the desktop | Off |
+
+**Update:** close SkimViewer and start the newer installer. **Remove:** Windows Settings, Apps, Installed apps, SkimViewer.
+
+| Other downloads | For |
+|---|---|
+| Portable: `SkimViewer-portable.zip` | No installation. Unpack it anywhere and start `skimviewer.exe` |
+| MSI: `SkimViewer.msi` | The same as the installer, for whoever needs an MSI. It cannot tell which program opens your files, so no file type is ticked at first |
+
+For many PCs, without any questions:
+
+```
+SkimViewer-setup.exe /VERYSILENT /TASKS="step,stp,stl,command"
+msiexec /i SkimViewer.msi /qn OPTIONS="step,stp,stl,command"
+```
+
+Run it as the person who will use SkimViewer, because it installs for that person only. Removing the `.msi` keeps their settings and the converted copies of their models, in `%LOCALAPPDATA%\SkimViewer`.
 
 ## Mouse and keyboard
 
@@ -74,8 +101,6 @@ skimview export  bracket.step -o bracket.stl
 ## For AI assistants
 
 `skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow and writes nothing. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
-
-An installer comes next.
 
 ## Future ideas
 

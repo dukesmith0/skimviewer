@@ -20,11 +20,13 @@
 - **Microsoft's runtime DLLs** stay beside the kernel, so nothing has to be installed first. Our own programs link theirs in (`+crt-static`), if that works with every dependency
 - **Licenses:** `tools/notices.py` writes `THIRD_PARTY_NOTICES.txt` from what is really shipped: the package of each DLL in `target/kernel`, and every crate in our programs. It fails if one has no license text
 - **OCCT and LibRaw are LGPL-2.1,** FreeImage can be used under its own license or the GPL. All are separate DLLs, and the notices say where their source is
-- **The release on GitHub stays a draft.** Making it or the repository public is the owner's decision
+- **The release on GitHub stays a draft.** Publishing it is the owner's decision. The repositories are public since 2026-12-24, on the owner's word
 
 ## Found while planning
 
 OCCT's package pulls in picture libraries that we never use: FreeImage, LibRaw, OpenEXR, TIFF, WebP, JPEG and their helpers come with `TKService`, which `TKDESTEP` needs through `TKVCAF`. 67 DLLs and 49 MB. Our own OCCT build without FreeImage would drop about 20 DLLs and the LGPL of LibRaw. Measure how much smaller the installer gets before deciding: this is the only reason to build OCCT ourselves.
+
+**Not done:** the installer is 19 MB with all of them, so an OCCT build of our own is not worth its upkeep. The `.mcpb` is not built either: nobody could test it here without Claude Desktop, and the plugins for Claude Code and Codex work without it.
 
 ## Tasks
 

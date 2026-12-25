@@ -464,11 +464,12 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 - **Default program:** ProgIDs and Registered Applications capabilities for the three types. Where no program was chosen, the tick registers SkimViewer. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
 - **The command:** only the user's own PATH, and the uninstaller removes it
 - **One piece of code registers and unregisters,** in `skimviewer.exe`. The installer, the uninstaller, the portable version and Preferences call it. Inno Setup only copies files and asks
-- **Update:** the same installer over the old version. It closes SkimViewer after asking, and the page shows what is switched on now
+- **Update:** the same installer over the old version. It asks to close SkimViewer, and assistants that are connected to it, before it changes anything. The page shows what is switched on now
 - **Uninstall:** in Windows Settings under Apps. One question: delete the cache and the settings too? Preset: no
-- **The `.exe` and the `.msi` install the same files into the same place,** with the same choices, preset in the same way. Whoever has one and starts the other must not end up with two entries under Apps, or with one that removes the files of the other
-- **For many PCs:** the `.msi`, or the `.exe` with `/VERYSILENT` and `/MERGETASKS=`, which Inno Setup brings along
-- **Portable:** if the folder was moved, what is registered points to the old place. The app notices when Preferences opens and offers to correct it
+- **The `.exe` and the `.msi` install the same files into the same place,** with the same choices. One preset differs: at a first installation the `.msi` ticks no file type. It only sees the registry, and on the owner's PC it would have taken `.step` from SolidWorks. Whoever has one and starts the other must not end up with two entries under Apps, or with one that removes the files of the other
+- **How they stay apart:** each installer says so and stops if SkimViewer came from the other one
+- **For many PCs:** the `.msi` with `/qn OPTIONS="step,stl,command"`, or the `.exe` with `/VERYSILENT /TASKS="step,stl,command"`. What is not named is off. Without a list, the preset choices
+- **Portable:** the same switches under Preferences. They only show what points to this very folder. After the folder was moved they are off, and one click registers the new place
 - **Licenses:** the app is MIT. OCCT is LGPL-2.1: separate DLLs beside the kernel program. `THIRD_PARTY_NOTICES.txt` in the installed folder has every license and says where the source is, also mimalloc's MIT text
 
 **Only the owner can decide:**
@@ -476,14 +477,15 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 | Question | Suggestion |
 |---|---|
 | Sign the installer? About 10 dollars a month. Without it, Windows warns at the first start | Not for the first release |
-| Make the repositories and the release public | After looking at the draft |
+| Publish the release. The repositories are public since 2026-12-24 | After trying the draft |
+| Builds and tests on GitHub: every push builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | After the first release, which is made by hand |
 | winget, so that `winget install` works | Later. It needs a public release |
 
 ### Explorer thumbnails (optional add-on)
 
 Added by the owner on 2026-12-23. Reference: [Papa's Best STL Thumbnails](https://papas-best.com/stlthumbnails_en), which covers STL only. Ours covers `.stl`, `.step` and `.stp`.
 
-- Off unless the user ticks it in the installer. Per-user, no admin rights, and removed cleanly by the uninstaller or by unticking it
+- Off unless the user ticks it in the installer. Then ours count before those that another program shows for all users of the PC, and unticking brings those back. Per-user, no admin rights, and removed cleanly by the uninstaller or by unticking it
 - A small Rust DLL (`IThumbnailProvider`, started from a stream) that Windows runs in its own helper process, never inside Explorer itself
 - It never loads OCCT. STL is read in the DLL. STEP uses the cache if the file was opened before, otherwise the kernel process at coarse quality with tighter memory and time limits
 - A file that is too large, too slow or damaged gets its normal icon, never a broken picture or a hang
@@ -515,7 +517,9 @@ The comparison is the last planned step. Everything here comes after it, in no f
 - **Linux and macOS.** Reading, measuring and the kernel are ordinary Rust and C++. Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **PMI:** the tolerances, datums and notes that belong to the geometry of a STEP file, in the app, the CLI and over MCP. Notes on how Ottogeo reads them are in `docs/OTTOGEO-REPORT.md`
 - **`.obj` and `.3mf` files**
-- **winget, a signed installer, public repositories:** see the questions in section 10
+- **Say when a new version is published** (the owner, 2026-12-25). A prompt with Download, Later and "Don't ask again", Help > "Check for updates", and a switch in Preferences. It asks for permission the first time. Only a small program of its own goes online, asks GitHub for the newest version number at most once a day, and sends nothing about the person or the files. App, CLI, MCP server and kernel stay without any network, and the tests go on proving it. "Download" opens the page: nothing installs itself while the installer is unsigned. This is the one exception to "No network, ever" in section 3, so that part, the README and `just test-safety` change with it. Whoever has a version without it never hears of the next one, so it is best done before the first release is published
+- **The `.exe` removes an `.msi` version by itself and goes on,** instead of asking for that. The other direction is harder, because an MSI cannot wait for another uninstaller
+- **winget, a signed installer, builds on GitHub:** see the questions in section 10
 
 ## 12. Testing
 
@@ -730,4 +734,4 @@ What is not said above. The first table is the owner's, the others were decided 
 | No thumbnail for files over 100 MB, after 10 s, or above 1 GB of memory. The kernel runs at low priority | Somebody only wants to look at a folder |
 | A file that took too long is not tried again for an hour | Windows keeps pictures, but not failures. `plate_5000_holes` cost 10 s on every visit. It was a day, but the PC may only have been busy |
 | No `ThumbnailCutoff` is set | The owner wants the same rule as for images, and they have none either: below 20 pixels Windows shows the icon |
-| Our thumbnails replace those of other programs by making SkimViewer the default program for the type (the owner, 2026-12-24) | Tested with made-up endings: Windows asks the default program first, then whoever is registered for the ending (PowerToys, for `.stl`), then the general place where `just thumbnails on` puts ours. Overwriting the entry of PowerToys would not last, because it corrects its entries at each start |
+| Our thumbnails replace those of other programs by making SkimViewer the default program for the type (the owner, 2026-12-24) | Tested with made-up endings: Windows asks the default program first, then whoever is registered for the ending (PowerToys, for `.stl`), then the general place for each ending, where ours are as well. Overwriting the entry of PowerToys would not last, because it corrects its entries at each start |

@@ -7,6 +7,7 @@ mod dialogs;
 mod handles;
 mod handover;
 mod icons;
+mod registration;
 mod settings;
 mod theme;
 mod ui;
@@ -14,6 +15,7 @@ mod window;
 
 use app::App;
 use egui::ViewportId;
+use registration::{Registration, Switches};
 use settings::Settings;
 use skimview_core::PRODUCT;
 use skimview_core::model::Id;
@@ -30,6 +32,9 @@ use std::time::{Duration, Instant};
 use ui::Ask;
 use window::Screen;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::w;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
@@ -93,14 +98,28 @@ struct Open {
     turning: Option<(f32, CustomCursor)>,
 }
 
+/// For the installers: switches on what is named, and off what is not. Only the exit code says whether it worked.
+fn register(names: &[PathBuf]) -> i32 {
+    let registration = Registration::here();
+    let done = Switches::named(names.iter().map(|name| name.as_os_str())).and_then(|to| registration.change(to));
+    registration.tell();
+    i32::from(done.is_err())
+}
+
 fn main() {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if let [first, names @ ..] = &files[..]
+        && first.as_os_str() == "--register"
+    {
+        std::process::exit(register(names));
+    }
     let settings = Settings::load();
     let door = handover::name();
     let given = || !settings.library && !files.is_empty() && handover::give(&door, &files);
     if given() {
         return;
     }
+    skimview_core::mark_as_in_use();
     let pipe = handover::claim(&door);
     if pipe.is_none() && given() {
         return; // another one that started at the same time was faster
@@ -249,8 +268,18 @@ impl Main {
             Some(Ask::Exit) => events.exit(),
             Some(Ask::ChooseFile) => self.choose_file(),
             Some(Ask::ShowInExplorer) => self.show_in_explorer(),
+            Some(Ask::ChooseInWindows) => self.choose_in_windows(),
             Some(what) => self.choose_target(what),
             None => {}
+        }
+    }
+
+    /// Which program opens a type is up to the person. Windows lets no program change it.
+    fn choose_in_windows(&mut self) {
+        // SAFETY: the texts end in a zero, and the call keeps nothing.
+        let answer = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:defaultapps?registeredAppUser=SkimViewer"), None, None, SW_SHOWNORMAL) };
+        if answer.0 as usize <= 32 {
+            self.app.error = Some("Windows Settings did not open. Look there under Apps, Default apps, SkimViewer".into());
         }
     }
 

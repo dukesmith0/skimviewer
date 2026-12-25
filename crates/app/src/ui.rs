@@ -5,9 +5,10 @@ use crate::cube;
 use crate::dialogs::{self, Dialog, filled};
 use crate::handles::{self, Solid};
 use crate::icons::{self, Icon};
+use crate::registration::{Opens, TYPES};
 use crate::settings::{Display, MOST_FRAMES};
 use crate::theme;
-use egui::containers::menu::{MenuButton, MenuConfig, menu_style};
+use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, menu_style};
 use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
 use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Label, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rangef, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Slider, SliderClamping, Stroke, Ui, UiBuilder, vec2};
 use glam::{DQuat, DVec2, DVec3, Vec3};
@@ -33,6 +34,8 @@ pub enum Ask {
     /// Of the 3D view as it is.
     ExportPicture,
     ShowInExplorer,
+    /// Which program opens a type of files.
+    ChooseInWindows,
     Exit,
 }
 
@@ -182,9 +185,12 @@ fn menu(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
         if ui.menu_button("File", |ui| ask = file(ui, app, renderer)).inner.is_none() {
             app.beside = None; // looked for again the next time
         }
-        let shown = MenuButton::new("Preferences").config(stay_open()).ui(ui, |ui| preferences(ui, app)).1;
-        if shown.is_none() {
-            app.cache_size = None; // counted again the next time
+        let below = ui.ctx().content_rect().bottom() - ui.min_rect().bottom() - 24.; // a small window does not have room for all
+        let shown = MenuButton::new("Preferences").config(stay_open()).ui(ui, |ui| ScrollArea::vertical().max_height(below).min_scrolled_height(below).show(ui, |ui| preferences(ui, app)).inner).1;
+        if let Some(shown) = shown {
+            ask = ask.take().or(shown.inner);
+        } else {
+            (app.cache_size, app.registered) = (None, None); // looked at again the next time
         }
         ui.menu_button("Help", |ui| {
             for (name, key, dialog) in [("Mouse and keyboard", "F1", Dialog::Keys), ("Connect an AI assistant…", "", Dialog::Assistant { copied: false }), ("Licenses", "", Dialog::Licenses), ("About SkimViewer", "", Dialog::About)] {
@@ -387,7 +393,7 @@ fn stay_open() -> MenuConfig {
     MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
-fn preferences(ui: &mut Ui, app: &mut App) {
+fn preferences(ui: &mut Ui, app: &mut App) -> Option<Ask> {
     theme::switches(ui);
     ui.weak("Files");
     ui.horizontal(|ui| {
@@ -450,6 +456,35 @@ fn preferences(ui: &mut Ui, app: &mut App) {
             app.cache_size = Some(Cache::user().clear());
         }
     });
+    ui.separator();
+    SubMenuButton::new("File types and Explorer").config(stay_open()).ui(ui, |ui| in_windows(ui, app)).1.and_then(|menu| menu.inner)
+}
+
+/// The same choices as in the installer.
+fn in_windows(ui: &mut Ui, app: &mut App) -> Option<Ask> {
+    let registration = &app.registration;
+    let (now, others) = app.registered.get_or_insert_with(|| {
+        let now = registration.now();
+        (now, TYPES.iter().zip(now.types).filter(|(t, on)| *on && registration.opens(t.0) != Opens::Us).map(|(t, _)| t.0).collect())
+    });
+    let mut to = *now;
+    ui.horizontal(|ui| {
+        ui.label("Default program for");
+        for (on, kind) in to.types.iter_mut().zip(TYPES) {
+            ui.checkbox(on, kind.0);
+        }
+    });
+    let choose = format!("Choose SkimViewer for {}…", others.join(", "));
+    let ask = (!others.is_empty() && ui.button(choose).on_hover_text("Windows has another program for them, and only you can change that. This opens Windows Settings").clicked()).then_some(Ask::ChooseInWindows);
+    ui.checkbox(&mut to.thumbnails, "Pictures of models in Explorer").on_hover_text("Explorer may show its old pictures for a while");
+    ui.checkbox(&mut to.command, "The command skimview").on_hover_text("For terminals and scripts. A terminal that is open now has to be started again");
+    if to != *now {
+        app.error = registration.change(to).err();
+        let registration = registration.clone();
+        std::thread::spawn(move || registration.tell()); // may take a while
+        app.registered = None;
+    }
+    ask
 }
 
 fn welcome(ui: &mut Ui, rect: Rect) -> Option<Ask> {
@@ -1644,6 +1679,7 @@ mod tests {
     use super::*;
     use crate::app::Document;
     use crate::app::tests::{beside, opened, opened_mesh};
+    use crate::registration::{Switches, tests::Corner};
     use skimview_core::section::Look;
     use crate::window::Painter;
     use skimview_core::camera::{Camera, extent};
@@ -1891,6 +1927,41 @@ mod tests {
         let settings = me.app.settings.clone();
         assert!(!settings.display.floor && settings.middle_rotates && settings.scroll_reversed && settings.dark == Some(false));
         assert!(!App::new(settings, Arc::new(|| ())).display.floor);
+    }
+
+    #[test]
+    fn the_end_of_the_preferences_can_be_reached_in_a_small_window() {
+        let mut me = Person::at(opened("block"), (700, 460), 1.);
+        me.choose("Preferences");
+        assert!(me.find("File types and Explorer").is_none());
+        let inside = me.find("Theme").unwrap();
+        me.sees(vec![Event::PointerMoved(inside), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., -2000.), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+        (0..20).for_each(|_| me.sees(Vec::new()));
+        assert!(me.find("File types and Explorer").is_some_and(|at| at.y < 460.), "{:?}", me.seen);
+    }
+
+    #[test]
+    fn what_the_installer_asks_can_change_later() {
+        let corner = Corner::new("preferences");
+        corner.another_program_opens(".stl");
+        let mut me = Person::new("block");
+        me.app.registration = corner.0.clone();
+        me.choose("Preferences");
+        assert!(me.find("Tabs").is_some() && me.find("Clear cache").is_some(), "all of it is in view");
+        me.choose("File types and Explorer");
+        me.choose("Pictures of models in Explorer");
+        me.choose("The command skimview");
+        me.choose(".step");
+        let all = Switches { types: [true, false, false], thumbnails: true, command: true };
+        assert_eq!(corner.0.now(), all);
+        assert!(me.find("Choose SkimViewer for .stl…").is_none(), "nobody asked for it");
+        me.choose(".stl");
+        assert!(corner.0.now().types[2] && me.find("Choose SkimViewer for .stl…").is_some());
+        me.photo("preferences-windows");
+        me.choose(".stl");
+        me.choose("The command skimview");
+        assert_eq!(corner.0.now(), Switches { command: false, ..all });
+        assert!(me.app.error.is_none());
     }
 
     #[test]

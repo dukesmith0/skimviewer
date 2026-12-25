@@ -40,7 +40,10 @@ The tools are not on the PATH. In Git Bash:
 | `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything | 30 s |
 | `python ../skimviewerai/tests/connect.py EXE` | Do the plugins still fit this `skimview`? After a change to a command, an option or the MCP server | seconds |
 | `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool. After a change to what a tool answers. Uses the plan of whoever is signed in | 8 minutes |
-| `just thumbnails on` | Explorer shows thumbnails from this folder's release build, for the signed-in user. `off` takes them away. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt | |
+| `just setup-dist` | One-time: Inno Setup and WiX, which make the installers (needs network) | |
+| `just dist` | What people download, in `target/dist`: both installers, the portable zip and their SHA-256 | 1 minute, and what `just build` takes |
+| `python tools/install_check.py SETUP.exe PACKAGE.msi OLDER.exe`, and once more with the `.msi` first | Installs, updates and removes SkimViewer for the signed-in user, and compares registry, PATH and folders before and after. Not while it is installed. After a change to an installer or to `registration.rs` | 1 minute |
+| `target\release\skimviewer.exe --register thumbnails` | Explorer shows thumbnails from this folder's release build, for the signed-in user. Without a name, all is off again. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt | |
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/app.py time FILE...` | Start and reopen times of the app, processor use when idle | 20 s a file |
 | `python benchmarks/mcp_time.py FILE...` | MCP render times | 10 s a file |

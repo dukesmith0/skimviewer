@@ -74,8 +74,8 @@ enum Command {
     },
     /// Let an AI assistant look at models. It talks over standard input and output, and never over a network
     Mcp {
-        /// A folder it may read from, with everything in it. Can be repeated
-        #[arg(long, value_name = "FOLDER", default_value = ".")]
+        /// Folders it may read from, with everything in them
+        #[arg(long, value_name = "FOLDER", default_value = ".", num_args = 1..)]
         allow: Vec<PathBuf>,
     },
 }
@@ -93,6 +93,7 @@ fn main() -> ExitCode {
 
 /// The exit code, or why it could not be done.
 fn run(command: &Command, json: bool) -> Result<u8, String> {
+    skimview_core::mark_as_in_use();
     let mut desk = Desk::default();
     let (mut quiet, mut all) = (false, true);
     let facts = match command {
@@ -150,6 +151,15 @@ fn print(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Desktop puts all folders that somebody chose after one `--allow`.
+    #[test]
+    fn several_folders_can_follow_one_allow() {
+        for line in ["skimview mcp --allow a b", "skimview mcp --allow a --allow b"] {
+            let Command::Mcp { allow } = Cli::parse_from(line.split(' ')).command else { panic!("{line}") };
+            assert_eq!(allow, [PathBuf::from("a"), PathBuf::from("b")], "{line}");
+        }
+    }
 
     #[test]
     fn wrong_usage_is_noticed_before_anything_is_opened() {

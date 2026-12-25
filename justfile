@@ -44,9 +44,13 @@ test-safety:
     python tools/network_check.py
     cargo deny --offline check bans licenses sources
 
-# Explorer shows the thumbnails of this folder's release build: just thumbnails on, and off again
-thumbnails state:
-    ./tools/thumbnails.ps1 {{state}}
+# One-time setup of the tools that make the installers. Needs the network
+setup-dist:
+    ./tools/dist.ps1 -Setup
+
+# What people download, in target/dist: the installers, the portable zip and their SHA-256
+dist: build
+    ./tools/dist.ps1
 
 # Heavy tier. In the background only
 bench *args:

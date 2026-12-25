@@ -23,6 +23,8 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::core::w;
 
 /// The product's name. Change it here and in `PRODUCT_CLI` in kernel/CMakeLists.txt.
 pub const PRODUCT: &str = "SkimViewer";
@@ -54,6 +56,12 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         format!("cannot write {}: {e}", path.display())
     })
+}
+
+/// So that the installer can ask people to close us before it updates or removes anything. Windows takes it back when this program ends.
+pub fn mark_as_in_use() {
+    // Safety: the name ends in a zero, and nothing else happens with the answer.
+    let _ = unsafe { CreateMutexW(None, false, w!("SkimViewer")) };
 }
 
 /// Opens files in the app, which is beside this program and stays when this program ends. If it is open already, that

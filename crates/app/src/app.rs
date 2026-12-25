@@ -1,6 +1,7 @@
 //! What is open and how it is shown. Nothing here draws, so the fast tests cover it.
 
 use crate::dialogs::Dialog;
+use crate::registration::{Registration, Switches};
 use crate::settings::{Display, Settings};
 use crate::theme::{self, Theme};
 use glam::{DMat3, DVec2, DVec3};
@@ -374,6 +375,9 @@ pub struct App {
     pub beside: Option<[bool; 2]>,
     /// In bytes. Only known while the preferences are open.
     pub cache_size: Option<u64>,
+    pub registration: Registration,
+    /// What is switched on in Windows, and the types among it that do not open with us yet. Only known while the preferences are open.
+    pub registered: Option<(Switches, Vec<&'static str>)>,
     pub dialog: Option<Dialog>,
     /// The keyboard was on a field or a button in the last picture.
     pub focused: bool,
@@ -433,6 +437,8 @@ impl App {
             settings,
             beside: None,
             cache_size: None,
+            registration: Registration::here(),
+            registered: None,
             dialog: None,
             focused: false,
             toast: None,

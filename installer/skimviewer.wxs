@@ -1,0 +1,121 @@
+<!-- Built by `just dist`, from the folder that it makes first. The same as skimviewer.iss, for whoever needs an MSI.
+     For many PCs: msiexec /i SkimViewer.msi /qn OPTIONS="step,stp,stl,thumbnails,command" DESKTOP=1 -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Never change the UpgradeCode, or an update would become a second installation. skimviewer.iss knows it too. -->
+  <Package Name="SkimViewer" Manufacturer="SkimViewer" Version="$(Version)" UpgradeCode="{0BB6D5B5-0E9E-4C7B-9C1B-5B7E3F0C2A61}" Scope="perUser">
+    <!-- The old version goes only when the new one is complete. If an update fails after the old one was removed, Windows brings
+         back its files but not its entry, and then nobody can remove it without admin rights. -->
+    <MajorUpgrade Schedule="afterInstallFinalize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of SkimViewer is installed already." />
+    <!-- Replace every file, also by one with the same or a lower version. They are all ours, and the DLLs have to fit together. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <!-- With /qn, Windows would restart the computer without a question when Explorer still has the DLL. An old file can wait. -->
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="skimviewer.ico" SourceFile="$(Icons)\windows\skimviewer.ico" />
+    <Property Id="ARPPRODUCTICON" Value="skimviewer.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dukesmith0/skimviewer" />
+
+    <Property Id="OTHER_INSTALLER">
+      <RegistrySearch Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{E27CCB11-5A57-4FC0-9A2E-8779AB6022B5}_is1" Name="UninstallString" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR NOT OTHER_INSTALLER" Message="SkimViewer was installed with SkimViewer-setup.exe. Update it with that one, or remove it first in Windows Settings, under Apps." />
+
+    <Feature Id="All">
+      <Files Directory="INSTALLFOLDER" Include="$(Dist)\**">
+        <Exclude Files="$(Dist)\skimviewer.exe" />
+      </Files>
+      <Component Directory="INSTALLFOLDER">
+        <File Id="App" Source="$(Dist)\skimviewer.exe" />
+        <Shortcut Name="SkimViewer" Directory="ProgramMenuFolder" />
+      </Component>
+      <Component Directory="INSTALLFOLDER" Condition="DESKTOP">
+        <RegistryValue Root="HKCU" Key="Software\SkimViewer setup" Name="Desktop" Value="1" Type="integer" KeyPath="yes" />
+        <Shortcut Name="SkimViewer" Directory="DesktopFolder" Target="[#App]" />
+      </Component>
+    </Feature>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Name="Programs"><Directory Id="INSTALLFOLDER" Name="SkimViewer" /></Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- What is ticked. An update shows what is on now. The first time, no type is ticked: an MSI only sees the registry,
+         and cannot tell reliably whether another program opens these files. -->
+    <?foreach Type in STEP;STP;STL?>
+      <Property Id="NOW_$(Type)"><RegistrySearch Root="HKCU" Key="Software\SkimViewer\Capabilities\FileAssociations" Name=".$(Type)" Type="raw" /></Property>
+      <SetProperty Action="Tick$(Type)" Id="$(Type)" Value="$(Type)" After="AppSearch" Sequence="first" Condition="NOT Installed AND NOT OPTIONS AND NOW_$(Type)" />
+    <?endforeach?>
+    <Property Id="NOW_THUMBNAILS"><RegistrySearch Root="HKCU" Key="Software\Classes\CLSID\{56E19C19-E431-45F8-A846-761EAC2D0D19}\InprocServer32" Type="raw" /></Property>
+    <SetProperty Action="TickThumbnails" Id="THUMBNAILS" Value="thumbnails" After="AppSearch" Sequence="first" Condition="NOT Installed AND NOT OPTIONS AND NOW_THUMBNAILS ~&gt;&lt; &quot;\Programs\SkimViewer\&quot;" />
+    <Property Id="NOW_PATH"><RegistrySearch Root="HKCU" Key="Environment" Name="Path" Type="raw" /></Property>
+    <SetProperty Action="TickCommand" Id="COMMAND" Value="command" After="AppSearch" Sequence="first"
+      Condition="NOT Installed AND NOT OPTIONS AND (NOT WIX_UPGRADE_DETECTED OR NOW_PATH ~&gt;&lt; &quot;\Programs\SkimViewer;&quot; OR NOW_PATH ~&gt;&gt; &quot;\Programs\SkimViewer&quot;)" />
+    <Property Id="NOW_DESKTOP"><RegistrySearch Root="HKCU" Key="Software\SkimViewer setup" Name="Desktop" Type="raw" /></Property>
+    <SetProperty Action="TickDesktop" Id="DESKTOP" Value="1" After="AppSearch" Sequence="first" Condition="NOT Installed AND NOW_DESKTOP" />
+
+    <!-- skimviewer.exe tells Windows about itself, as with the other installer, and as Preferences does. -->
+    <CustomAction Id="Register" FileRef="App" ExeCommand="--register [OPTIONS] [STEP] [STP] [STL] [THUMBNAILS] [COMMAND]" Execute="deferred" Return="ignore" />
+    <!-- By its path: with FileRef, Windows stops the removal if its own record of that file is damaged. -->
+    <CustomAction Id="Unregister" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]skimviewer.exe&quot; --register" Execute="deferred" Return="ignore" />
+    <CustomAction Id="Start" FileRef="App" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="Register" Before="InstallFinalize" Condition="NOT Installed" />
+      <Custom Action="Unregister" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <ui:WixUI Id="WixUI_Common" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(Pictures)\dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(Pictures)\banner.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start SkimViewer" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Dialog Id="Options" Width="370" Height="270" Title="SkimViewer Setup">
+        <Control Id="Bitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="234" TabSkip="no" Text="WixUI_Bmp_Dialog" />
+        <Control Id="Title" Type="Text" X="135" Y="14" Width="220" Height="20" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Bigger}Install SkimViewer" />
+        <Control Id="Types" Type="Text" X="135" Y="46" Width="220" Height="12" Transparent="yes" NoPrefix="yes" Text="Make SkimViewer the default for:" />
+        <Control Id="Step" Type="CheckBox" X="135" Y="60" Width="50" Height="14" Property="STEP" CheckBoxValue="STEP" Text=".step" />
+        <Control Id="Stp" Type="CheckBox" X="195" Y="60" Width="50" Height="14" Property="STP" CheckBoxValue="STP" Text=".stp" />
+        <Control Id="Stl" Type="CheckBox" X="255" Y="60" Width="50" Height="14" Property="STL" CheckBoxValue="STL" Text=".stl" />
+        <Control Id="Also" Type="Text" X="135" Y="102" Width="220" Height="12" Transparent="yes" NoPrefix="yes" Text="Also:" />
+        <Control Id="Thumbnails" Type="CheckBox" X="135" Y="116" Width="220" Height="14" Property="THUMBNAILS" CheckBoxValue="thumbnails" Text="Pictures of models in Explorer" />
+        <Control Id="Command" Type="CheckBox" X="135" Y="132" Width="220" Height="14" Property="COMMAND" CheckBoxValue="command" Text="The command skimview for terminals and scripts" />
+        <Control Id="Desktop" Type="CheckBox" X="135" Y="148" Width="220" Height="14" Property="DESKTOP" CheckBoxValue="1" Text="Shortcut on the desktop" />
+        <Control Id="Later" Type="Text" X="135" Y="180" Width="220" Height="24" Transparent="yes" NoPrefix="yes" Text="All of this can be changed later in SkimViewer, under Preferences." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Install">
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="If another program still opens the types that you ticked, only you can change that: Windows Settings, Apps, Default apps, SkimViewer." Condition="STEP OR STP OR STL" />
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="Options" Before="ProgressDlg" Condition="NOT Installed" />
+      </InstallUISequence>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="Start" Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
+    </UI>
+  </Package>
+</Wix>

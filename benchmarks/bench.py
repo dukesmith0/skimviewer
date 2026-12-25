@@ -134,7 +134,7 @@ def main():
 
 
 def table(path):
-    """`bench.py show [file]`: print a report as a Markdown table, for docs/perf.md."""
+    """`bench.py show [file]`: print a report as a Markdown table, for docs/BENCHMARKS.md."""
     report = json.loads(Path(path).read_text(encoding="utf-8"))
     print(f"Commit {report['commit']}, {report['started'][:10]}{'' if report['finished'] else ', STILL RUNNING'}\n")
     columns = {"parse_ms": "Parse", "build_ms": "Build", "first_image_ms": "All bodies", "total_ms": "Everything", "wall_ms": "Whole program"}

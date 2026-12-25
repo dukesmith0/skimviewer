@@ -1,13 +1,188 @@
-# Measured performance
+# Benchmarks
 
-Newest first. Times are in ms, as median / 95th percentile. A faster run that loses faces counts as a failure, so failed faces are always shown.
+Every number about SkimViewer: against its targets, against other programs, and what it cannot do. Measured on one PC, and all of it can be repeated.
 
-- PC: AMD Ryzen 9 7940HS (8 cores, 16 threads), Radeon 780M with driver 32.0.32031.5009, 32 GB, Windows 11 Home build 26300, mains power, "Balanced" power plan
-- Release build, 10 runs, a new process for every run, file already in Windows' file cache. The variants take turns, so that a slow moment hits all of them
+**State on 2026-12-24:** Ottogeo's answers are compared, with the tokens they need, and the thumbnails of PowerToys. No viewer is. Until that table is filled, this page does not say that we open files faster than anybody.
+
+## In short
+
+- **A model opened before is on screen in 0.17 to 0.18 s**, from launch, also an assembly with 5,744 faces
+- **The window is there after about 0.06 s**
+- **An STL file with 950,000 triangles is on screen 0.22 s after launch**, and one with 9.5 million after 1.2 s
+- **An AI gets a picture in 15 to 42 ms** once the model is loaded, also with 10,000 bodies
+- **An AI answers 20 of 20 questions about a model right with our server**, for each of our seven tools and in each of three sessions. With one picture of 512 px instead it gets 3 to 12
+- **10,000 placed screws load in 0.45 s.** With OCCT's own way of reading the structure it was 22 s
+- **A lost face is never kept quiet.** Every load counts the faces that could not be shown. In the 39 real files that is 8 of 4,123 faces in `KR600`, all under 1.6 mm, and none in the other 38
+- **Every measured number says how far to trust it**: exact, sampled, or recognized from a spline
+- **No network.** Tests check that nothing opens a connection
+- **Explorer thumbnails of STEP files**, in 0.07 s for a small part and 1.9 s for `KR600`. PowerToys makes none for STEP
+
+## Against our own targets
+
+Median, then the slowest. Release build, with other programs running. A target is a goal to try for. The real failure would be another program that does the same faster and at least as well, or answers that get worse to gain speed.
+
+| What | Target | Measured (median, slowest) | |
+|---|---|---|---|
+| Window visible after launch | under 100 ms | 57 to 64 ms, 81 ms. The very first start after a build took 125 ms, while Windows looked through the new program | met |
+| Reopen a cached file in the app | under 200 ms | `as1` 166 ms, `KR600` 170 ms, `RC_Buggy` 180 ms, 194 ms | met |
+| CLI render of a cached file | under 300 ms | 158 to 250 ms | met |
+| Large assembly, first visible geometry | under 1 s where reading allows | The first body leaves the kernel after 0.78 s (`KR600`) and 0.95 s (`RC_Buggy`), a quick version of all of them 0.1 s later. One run in twenty takes 1.1 to 1.3 s. It was 1.07 and 1.35 s before mimalloc | met, except for the slowest runs |
+| Typical single part, first complete picture | under 1 s | `11752`, 1,018 faces, leaves the kernel after 0.67 s, one run in twenty after 0.77 s. `as1` after 0.16 s | met, without the start of the app |
+| MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
+| Turning, moving and zooming | 60 pictures a second, 16.7 ms each | 2.4 to 3.3 ms, with 10,000 bodies 10.2 ms | met |
+| Dragging a section | the same | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
+| First picture of an STL file, from launch: under 250,000 triangles | under 150 ms | 158 to 171 ms, 183 ms | **missed** by 8 to 21 ms |
+| The same with 950,000 triangles | under 300 ms | 216 ms, 220 ms | met |
+| The same with 9.5 million triangles | under 2 s | 1.15 to 1.23 s, 1.24 s | met |
+| Reopen an STL file | under 200 ms | the same as the first time, because it is not cached | met for the three files under 250,000 triangles. **Missed** by 2 ms at 807,000 (`nasa_vesta`), by 16 ms at 950,000, and by a second at 9.5 million |
+| Processor use when nothing happens | none | 0.0 % | met |
+| Lengths | 1e-6 mm | plane, cylinder, circle and trimmed faces match | met |
+
+## Against other programs
+
+### STL thumbnails: PowerToys 0.97.2
+
+**SkimViewer is 9 to 24 times faster** on all five files that were tried. Windows asked both for 256 pixels, taking turns, with a new copy of the file for every picture. The copies had made-up endings, one for each program, so that nobody else could answer. ms, median of three rounds after one to warm up, slowest in brackets.
+
+| File | Triangles | SkimViewer | PowerToys |
+|---|---|---|---|
+| voron_filter_housing | 44,000 | 54 (55) | 934 (969) |
+| prusa_motor_holder | 2,800 | 82 (85) | 726 (737) |
+| 3dbenchy | 226,000 | 95 (110) | 2254 (2265) |
+| nasa_rover_simplified | 385,000 | 133 (140) | 3170 (3201) |
+| nasa_vesta | 807,000 | 253 (260) | 5557 (5855) |
+
+PowerToys makes none for STEP files. Files over 100 MB keep their icon with SkimViewer.
+
+### Answers for an AI: Ottogeo 0.10.1
+
+**20 questions for each tool.** An AI (Claude Haiku 5.5) answers 20 questions with known answers about the generated models, in one session. Three of them cannot be answered from the file. It has either our MCP server, or Ottogeo 0.10.1, or one picture of 512 px for each model. Three sessions for each. Tokens and seconds are the median. "New" tokens are those that are not in the cache of the AI's provider, "read" is everything it got to see over all turns. Up to four sessions ran side by side, so the seconds are only good for a rough comparison.
+
+| Tool | | Right, of 20 | Tokens new | read | written | Seconds |
+|---|---|---|---|---|---|---|
+| `inspect` | **SkimViewer** | **20, 20, 20** | 15,263 | 32,623 | 3,750 | 16 |
+| | Ottogeo | 17, 17, 18 | 12,888 | 57,737 | 4,557 | 21 |
+| | picture | 5, 5, 5 | 6,159 | 9,529 | 2,767 | 13 |
+| `find` | **SkimViewer** | **20, 20, 20** | 13,795 | 63,930 | 6,195 | 31 |
+| | Ottogeo | 20, 20, 20 | 26,382 | 69,238 | 11,239 | 53 |
+| | picture | 7, 7, 7 | 3,797 | 7,219 | 2,315 | 13 |
+| `measure` | **SkimViewer** | **20, 20, 20** | 17,299 | 58,107 | 6,640 | 27 |
+| | Ottogeo | 20, 20, 20 | 41,624 | 113,256 | 12,373 | 54 |
+| | picture | 3, 3, 3 | 6,678 | 10,185 | 1,670 | 8 |
+| `section` | **SkimViewer** | **20, 20, 20** | 12,154 | 47,755 | 4,163 | 18 |
+| | Ottogeo | 20, 20, 20 | 35,368 | 123,655 | 21,741 | 94 |
+| | picture | 3, 3, 3 | 5,244 | 8,761 | 1,425 | 9 |
+| `check` | **SkimViewer** | **20, 20, 20** | 11,265 | 46,876 | 4,238 | 19 |
+| | Ottogeo | 20, 20, 19 | 25,591 | 125,095 | 9,085 | 41 |
+| | picture | 3, 3, 3 | 5,880 | 9,527 | 1,706 | 9 |
+| `render` | **SkimViewer** | **20, 20, 20** | 17,625 | 93,481 | 7,915 | 38 |
+| | Ottogeo | 15, 14, 14 | 19,347 | 59,675 | 9,362 | 43 |
+| | picture | 11, 12, 12 | 4,807 | 8,360 | 5,324 | 28 |
+| `diff` | **SkimViewer** | **20, 20, 20** | 11,412 | 46,000 | 4,050 | 20 |
+| | Ottogeo | 19, 19, 19 | 26,684 | 104,711 | 6,988 | 35 |
+| | picture | 8, 5, 8 | 3,419 | 7,063 | 2,291 | 13 |
+
+- **Every tool stays**: each one is far more accurate than the picture
+- **"Not available" was right in all 63 sessions.** No way made an AI invent a material, a tolerance or a name
+- **Limits of this test:** we wrote the questions, about small models that we made ourselves, for the seven tools that we have. The `render` questions ask about colors and places, which Ottogeo has no tool for. Its strength, tolerances stored in the file, is not asked about, because these models have none
+- **An earlier version got 15 and then 20 of 20 for `render`, and 19 and 20 for `diff`.** The colors were hard to find, and "Author" passed for a person's name. Both are changed
+- To repeat, since 2026-12-24 from the repository `skimviewer-ai`: `python tests/questions.py SKIMVIEW.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
+
+Single answers, theirs from `docs/OTTOGEO-REPORT.md` and ours from our tests:
+
+| Question | Right answer | Ottogeo | SkimViewer |
+|---|---|---|---|
+| Size of a ring, `torus` | 50 x 50 x 10 mm | 54.1 mm wide | right |
+| Size of `KR600` | 2517 x 1303 x 2941 mm, by our own calculation | 5652 x 5650 x 3798 mm | see left |
+| Bodies in `KR600` | 60, the file lists 60 solids | 61 | right |
+| Distance between trimmed faces | known | right, 8 of 8 | right, and also gives the closest points and the angle |
+| Volume, area and validity of a whole model | known | volume right on simple solids, 0.86 % off on `spline_cylinder` | volume right to 0.000014 % on `spline_cylinder`, area to 0.000017 %. No check for validity |
+| Tolerances written in the file (PMI) | known for 4 NIST files | right on 3 of 4, and does not say what is missing on the fourth | **does not read them**, and says so |
+| Differences between two files | known | finds them | finds them, and says what each part and face was and is |
+| Pictures | | none | yes |
+
+**Tokens.** One answer to "what is in this file", counted with `o200k_base`, which is only an estimate for Claude. Theirs is counted once, although their server sends each answer twice. The answers do not hold the same. Both have volume and area. Ours also has the largest parts with name, size and color, the faces by type, the radii, and how many holes, fillets, chamfers and pockets there are.
+
+| Model | Bodies | Ottogeo | SkimViewer | SkimViewer before Step 6a |
+|---|---|---|---|---|
+| `block` | 1 | 348 | **233** | 295 |
+| `torus` | 1 | 374 | **242** | 336 |
+| `spline_cylinder` | 1 | 374 | **290** | 377 |
+| `nested_assembly_colors` | 6 | 395 | **330** | 914 |
+| `as1-oc-214` | 18 | 486 | **458** | 3,070 |
+| `KR600` | 60 | **382** | 656 | 9,365 |
+| `RC_Buggy` | 211 | 3,663 | **643** | 12,024 |
+| `screws_10000` | 10,000 | 59,371 | **332** | 6,709 |
+| The list of tools, once per session | | 3,234 | **2,632** for 7 tools | 1,257 for 4 |
+
+Ottogeo is shorter for `KR600`, but the size it gives there is wrong, see above.
+
+### MCP server or CLI with a skill?
+
+Four questions about `features.step` in one session of Claude Code (Haiku), three sessions each: volume, holes with their diameters, longest side, material. The last one cannot be answered from the file.
+
+| | Right | Turns | Seconds | Dollars for a session |
+|---|---|---|---|---|
+| MCP plugin | 12 of 12 | 3 | 6.4 to 6.5 | 0.020 |
+| CLI with the skill | 12 of 12 | 5 | 8.4 to 9.6 | 0.019 |
+
+- **No reason to prefer one for its cost.** This is one easy set of questions, and the sessions ran side by side, so the seconds are rough
+- **The skill depends on the command being found.** In a first try the shell did not find `skimview`. Only 1 of the 12 answers was right, a "not stated", and the sessions took 23 to 29 s. The skill now names the folder of the installer as well
+
+### Still to be measured
+
+This comes after Step 7, when our own program is complete.
+
+| Compared with | On | State |
+|---|---|---|
+| Ottogeo 0.10.1 | Questions about real files, and about tolerances, which we cannot answer | done for our own models, see above |
+| [F3D](https://github.com/f3d-app/f3d) 4.0.1 | STEP and STL: launch to finished picture, and the picture itself | downloaded |
+| [Foxtrot](https://github.com/Formlabs/foxtrot), commit `69fb376` | STEP: the same, and its volumes, because its own README says that it fails on some surfaces | to be built |
+| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture. Its thumbnails too, if they can be tried without installing them for all users | downloaded |
+
+## Limitations
+
+- **A cut through many round bodies takes long** in the CLI and over MCP: 1.7 s for `RC_Buggy`, 2.9 s for 1,000 different bodies. Everything else that is asked about a loaded model takes less than 0.15 s
+- **Names for holes, fillets, chamfers and pockets come from rules** and are marked as inferred. What no rule fits is "unknown", such as slots, bosses and bent sheet metal. Smooth waves count as fillets, such as the ribs of a hose
+- **Windows only**
+- **An open STL has no volume**, such as a scan with gaps, and neither has one with a part that is inside out. Nothing is repaired or guessed. The area is still there, and the answer says why the volume is missing
+- **STL files have no faces here**, so no radii, holes or flat areas are recognized on them. Points, corners and distances can be measured. Whether a mesh has holes is only checked on request
+- **A very large STL file needs much memory**: 2.0 GB for 9.5 million triangles and 0.34 GB for 950,000. If there is not enough, it says so and does not open
+- **A new large file takes about a second** until its first body: 0.78 s for `KR600` and 0.95 s for `RC_Buggy`, and 1.1 to 1.3 s in one run of twenty. Everything is there after 3.1 and 3.7 s
+- **`plate_5000_holes` does not finish.** A time limit stops it cleanly, and it gets no thumbnail. Ottogeo did not finish it within 2 minutes either
+- **8 faces of `KR600` cannot be shown,** all under 1.6 mm
+- **10,000 bodies cut by a section** are slower than 60 pictures a second. So is an MCP picture of 10,000 bodies with face labels: 60 ms instead of 50. It was 560 ms, before text sizes were remembered and free places looked up in a grid
+- **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The area and volume of the whole body are not affected
+- **Tolerances and other notes in a STEP file (PMI) are not read.** Ottogeo reads them, although not all: 23 of 33 on one NIST part
+- **`diff` compares each part in its own coordinates.** If an edit moves the part's own origin, all of its faces look different
+- **The first `inspect` of a large new file takes up to 7.4 s** (`KR600`), about 4 s of it for exact volumes and areas. It is kept with the cached model
+- **Small STL files miss their target of 150 ms by 8 to 21 ms.** Most of the time is the graphics driver starting
+- **A body that the file hides comes at the very end.** Who shows it while the file still loads waits longer for it
+- **A face that could only be converted with coarser triangles** can be up to 10 times further off than `check` assumes, but only in the size of a turned body or a distance marked "sampled". Nothing marks such a face yet
+- **Two of the kernel's 67 DLLs link to Windows' socket library:** `TKernel`, which can ask for the computer's name, and `raw`, part of a picture library that we do not use. Nothing opens a connection, which is tested
+- **Screen readers get nothing from the app,** because egui's support for them (accesskit) was left out
+- **Two volumes are only good to about 1e-4,** and are marked "sampled": `Ventilator` and `nist_ctc_02_asme1_ap203`
+
+## How it is measured
+
+- **PC:** AMD Ryzen 9 7940HS (8 cores, 16 threads), Radeon 780M with driver 32.0.32031.5009, 32 GB, Windows 11 Home build 26300, mains power, "Balanced" power plan
+- **Release build, 10 runs, a new process for every run,** unless a table says otherwise. The file is already in Windows' file cache. Variants take turns, so that a slow moment hits all of them. Nothing else runs during a timing
+- **Times are in ms,** as median / 95th percentile, unless a table says otherwise. Budgets fail the local benchmark on a miss
+- **Faster with missing faces is a failure,** so failed faces are always shown
+- **First load, a file from the cache, and a warm MCP server are separate rows,** because we keep a cache and others may not
+- **Viewers:** `benchmarks/viewers.py` starts every program with a file and watches its window from the outside, until the finished picture is there. It keeps the last picture of each, because a viewer that leaves faces out has not won
+- **Where another tool is better, this page says so**
+- **A new table names its date or commit,** and the PC if it is another one
+- **To repeat a load timing:** `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`
+
+Words in the tables:
+
 - **Parse**: OCCT reads the text. **Build**: it makes the shapes. **All bodies**: every body can be shown, coarse where that is quicker. **Everything**: fine meshes and exact tables too. **Whole program**: from start to exit
 - **Noisy**: other programs used more than 3 processor cores on average. Such a line cannot settle a question about speed. Very small models are nearly always marked, because starting a process is most of what they do
 
-To repeat: `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`.
+# All timings
+
+Newest first. An idea that lost is here too, so that nobody tries it again.
 
 ## Step 6b: Explorer thumbnails (2026-12-24)
 
@@ -49,67 +224,11 @@ One picture of 256 pixels, median of 5 runs, slowest in brackets. The kernel run
 
 Windows keeps the pictures, for each size on its own.
 
-**Against PowerToys 0.97.2** on STL files, both asked by Windows for 256 pixels, with a new copy of the file for every picture, taking turns. Median of three rounds after one to warm up, slowest in brackets:
-
-| File | Triangles | SkimViewer | PowerToys |
-|---|---|---|---|
-| voron_filter_housing | 44,000 | 54 (55) | 934 (969) |
-| prusa_motor_holder | 2,800 | 82 (85) | 726 (737) |
-| 3dbenchy | 226,000 | 95 (110) | 2254 (2265) |
-| nasa_rover_simplified | 385,000 | 133 (140) | 3170 (3201) |
-| nasa_vesta | 807,000 | 253 (260) | 5557 (5855) |
-
 Ideas that lost:
 
 - **The very first version of each body, before the repair** (0.8 s instead of 1.6 s for `KR600`): 1,952 of 4,123 faces are missing. The robot had no arm, and `RC_Buggy` looked like a skeleton
 - **Always 256 pixels, so that Windows can make the small ones itself:** it asks again for the larger size anyway. 25.1 instead of 23.9 s
 - `--coarse 0.02` saves nothing, and no first version at all (`--threads 256`) is slower
-
-## Step 6a: 20 questions for each tool (2026-12-24)
-
-An AI (Claude Haiku 5.5) answers 20 questions with known answers about the generated models, in one session. Three of them cannot be answered from the file. It has either our MCP server, or Ottogeo 0.10.1, or one picture of 512 px for each model. Three sessions for each. Tokens and seconds are the median. "New" tokens are those that are not in the cache of the AI's provider, "read" is everything it got to see over all turns. Up to four sessions ran side by side, so the seconds are only good for a rough comparison.
-
-| Tool | | Right, of 20 | Tokens new | read | written | Seconds |
-|---|---|---|---|---|---|---|
-| `inspect` | **SkimViewer** | **20, 20, 20** | 15,263 | 32,623 | 3,750 | 16 |
-| | Ottogeo | 17, 17, 18 | 12,888 | 57,737 | 4,557 | 21 |
-| | picture | 5, 5, 5 | 6,159 | 9,529 | 2,767 | 13 |
-| `find` | **SkimViewer** | **20, 20, 20** | 13,795 | 63,930 | 6,195 | 31 |
-| | Ottogeo | 20, 20, 20 | 26,382 | 69,238 | 11,239 | 53 |
-| | picture | 7, 7, 7 | 3,797 | 7,219 | 2,315 | 13 |
-| `measure` | **SkimViewer** | **20, 20, 20** | 17,299 | 58,107 | 6,640 | 27 |
-| | Ottogeo | 20, 20, 20 | 41,624 | 113,256 | 12,373 | 54 |
-| | picture | 3, 3, 3 | 6,678 | 10,185 | 1,670 | 8 |
-| `section` | **SkimViewer** | **20, 20, 20** | 12,154 | 47,755 | 4,163 | 18 |
-| | Ottogeo | 20, 20, 20 | 35,368 | 123,655 | 21,741 | 94 |
-| | picture | 3, 3, 3 | 5,244 | 8,761 | 1,425 | 9 |
-| `check` | **SkimViewer** | **20, 20, 20** | 11,265 | 46,876 | 4,238 | 19 |
-| | Ottogeo | 20, 20, 19 | 25,591 | 125,095 | 9,085 | 41 |
-| | picture | 3, 3, 3 | 5,880 | 9,527 | 1,706 | 9 |
-| `render` | **SkimViewer** | **20, 20, 20** | 17,625 | 93,481 | 7,915 | 38 |
-| | Ottogeo | 15, 14, 14 | 19,347 | 59,675 | 9,362 | 43 |
-| | picture | 11, 12, 12 | 4,807 | 8,360 | 5,324 | 28 |
-| `diff` | **SkimViewer** | **20, 20, 20** | 11,412 | 46,000 | 4,050 | 20 |
-| | Ottogeo | 19, 19, 19 | 26,684 | 104,711 | 6,988 | 35 |
-| | picture | 8, 5, 8 | 3,419 | 7,063 | 2,291 | 13 |
-
-- **Every tool stays**: each one is far more accurate than the picture
-- **"Not available" was right in all 63 sessions.** No way made an AI invent a material, a tolerance or a name
-- **Limits of this test:** we wrote the questions, about small models that we made ourselves, for the seven tools that we have. The `render` questions ask about colors and places, which Ottogeo has no tool for. Its strength, tolerances stored in the file, is not asked about, because these models have none
-- **An earlier version got 15 and then 20 of 20 for `render`, and 19 and 20 for `diff`.** The colors were hard to find, and "Author" passed for a person's name. Both are changed
-- To repeat, since 2026-12-24 from the repository `skimviewer-ai`: `python tests/questions.py SKIMVIEW.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
-
-### MCP server or CLI with a skill? (2026-12-24)
-
-Four questions about `features.step` in one session of Claude Code (Haiku), three sessions each: volume, holes with their diameters, longest side, material. The last one cannot be answered from the file.
-
-| | Right | Turns | Seconds | Dollars for a session |
-|---|---|---|---|---|
-| MCP plugin | 12 of 12 | 3 | 6.4 to 6.5 | 0.020 |
-| CLI with the skill | 12 of 12 | 5 | 8.4 to 9.6 | 0.019 |
-
-- **No reason to prefer one for its cost.** This is one easy set of questions, and the sessions ran side by side, so the seconds are rough
-- **The skill depends on the command being found.** In a first try the shell did not find `skimview`. Only 1 of the 12 answers was right, a "not stated", and the sessions took 23 to 29 s. The skill now names the folder of the installer as well
 
 ## Step 6a: names for holes, fillets, chamfers and pockets (2026-12-24)
 
@@ -148,7 +267,7 @@ Whole program of the CLI from start to exit, model and volumes already in the ca
 
 - **`section` is the slow one**, because the kernel starts, reads the exact shapes and works out the outline of every round body. `as1` across z cuts only flat walls and needs no kernel. If only flat walls are cut, the triangles give the exact answer
 - **The first `inspect` of a new file** also loads it and works out all volumes: 7.4 s for `KR600`, 6.4 s for `RC_Buggy`, 4.6 s for the 1,000 bodies, 1.5 s for `Ventilator`
-- **Length of the answers:** `inspect` has 0.6 to 1.8 KB for every file, also for 10,000 bodies. The target is 2 KB. In tokens see `docs/benchmarks.md`
+- **Length of the answers:** `inspect` has 0.6 to 1.8 KB for every file, also for 10,000 bodies. The target is 2 KB. In tokens see above
 - **Naming holes, fillets and so on** takes 20 to 23 ms for the 1,018 faces of `11752`, 11 to 18 ms for the 4,123 and 5,744 faces of `KR600` and `RC_Buggy`, 1 to 12 ms for the NIST parts. It is part of the times above
 - This run found that `diff` of `KR600` with itself named 3 changed bodies: those with faces that cannot be shown. Fixed, and tested
 
@@ -460,3 +579,33 @@ The 32 NIST parts that opened at the time: light takes 10.4 s for all of them an
 | trimmed_distance.step | light | 6 / 7 | 2 / 2 | 17 / 19 | 17 / 19 | 51 / 162 | 0 of 12 | 38 | noisy |
 | trimmed_distance.step | full | 6 / 7 | 2 / 2 | 18 / 19 | 18 / 19 | 52 / 56 | 0 of 12 | 40 | noisy |
 | trimmed_distance.step | stream | 6 / 6 | 1 / 2 | 16 / 18 | 19 / 21 | 54 / 57 | 0 of 12 | 40 | noisy |
+
+## Before Step 0: the first try, on Linux
+
+OCCT 8.0.2 on a slow 2-core 2.1 GHz Linux server. Times are approximate, in ms. "First image" is parse + build + coarse mesh. Use the ratios, not the absolute values.
+
+| File | Repair | Parse | Build | Coarse mesh | First image | Faces lost |
+|---|---|---|---|---|---|---|
+| 1 body, 1.5 MB, 1,018 faces | full | 85 | 626 | 175 | 900 | 0 |
+| | light | 86 | 500 | 180 | 770 | 0 |
+| | off | 83 | 37 | 108 | 227 | 566 |
+| 1 body, 2.2 MB, 305 faces | full | 90 | 395 | 56 | 540 | 0 |
+| | light | 90 | 320 | 60 | 470 | 0 |
+| | off | 88 | 22 | 9 | 119 | 295 |
+| 61 bodies, 12 MB, 4,123 faces | full | 564 | 3,380 | 590 | 4,540 | 10 |
+| | off | 556 | 260 | 357 | 1,175 | 1,951 |
+| 211 bodies (91 unique), 14.6 MB, 5,744 faces | full | 743 | 7,900 | 1,090 | 9,750 | 2 |
+| | light | 760 | 4,040 | 1,050 | 5,850 | 2 |
+| | off | 747 | 300 | 391 | 1,440 | 4,070 |
+
+The file with 61 bodies is `KR600`. It lists 60 solids, and 60 is what we show now.
+
+Reading a flat file of the finished mesh back took under 4 ms every time (up to 8 MB, already in the OS file cache).
+
+The hard cases, on the same server:
+
+| File | Result | Meaning |
+|---|---|---|
+| `screws_10000`: one 12-face part placed 10,000 times | 22 s, of which 21 s is "build". Turning repair off barely helped | OCCT spends the time on the assembly structure, not geometry. Real assemblies full of fasteners will hit this. Solved in Step 0: we read the structure ourselves, and it takes 0.45 s |
+| `bodies_1000_unique` | 4.9 s to first image | A fair streaming test |
+| `plate_5000_holes`: 5,000 holes in one face | Did not finish in 45 s with light repair. With repair off, it did not finish either and probably ran out of memory (7 GB machine) | Extreme on purpose. The kernel process limits must stop it cleanly. Making it fast is a bonus and must not block other work |

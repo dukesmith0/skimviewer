@@ -1,0 +1,61 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/skimviewer-icons/svg/logo-dark-background.svg">
+    <img src="assets/skimviewer-icons/svg/logo-light-background.svg" alt="SkimViewer" width="420">
+  </picture>
+</p>
+
+**A fast viewer for STEP and STL files on Windows, for people and for AI assistants.** One engine, three ways in: an app, a command line and an MCP server.
+
+## What it does
+
+- **Opens** `.step`, `.stp` and `.stl`, shows parts while the rest still loads, and opens them in a fifth of a second the next time
+- **Measures** on the exact geometry: lengths, radii, areas, distances, angles. Every number says how far to trust it
+- **Cuts** along any plane, with every part filled and hatched
+- **Says what it cannot show.** Faces that fail to convert are counted and listed, never left out quietly
+- **Shows small pictures of models in Explorer,** if you switch that on
+- **Exports** STL and PNG
+- **Works offline.** It makes no network connection of any kind
+
+[Benchmarks](docs/BENCHMARKS.md) has all measurements, how they were made, what SkimViewer cannot do, and how it compares with other programs.
+
+## Install
+
+There is no release yet. Until then, [build it yourself](#build-it-yourself). It is made for Windows 10 (22H2) and 11, 64 bit, and was tested on Windows 11.
+
+## Command line
+
+```
+skimview open    bracket.step
+skimview inspect bracket.step
+skimview measure bracket.step b1.f3 b1.f8
+skimview render  bracket.step -o bracket.png --view iso
+skimview export  bracket.step -o bracket.stl
+```
+
+`skimview help` lists everything. Add `--json` for scripts.
+
+## For AI assistants
+
+`skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow and writes nothing. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
+
+## Planned
+
+- An installer
+- `.obj` and `.3mf` files. They do not open yet
+
+## Build it yourself
+
+You need Rust, the MSVC build tools, [just](https://github.com/casey/just) and [Miniforge](https://conda-forge.org/download/). `just setup` needs the network once, everything after that works offline.
+
+```
+just setup
+just build
+just test
+```
+
+The programs are then in `target/release`.
+
+## License
+
+[MIT](LICENSE). The STEP reader is [Open CASCADE Technology](https://github.com/Open-Cascade-SAS/OCCT) (LGPL-2.1), used as separate DLLs.

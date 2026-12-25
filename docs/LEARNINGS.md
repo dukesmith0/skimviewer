@@ -1,6 +1,6 @@
 # Learnings
 
-What surprised us in this project, and would cost time to find out again. Measured on the owner's PC unless it says otherwise. Decisions are in `STATUS.md`, timings in `perf.md`.
+What surprised us in this project, and would cost time to find out again. Measured on the owner's PC unless it says otherwise. Decisions are in `DESIGN.md`, numbers in `BENCHMARKS.md`.
 
 **Adding to it:** one line for each, with the number or the file that shows it. Leave out what the documentation of a library already says clearly.
 
@@ -13,11 +13,9 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Threads help if no two of them work on bodies that share geometry.** `KR600` went from 5.2 to 1.8 s with 8 threads. On Linux, threads were no faster on 2 cores, and about 2x slower in another test. The Windows segment heap is on too, and how much it adds is not measured yet
 - **Threads wait for each other when they ask for memory.** mimalloc instead of Windows' own memory management brought the first body of `KR600` from 1074 to 780 ms, for 14 MB more. The results are the same to the byte
 - **Measure again after a bottleneck is gone.** More threads than cores gained nothing before mimalloc. With it, 16 instead of 8 on 8 cores finish `RC_Buggy` in 3.7 instead of 4.4 s
-- **The window title is no sign that a new file is loaded.** It comes with the tree, before any body. A timing that waited for it closed every window at "0 of 60 bodies", and the owner saw it first. The file in the cache folder is the sign
-- **Starting a program is what makes a test slow.** `links_must_stay_in_the_folder` ran `cmd` three times and once took 209 of its 200 ms. One `cmd` for all three links: 91 instead of 148 ms
 - **The number of threads never changes the result.** 1, 2, 4 and 16 threads, and 16 threads on a single processor, gave the same bytes for five large files. One processor takes 10 s for `KR600` instead of 3
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
-- **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces
+- **Areas can be 2.6 % off without a warning**, in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces (`measure_area` in `send.cpp`)
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
 - **A `BRepGProp_Domain` can be walked along once.** The volume used it up, and the area with the same one was 0, without an error. Give each calculation its own (`masses` in `exact.cpp`)
 - **A volume can be exact in every digit that is compared, and still be 2e-6 off.** On a cylinder with a slanted end, 1e-6 and 1e-9 gave the same 16 digits, because OCCT stores the slanted outline on the cylinder as an approximation
@@ -34,7 +32,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is gone after 0.14 s. The kernel had that, its stand-in in the tests did not, and a safety test failed
 - **Only looking at `\\server\share` sends the user's sign-in details to that server.** Check a path as text before touching the disk
 - **A memory-mapped file on a stick or network drive ends the program when the drive goes away.** Map only our own cache, and copy everything else
-- **`subprocess.run(["some/folder/x.exe"])` fails with "file not found"**, although the file is there. Windows starts no program by a relative path with `/`. Resolve it first
+- **`subprocess.run(["some/folder/x.exe"])` fails with "file not found"**, although the file is there, three times so far. Windows starts no program by a relative path with `/`. `os.path.abspath` first
 - **`command | tail || exit` never exits**, because only `tail` counts. A failed build went unnoticed, and the old kernel was compared with itself. Use `set -o pipefail`, and check that the two files to compare differ
 - **mimalloc ignores `_set_new_handler` and `_set_new_mode`.** Stopping at the memory limit needs `mi_register_error`
 - **The first start of a new program file is slow**, because Windows scans it: about half a second in tests. Start it once before timing
@@ -58,10 +56,9 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 - **The inside of a cut can be found by counting.** Every surface behind the plane flips one stencil bit, without a depth test. An odd count is inside. No geometry has to be calculated while dragging
 - **That only works for closed bodies, and a hash finds those in one pass.** XOR the hash of every triangle side: zero means closed
-- **Real CAD bodies are often open.** 8 of the 60 shapes in `KR600` are. Three of them have slits of only 0.03 mm, where a tiny face failed
+- **Real CAD bodies are often open.** 8 of the 60 shapes in `KR600` are. Three of them have slits of only 0.03 mm, where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and shows in a section because `b12` is open and not filled
 - **A plane exactly on a face flickers.** Moving it by a millionth of the model's size into the part that stays fixes that
 - **-0 is a trap.** `atan2` turns by 180° for -0, and equal points get different hashes. Adding 0 removes it
-
 - **A better order for the graphics card's vertex cache can be slower.** meshoptimizer halved the vertex work for `nasa_moon_tycho`, and the picture took 20 % longer, because of its step against overdraw. Measured by a research agent on one STL
 
 ## App window (egui 0.38.1)
@@ -85,7 +82,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 ## AI and MCP
 
-- **An assistant without its tools looks like a bad tool.** A wrong path kept Ottogeo's server from starting, and the session answered "not available" 20 times and scored 3 of 20. Check in the first line of the session that the server is connected (`benchmarks/questions.py`)
+- **An assistant without its tools looks like a bad tool.** A wrong path kept Ottogeo's server from starting, and the session answered "not available" 20 times and scored 3 of 20. Check in the first line of the session that the server is connected (`tests/questions.py` in `skimviewer-ai`)
 - **One session proves little.** The same program got 15 and then 20 of 20 for `render`. Ask three times, and read what the assistant did in the worse one: the colors were in the answers, but only in a list that nothing pointed to
 - **"Author" is not a name.** Open CASCADE writes it if nobody gives one, and an AI passed it on as the person who made the change
 - **Numbers with 15 digits are expensive.** Rounding to four places alone makes our `inspect` and `find_faces` answers 16 to 35 % shorter in tokens
@@ -99,15 +96,23 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **clap 4: a struct with the same name as the command it is flattened into stops the program at the start**, because both become a group of that name. `#[group(skip)]` on the struct
 - **Networking comes in through default features.** The transports of `rmcp` bring it, and `links` in `egui-winit` brings a browser launcher. `cargo deny` stops both
 
+## Building here
+
+- **`just kernel` fails while any `skimview-kernel.exe` is running**
+- **`target/kernel` holds the kernel of the branch that was built last.** Run `just kernel` after changing branches
+- **`cargo test --workspace` leaves out the kernel test** (`test = false` in `crates/core/Cargo.toml`). Only `just test-safety` runs it, or `--test kernel`
+- **A test program is locked while it runs,** so a build next to it fails with "access denied"
+- **A copied or moved `target/kernel/build` has the wrong paths.** Delete it, and CMake makes a new one
+
 ## Testing and measuring
 
-- **Tests that start programs should start them side by side.** Two tests started 9 and 10 of them one after the other and took 0.22 and 0.33 s of the 0.2 s limit, on `main` as well. Together they are inside it, with every check still there
+- **Tests that start programs should start them side by side.** Two tests started 9 and 10 of them one after the other and took 0.22 and 0.33 s of the 0.2 s limit, on `main` as well. Together they are inside it, with every check still there. One `cmd` for three links instead of three took 91 instead of 148 ms
+- **The window title is no sign that a new file is loaded.** It comes with the tree, before any body. A timing that waited for it closed every window at "0 of 60 bodies", and the owner saw it first. The file in the cache folder is the sign
 - **OCCT's shapes before the repair can lack half of the faces**, and still count as a body. Ask for `failed_faces()` before showing or timing an early version
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
-- **Python's `subprocess` on Windows does not find a program by a relative path with forward slashes.** "The system cannot find the file" although it is there, twice in one day. `os.path.abspath` first
 - **An expected value that was estimated is no expected value.** The test plate was said to have 44 faces and has 42. Count by hand from the construction, by type of face, before changing the number
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
-- **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output
+- **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, set `ROOT` to the main folder for the correctness check, and look for "skipped" in the output
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
 - **Only the program that made a file may delete it.** The kernel was told to delete a damaged cache file that it could not read. A test gives it a STEP file in that place, to see it refused, and `benchmarks/generated/block.step` was gone. Now the kernel only reads, and the cache, which knows its own files, deletes
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it

@@ -140,7 +140,7 @@ bool only_lines_and_circles(const TopoDS_Face& face) {
 
 // OCCT has a quick and a careful way, and neither says how good its answer is. Both are right for outlines of lines and
 // circles, but not always on a sphere. For others, each can be 2 % off, but then they do not agree. Only on free-form
-// surfaces they can be wrong together. See docs/perf.md.
+// surfaces they can be wrong together. See docs/BENCHMARKS.md.
 void measure_area(const TopoDS_Face& face, GeomAbs_SurfaceType type, FaceRecord& record) {
   const bool simple = only_lines_and_circles(face);
   const bool free_form = type == GeomAbs_BezierSurface || type == GeomAbs_BSplineSurface || type >= GeomAbs_OffsetSurface;

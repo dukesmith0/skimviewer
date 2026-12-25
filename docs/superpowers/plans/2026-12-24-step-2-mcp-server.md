@@ -71,4 +71,4 @@ The envelope is the exact box from the kernel, with its three sizes in mm writte
 
 ### Task 4: close the step
 
-- [ ] Full tests, code review, Ponytail review, `docs/perf.md` (repeat render in one session), `docs/STATUS.md`, merge, push
+- [ ] Full tests, code review, Ponytail review, `docs/BENCHMARKS.md` (repeat render in one session), `docs/HANDOFF.md`, merge, push

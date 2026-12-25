@@ -33,7 +33,7 @@ struct Row {
 }
 
 /// Two results that are nearer to each other than this fraction are both good: the careful one was always right to
-/// 2e-7 then, compared with a far more careful one. See docs/perf.md.
+/// 2e-7 then, compared with a far more careful one. See docs/BENCHMARKS.md.
 const AGREE: f64 = 1e-5;
 
 impl Mass {

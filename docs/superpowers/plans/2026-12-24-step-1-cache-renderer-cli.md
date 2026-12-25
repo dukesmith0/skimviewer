@@ -71,4 +71,4 @@
 
 ### Task 5: Close out
 
-- [ ] Kernel kill, crash, memory-limit and socket tests; `cargo deny`; full tests; reviews; `docs/perf.md`, `docs/STATUS.md`; merge and push
+- [ ] Kernel kill, crash, memory-limit and socket tests; `cargo deny`; full tests; reviews; `docs/BENCHMARKS.md`, `docs/HANDOFF.md`; merge and push

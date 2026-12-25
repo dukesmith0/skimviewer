@@ -8,7 +8,7 @@
 
 ## Built differently
 
-Measured or decided while building. `docs/STATUS.md` has the reasons, `docs/perf.md` the numbers.
+Measured or decided while building. DESIGN.md has the reasons, `docs/BENCHMARKS.md` the numbers.
 
 - STEP: `--preview --coarse 0.01`, stopped at the first version with all faces, instead of the whole file at `--fine 0.005`
 - STL: never with edges, and up to 100 MB instead of 500

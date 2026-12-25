@@ -4,7 +4,7 @@
 
 **Architecture:** `crates/app/src/theme.rs` holds every color as a named token, once for light and once for dark. Nothing else in the app has a color of its own. The renderer gets the few colors that depend on the theme with each picture, in `View`.
 
-**Spec:** DESIGN.md section 5, "Icons and themes". Needs Step 6 (preferences).
+**Spec:** DESIGN.md section 5. Needs Step 6 (preferences).
 
 ## Decisions
 
@@ -18,7 +18,7 @@
 - **Tool icons** (the owner, 2026-12-24): pointer, hand, dashed box and ruler instead of "Select", "Pan", "Zoom to box" and "Measure" in the bottom bar. Drawn by the app as lines on a 16 x 16 grid, so they are sharp on every screen, follow the theme and need no image files. Each keeps its name for the tooltip, with its key, and for screen readers if we ever support them. In the menu behind the arrow, the icon stands beside the word
 
 - **Views, Section and Display** at the top right become icons too (the owner, 2026-12-24): a cube, a cube with a cut, and an eye, drawn like the others
-- **Menus** as proposed in `docs/menus-and-shipping.md`: Help is new, Preferences no longer repeats Display, and File gets Reload, Copy picture, Previous, Next and Show in Explorer
+- **Menus** as in section 5 of DESIGN.md: Help is new, Preferences no longer repeats Display, and File gets Reload, Copy picture, Previous, Next and Show in Explorer
 
 ## Tasks
 

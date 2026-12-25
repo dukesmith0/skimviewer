@@ -4,9 +4,9 @@
 
 **Architecture:** every tool is one function in `crates/cli/src/desk.rs` that takes a request and returns JSON, and `skimview-core` calculates. The CLI and the MCP server only read the request and pass the answer on. What needs exact geometry is asked from the kernel once for each unique body, and kept beside the cached model.
 
-**Spec:** DESIGN.md sections 8, 9 and 12. `docs/ottogeo-report.md` says what to adopt. Needs Step 6.
+**Spec:** DESIGN.md sections 8, 9 and 12. `docs/OTTOGEO-REPORT.md` says what to adopt. Needs Step 6.
 
-**State on 2026-12-24:** done. Not built, because the brief does not ask for them: a draft angle, "is this point inside", and tolerances from the file. `docs/STATUS.md` has the decisions, `docs/perf.md` the results of the 20 questions.
+**State on 2026-12-24:** done. Not built, because the brief does not ask for them: a draft angle, "is this point inside", and tolerances from the file. DESIGN.md has the decisions, `docs/BENCHMARKS.md` the results of the 20 questions.
 
 ## Global constraints
 

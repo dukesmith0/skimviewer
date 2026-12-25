@@ -24,7 +24,7 @@ Goal: adopt the experiments that win without any loss of quality, and record the
 - [x] All 39 files: the output is the same to the byte as today's (`mimalloc/all_files.sh` ends with "0 not the same"). The agent only got through 2 NIST files. **53 files**, with the generated ones, by the new `benchmarks/same.py`
 - [x] The exact shapes for `measure` give the same answers (they are the same to the byte)
 - [x] `just test-safety`: memory limit, crash, hang, no network, licenses
-- [x] Time it with conda's DLL, 12 runs. The agent timed its own build. 10 runs, see `docs/perf.md`
+- [x] Time it with conda's DLL, 12 runs. The agent timed its own build. 10 runs, see `docs/BENCHMARKS.md`
 
 ## Task 3: hidden bodies last
 
@@ -38,6 +38,6 @@ Goal: adopt the experiments that win without any loss of quality, and record the
 
 ## Done when
 
-- [x] `docs/perf.md` has every idea with its numbers, also those that lost. `docs/learnings.md`, `docs/STATUS.md` and `docs/HANDOFF.md` are current
+- [x] `docs/BENCHMARKS.md` has every idea with its numbers, also those that lost. `docs/LEARNINGS.md` and `docs/HANDOFF.md` are current
 - [x] The three worktrees and the agents' branches are gone. Their changes and reports are in `benchmarks/results/tools`
 - [x] All checks passed, merged to `main`, pushed

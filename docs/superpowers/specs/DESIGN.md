@@ -1,6 +1,6 @@
 # SkimViewer: design document
 
-This document is the build brief for Claude Code. Read all of it before writing code.
+What SkimViewer is and how it is built, as the owner approved it. The rules for working on it are in `CLAUDE.md`, the state of the work in `docs/HANDOFF.md`, and every number in `docs/BENCHMARKS.md`.
 
 ## 1. What we are building
 
@@ -22,7 +22,9 @@ Decided by the owner on 2026-12-24. Two repositories, and three things to instal
 | `skimviewer-ai` | Only text: the MCP plugin and the CLI skill, as two separate plugins for Claude Code and Codex, the settings for other assistants, and the 20 questions | Commands in a terminal. Mostly an assistant will run them, so its README is written for one as well |
 
 - **The installer is only about the viewer.** It never mentions AI. The command `skimview` is one of its checkboxes, ticked, because it does no harm to whoever never uses it
-- **The MCP plugin and the skill do not need each other,** and people take one of them. Both need SkimViewer, which does the work
+- **The MCP plugin and the skill do not need each other,** and people take one of them. Both need SkimViewer, which does the work. They are offered as equals, the MCP server first: `docs/BENCHMARKS.md` compares them. One difference matters: the MCP server reads only the folders that were allowed, the command whatever the shell can
+- **A repository of its own for the two,** so that somebody can correct the skill without a release of the app
+- **The MCP server stays inside `skimview`,** and `skimviewer-ai` only starts it. So there is one kernel, one cache, and the same answers as in the CLI
 - **No repository or installer of its own for the core, the CLI or the MCP server.** Each would need the same 49 MB kernel, and with two versions on one PC every model would be converted and cached twice
 
 **Name:** the product is named after the repository's root folder. The product is SkimViewer, the repository is `skimviewer`, the CLI command is `skimview`. Keep the name in one constant and one build variable.
@@ -36,18 +38,7 @@ These are goals to try for, not limits (the owner, 2026-12-24). Two things would
 - Another program does the same faster, with the same or better quality
 - Our answers get worse to gain speed: less accurate, more tokens, or harder for an AI to read
 
-| Event | Target |
-|---|---|
-| Window visible after launch | under 100 ms |
-| Typical single part, first complete image | under 1 s |
-| Large assembly, first visible geometry | under 1 s where parsing allows; the rest streams in |
-| Reopen a cached file | under 200 ms |
-| CLI render, cached file | under 300 ms |
-| MCP render, model already loaded | under 50 ms |
-| Orbit, pan, zoom, drag section plane | 60 fps minimum |
-| CPU and GPU use when idle | about zero; redraw only on change |
-
-The first four come from the owner's goals. The others are proposed. Measure all of them on a real Windows machine.
+The targets stand beside what was measured, in the first table of `docs/BENCHMARKS.md`.
 
 ### Not in version 1
 
@@ -86,53 +77,21 @@ There are two front-end executables because a Windows GUI program cannot also be
 
 Rejected: Electron and .NET (startup), Qt and VTK (size), Vulkan and D3D12 (complexity with no gain at this scale), Foxtrot (author calls it experimental; it covers a small part of STEP).
 
-## 3. Loading: read this section twice
+## 3. Loading
 
 STEP stores exact surfaces, not triangles. Converting them is nearly all of the wait. Rendering is not the bottleneck.
 
-### Measured results
+### What was chosen, and why
 
-OCCT 8.0.2 on a slow 2-core 2.1 GHz Linux server. Times are approximate, in ms. "First image" is parse + build + coarse mesh. Use the ratios, not the absolute values.
+All numbers are in `docs/BENCHMARKS.md`.
 
-| File | Repair | Parse | Build | Coarse mesh | First image | Faces lost |
-|---|---|---|---|---|---|---|
-| 1 body, 1.5 MB, 1,018 faces | full | 85 | 626 | 175 | 900 | 0 |
-| | light | 86 | 500 | 180 | 770 | 0 |
-| | off | 83 | 37 | 108 | 227 | 566 |
-| 1 body, 2.2 MB, 305 faces | full | 90 | 395 | 56 | 540 | 0 |
-| | light | 90 | 320 | 60 | 470 | 0 |
-| | off | 88 | 22 | 9 | 119 | 295 |
-| 61 bodies, 12 MB, 4,123 faces | full | 564 | 3,380 | 590 | 4,540 | 10 |
-| | off | 556 | 260 | 357 | 1,175 | 1,951 |
-| 211 bodies (91 unique), 14.6 MB, 5,744 faces | full | 743 | 7,900 | 1,090 | 9,750 | 2 |
-| | light | 760 | 4,040 | 1,050 | 5,850 | 2 |
-| | off | 747 | 300 | 391 | 1,440 | 4,070 |
-
-Reading a flat file of the finished mesh back took under 4 ms every time (up to 8 MB, already in the OS file cache).
-
-### Known hard cases
-
-Same slow server, from the generated set:
-
-| File | Result | Meaning |
-|---|---|---|
-| `screws_10000`: one 12-face part placed 10,000 times | 22 s, of which 21 s is "build". Turning repair off barely helped | OCCT spends the time on the assembly structure, not geometry. Real assemblies full of fasteners will hit this. Find the cause: colors and names per instance are the first suspects |
-| `bodies_1000_unique` | 4.9 s to first image | A fair streaming test |
-| `plate_5000_holes`: 5,000 holes in one face | Did not finish in 45 s with light repair. With repair off, it did not finish either and probably ran out of memory (7 GB machine) | Extreme on purpose. The kernel process limits must stop it cleanly. Making it fast is a bonus and must not block other work |
-
-### What this means
-
-1. **Repair cannot be skipped.** Without it, 47% to 97% of faces vanished in the four files above. OCCT's "ShapeFix" step adds the 2D edge curves that meshing depends on.
-2. **Repair is most of the wait.** "Light" repair turns off the self-intersection searches. It nearly halved the total on the largest assembly, saved about 15% on single parts, gave no clear gain on the 61-body file, and lost no extra faces.
-3. **Threads: the Linux and Windows results are opposite.** On Linux, repair on several threads of one process was no faster on 2 cores, and about 2x slower in another test. On the owner's PC (8 cores), 8 threads took `KR600` from 5.2 s to 1.8 s and `RC_Buggy` from 7.6 s to 2.6 s, with the same failed faces. Each thread gets bodies that share no geometry, and the kernel uses the Windows segment heap. Several processes took 2.6 s and 3.5 s, even without handing results back. Threads stay until speed experiment 1 beats them on Windows.
-4. **Under 1 s looks realistic for parts, not for finishing large assemblies.** Those must stream in.
-5. **The cache easily meets the 200 ms reopen target.**
-
-### OCCT trap
-
-`SetShapeProcessFlags()` is silently ignored if called before `ReadFile()`: OCCT repairs anyway and you get misleading timings. Call it after `ReadFile()` and before `Transfer()`. After any change to repair settings, confirm the failed-face count and the timing both moved.
-
-Light repair means setting these to `NotFix` in `DE_ShapeFixParameters`: `FixSelfIntersectionMode`, `FixIntersectingEdgesMode`, `FixNonAdjacentIntersectingEdgesMode`, `FixSelfIntersectingEdgeMode`, `FixIntersectingWiresMode`.
+- **Repair cannot be skipped.** Without it, 47 % to 97 % of the faces vanish. OCCT's "ShapeFix" step adds the 2D edge curves that meshing depends on
+- **Light repair, and full repair only for a body that still fails.** Repair is most of the wait. Light means `NotFix` in `DE_ShapeFixParameters` for `FixSelfIntersectionMode`, `FixIntersectingEdgesMode`, `FixNonAdjacentIntersectingEdgesMode`, `FixSelfIntersectingEdgeMode` and `FixIntersectingWiresMode`. No file loses more faces than with full repair
+- **Several threads in one kernel process,** one for each logical processor. Each gets bodies that share no geometry. Several processes were slower, because each reads the file again
+- **The kernel reads the assembly structure itself,** once. OCCT looks through every relationship for each placed part. It still reads all geometry
+- **A face that collapses in meshing is meshed again with a smaller error.** Most lost faces were lost there, and not in the repair
+- **mimalloc in the kernel, and bodies that the file hides come last.** meshoptimizer lost and is not built
+- **Large assemblies stream in.** Under 1 s is realistic for parts, not for finishing an assembly. The cache easily meets the target for opening a file again
 
 ### Load sequence
 
@@ -153,20 +112,18 @@ Mesh each unique body once and draw repeats as instances. Assign body and face I
 
 Start mesh quality at 0.5% of the model diagonal for coarse, and 0.05% for fine.
 
-### Speed experiments
+### STL files
 
-Each one is a prototype, compared with the current version on the owner's PC by the rules in section 12. Keep it only if it wins by more than runs differ from each other, with the same failed faces, triangles and IDs. If not, remove the code. The numbers go into `docs/perf.md` either way.
+The rules are the owner's.
 
-| | Prototype | Compare | Keep if |
-|---|---|---|---|
-| 1 | Several kernel worker processes for large assemblies. Every worker reads the file again and hands its bodies back: count both | Today's threads, on `KR600`, `RC_Buggy` and `bodies_1000_unique` | Everything is there sooner. Small files keep one process, and the measurement sets the limit |
-| 2 | mimalloc in the kernel process | The segment heap, on all speed files | It is faster, and stopping at the memory limit still works |
-| 3 | Visible bodies first, hidden ones last | Largest first, on files with hidden bodies | What can be seen is complete sooner |
-| 4 | meshoptimizer on STL and cached meshes, in the background after the first image | The same meshes as they are: time per picture, and reopening from the cache | Pictures get faster and nothing gets slower. Triangles stay within their face, so IDs and picking do not change |
-
-meshoptimizer is C++, and C++ stays in the kernel program. So try a port in pure Rust first. If none is good enough, STEP meshes can be done in the kernel, and STL goes without.
-
-**Results (2026-12-24, `docs/perf.md`):** 1 and 4 lost and are not built. 2 and 3 won, were confirmed in Step 5b and are built. What made experiment 1 look good on one file was its 16 threads: one process now uses one for each logical processor, and not for each core.
+- Pure Rust. Never start the kernel process for an STL
+- Decide binary or text by checking the file size against the triangle count, never by whether the file starts with "solid"
+- Never trust the triangle count before allocating memory
+- Show the raw triangles. Merge vertices, find edges and check for holes only on request, and then in the background (the owner, 2026-12-24)
+- Work out normals from the triangles, not the stored ones
+- Broken meshes still open. If their holes were looked for, a short note says "333 open edges". Triangles that cannot be read are always reported
+- STL has no units. The app assumes mm and says so. If the largest dimension is under 1, it suggests meters or inches, but never converts automatically. The CLI and MCP give numbers in "file units" until the caller names the unit
+- Accept the untidy text that real programs write: a missing `endsolid`, comma decimals, a byte order mark, several objects
 
 ### Kernel process rules
 
@@ -207,11 +164,11 @@ The cache lives on the local disk only: no network copy and no in-memory cache o
 
 ## 5. User interface
 
-Dark, quiet and minimal. The owner has reference screenshots: if they are in `docs/reference/`, match their layout and behaviour, not their exact artwork.
+Quiet and minimal, light and dark.
 
 ```
 +--------------------------------------------------------------+
-| File   Preferences                                           |
+| File   Preferences   Help                                    |
 +-----------+--------------------------------------------------+
 | Metadata  |                         [Views] [Section] [Display]
 | (collapse)|                                                  |
@@ -222,11 +179,41 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 +-----------+--------------------------------------------------+
 ```
 
-**File:** Open, Open recent, Export STL, Export PNG, Exit. Drag and drop also opens a file.
+### Menus
 
-**Preferences:** settings for viewing the current file, plus defaults, mouse style and cache.
+From an audit that the owner asked for on 2026-12-24. "New" is built in Step 6c, and the switches for Windows in Step 7. An icon at the end of the bar hides the sidebar.
 
-**What else belongs into these menus,** a new Help menu, and how the app and its AI tools ship: `docs/menus-and-shipping.md`, an audit that the owner asked for on 2026-12-24. It is a proposal. Step 6c builds the menus and Step 7 the shipping like that, unless the owner objects.
+| File | |
+|---|---|
+| Open… `Ctrl+O`, Open recent | With "Clear this list" at the end of the recent files (new). Drag and drop also opens a file |
+| Previous file `←`, Next file `→` | New as entries. The keys exist, but nobody can discover them |
+| Reload `F5` | New. While someone works on a part, they save it again and again. When the file on disk changes, a note offers to reload, and the camera stays |
+| Export: STL…, this body as STL…, PNG… | One submenu (new) |
+| Copy picture `Ctrl+C` | New. Pasting into a mail or a chat is what most exported pictures are for |
+| Show in Explorer, Exit | The first one is new |
+
+| Preferences | Only what stays the same from file to file |
+|---|---|
+| Theme: System, Light, Dark | New |
+| Mouse buttons, scroll direction | |
+| Find edges and holes in STL files | Off. Only here, because it is about speed and not about looks |
+| Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | Step 7. The same switches as in the installer, see section 10 |
+| Cache: size, clear | |
+
+The copy of the Display menu leaves Preferences. "Always start like this" and "Forget that" move into Display, below what they refer to.
+
+| Help (new) | |
+|---|---|
+| Mouse and keyboard `F1` | Ten keys and four mouse actions exist, and only some tooltips tell about them |
+| Connect an AI assistant… | One sentence to give to the assistant, with a Copy button: "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai" |
+| Licenses | **Required.** OCCT and LibRaw are LGPL, so people must be able to find the notices |
+| About SkimViewer | Logo and version. The project's address is text to copy, because the app never goes online |
+
+**Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), Print (Copy picture and Export PNG do it), Check for updates (no network, ever), Tabs (two windows side by side do it), and Close file (Esc or the next file does it).
+
+**Idea, not planned:** a search field above the body list. `RC_Buggy` has 211 bodies.
+
+### The window
 
 **Left sidebar (collapsible):**
 - Body tree: show, hide, isolate, select
@@ -247,7 +234,7 @@ Dark, quiet and minimal. The owner has reference screenshots: if they are in `do
 
 **Display** (`Shift+T`): Solid or Transparent; Standard, Part colors or Realistic; show edges; floor grid; up axis Y or Z; units.
 
-**Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on. `inspect` always looks for holes, because "closed" is part of its answer.
+**Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on, `--stl-edges` in the CLI and `stl_edges` over MCP. `inspect` always looks for holes, because "closed" is part of its answer.
 
 ### Icons and themes
 
@@ -323,9 +310,9 @@ skimview render FILE -o out.png [--view iso|front|back|left|right|top|bottom|fou
                                 [--section NX,NY,NZ,OFFSET] [--style solid|transparent]
                                 [--hide ID,...] [--isolate ID,...] [--highlight ID,...]
                                 [--labels bodies|faces|none] [--envelope]
-skimview inspect FILE [--expand GROUP] [--density KG/M3]  # was: info
+skimview inspect FILE [--expand GROUP] [--density KG/M3]
 skimview find    FILE [--body ID] [--type cylinder] [--radius R] [--feature hole]
-                      [--next-to FACE [--edge convex|concave|tangent]]       # was: faces
+                      [--next-to FACE [--edge convex|concave|tangent]]
 skimview measure FILE ID [ID]
 skimview section FILE NX,NY,NZ,OFFSET [--body ID]         # outlines, area and size of the cut, per body
 skimview check   FILE [ID] [ID] --value diameter [--min N] [--max N] [--density KG/M3]
@@ -428,14 +415,45 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 
 ## 10. Windows integration
 
-- Register for `.step`, `.stp` and `.stl` through ProgIDs and Registered Applications capabilities
-- **"Make SkimViewer the default for:"** with a checkbox for each of `.step`, `.stp` and `.stl`, in the installer and in Preferences (the owner, 2026-12-24). Ticked if nobody has chosen a program for that type, otherwise not ticked and with the name of the current program
-- Where no program was chosen, the tick registers SkimViewer for the type. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
-- Options: default program for each file type, desktop shortcut, Explorer thumbnails (off by default), `skimview` on the PATH (on, the owner, 2026-12-24): only the user's own PATH, and the uninstaller removes it. Details are in `docs/menus-and-shipping.md`
-- **All of them can be switched on and off later in the app** (the owner, 2026-12-24), under Preferences. The app never goes online, so the installer always copies every file, and an option only decides what is registered with Windows. One piece of code does that, in `skimviewer.exe`. The installer, the uninstaller and the portable version call it too
-- Also ship a portable zip
-- Unsigned builds will probably trigger SmartScreen. Note this in the README; look at code signing later
-- App: MIT. OCCT is LGPL-2.1: ship it as separate DLLs beside the kernel program, with its license and source link
+### What people download
+
+| File | For |
+|---|---|
+| `SkimViewer-setup.exe` | Most people. No admin rights. Later also through winget |
+| `SkimViewer.msi` | The same program for whoever needs an MSI, such as companies that install it on many PCs (the owner, 2026-12-24) |
+| `SkimViewer-portable.zip` | PCs where nothing may be installed |
+
+The app is 7 MB, `skimview` 6 MB, the thumbnails 1 MB and the kernel 49 MB. `SkimViewer.mcpb` for Claude Desktop belongs to `skimviewer-ai`.
+
+### The installer
+
+One page with choices, then a progress bar, then the end. It copies everything, because the app never goes online and could not fetch a missing part later. An option only decides what is registered with Windows. Install with nothing changed gives a working viewer (the owner, 2026-12-24).
+
+| Page | What is on it |
+|---|---|
+| Before it starts | Windows warns, because the installer is not signed: "More info", then "Run anyway". The README says so |
+| 1. Options | **"Make SkimViewer the default for:"** `.step`, `.stp`, `.stl`, each with a checkbox. Ticked if nobody has chosen a program for that type, otherwise not ticked and with the name of the current program. **Pictures of models in Explorer:** off. **The command `skimview` for terminals and scripts:** on. **Shortcut on the desktop:** off. Below: "All of this can be changed later under Preferences" |
+| 2. Installing | The progress bar. Nothing to click |
+| 3. Finished | "Start SkimViewer": on. "Choose SkimViewer for .stl in Windows Settings": only if a ticked type needs it. A terminal that is already open has to be started again to know the command |
+
+- **Not asked:** the license, because MIT needs no agreement, and the folder, `%LOCALAPPDATA%\Programs\SkimViewer`. `/DIR="D:\Tools\SkimViewer"` changes it. The start menu always gets an entry
+- **Default program:** ProgIDs and Registered Applications capabilities for the three types. Where no program was chosen, the tick registers SkimViewer. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
+- **The command:** only the user's own PATH, and the uninstaller removes it
+- **One piece of code registers and unregisters,** in `skimviewer.exe`. The installer, the uninstaller, the portable version and Preferences call it. Inno Setup only copies files and asks
+- **Update:** the same installer over the old version. It closes SkimViewer after asking, and the page shows what is switched on now
+- **Uninstall:** in Windows Settings under Apps. One question: delete the cache and the settings too? Preset: no
+- **The `.exe` and the `.msi` install the same files into the same place,** with the same choices, preset in the same way. Whoever has one and starts the other must not end up with two entries under Apps, or with one that removes the files of the other
+- **For many PCs:** the `.msi`, or the `.exe` with `/VERYSILENT` and `/MERGETASKS=`, which Inno Setup brings along
+- **Portable:** if the folder was moved, what is registered points to the old place. The app notices when Preferences opens and offers to correct it
+- **Licenses:** the app is MIT. OCCT is LGPL-2.1: separate DLLs beside the kernel program. `THIRD_PARTY_NOTICES.txt` in the installed folder has every license and says where the source is, also mimalloc's MIT text
+
+**Only the owner can decide:**
+
+| Question | Suggestion |
+|---|---|
+| Sign the installer? About 10 dollars a month. Without it, Windows warns at the first start | Not for the first release |
+| Make the repositories and the release public | After looking at the draft |
+| winget, so that `winget install` works | Later. It needs a public release |
 
 ### Explorer thumbnails (optional add-on)
 
@@ -453,85 +471,22 @@ Added by the owner on 2026-12-23. Reference: [Papa's Best STL Thumbnails](https:
 
 For development, conda-forge has a prebuilt Windows `occt` 8.0.2 package (`novtk` build). For release, build only the toolkits needed.
 
-## 11. Build order
+## 11. What is left to build
 
-Finish and check each step before the next. The CLI renderer comes early **on purpose: it lets Claude Code look at its own output.**
+The finished steps are in `docs/HANDOFF.md`, and their plans in `docs/superpowers/plans`.
 
-**Step 0. Kernel and timing.** STEP in, timings and failed-face count out, on Windows.
-Done when: the table in section 3 is repeated on the owner's PC for the speed, generated and correctness sets. Compare light repair, per-body threads, and splitting repair across processes. Keep the fastest that loses no more faces than full repair.
-
-**Step 1. Cache, renderer, CLI `render` and `info`.**
-Done when: test models render correctly with instancing, colors and edges, and the cached render is under 300 ms.
-
-**Step 2. MCP server** with `render` and `inspect`.
-Done when: Claude Code can request a view and see it.
-
-**Step 3. App window.** Open, orbit, streaming load, views, display, sidebar.
-Done when: the window, first-image and reopen targets are met.
-
-**Step 4. Measuring** in app, CLI and MCP.
-Done when: known dimensions match to 1e-6 mm for plane, cylinder, circle and trimmed-face cases.
-
-**Step 5. Section view** with free rotation, fill and hatching.
-
-**Step 5b. Speed experiments 1 to 3** (section 3). Heavy runs go in the background.
-Done when: `docs/perf.md` has a table for each, and only the winners are in the code.
-
-**Step 6. STL input, export, preferences.** 
-STL reader rules, from the owner:
-
-- Pure Rust. Never start the kernel process for an STL
-- Decide binary or text by checking the file size against the triangle count, never by whether the file starts with "solid"
-- Never trust the triangle count before allocating memory
-- Show the raw triangles. Merge vertices, find edges and check for holes only on request, and then in the background (changed by the owner on 2026-12-24. It was always, in the background)
-- Work out normals from the triangles, not the stored ones
-- Broken meshes still open. If their holes were looked for, a short note says "333 open edges". Leave section cuts unfilled where the mesh isn't closed, in any case. Triangles that cannot be read are always reported
-- STL has no units. The app assumes mm and says so. If the largest dimension is under 1, it suggests meters or inches, but never converts automatically. The CLI and MCP give numbers in "file units" until the caller names the unit
-- Accept the untidy text that real programs write: a missing `endsolid`, comma decimals, a byte order mark, several objects
-
-STL tests, written first:
-
-- Fast suite: tiny files made in code, covering binary, text, uppercase, CRLF, "solid" in a binary header, 0 bytes, header only, cut off mid-triangle, a false count of 4 billion, NaN coordinates and flipped normals. Bad files give a clear error and never crash
-- Background suite: every file in `benchmarks/stl` against `expected.json`. Render each one and look at the image
-- Stress, background only: build a 9.5-million-triangle file in the temp folder from 10 copies of `nasa_moon_tycho`. Delete it afterward
-
-STL speed targets, release build, not cached by the app:
-
-| File | Target |
-|---|---|
-| Under 250,000 triangles | first image in under 150 ms |
-| `nasa_moon_tycho`, 950,000 triangles | first image in under 300 ms |
-| 9.5 million triangles | first image in under 2 s |
-| Any of them reopened | under 200 ms. If reading the STL directly beats the cache, skip the cache for STL |
-
-Done when: a table shows time, triangles and defects found against `expected.json`, with the renders. Never loosen a test or target to get a pass.
-
-Then speed experiment 4, which needs both STL and cached meshes.
-
-**Step 6a. Analysis** in the CLI and MCP, as described in section 9. In this order: same answers from both, `inspect` with volume, area and center of mass, `render` with the full camera, `find` with neighbors, features, `check`, `section`, `diff`. Each one gets its 20 questions (section 12) before the next is started.
-Done when: the tests in section 12 pass, and Claude Code finds the size of a hole and checks it against a limit without a picture.
-
-**Step 6b. Explorer thumbnails**, as described in section 10.
-Done when: real thumbnails appear for all three file types, a damaged or huge file falls back to its icon, and nothing is registered when the option is off.
-
-**Step 6c. Icons, light and dark themes**, as described in section 5.
+**Step 6c. Icons, light and dark themes, menus**, as described in section 5. Last, a review with the skill `ui-ux-pro-max:ui-ux-pro-max`.
 
 - Fast tests: contrast of every text token against panel and control in both themes, and a check that no color literals exist outside the theme file
 - Visual tests: screenshot both themes with the sidebar open, a face selected, a measurement showing and a section active. Use a dark part, a white part and a teal part. Look at every image
 - With the installer (Step 7): build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
 
-**Step 7. Installer, file types, README, GitHub release build.** The release stays a draft.
+**Step 7. Installer, file types, README, GitHub release build**, as described in section 10. The release stays a draft.
 
 **After Step 7. Comparison with other programs**, asked for by the owner, who wants our own work finished first. F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture and by the picture itself, Ottogeo by right answers, tokens and time.
-Done when: `docs/benchmarks.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
+Done when: `docs/BENCHMARKS.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
 
-### Working without the owner
-
-Run the steps in order without waiting for approval. Commit after each passing task. After each step, update `docs/STATUS.md`: what works, measured numbers against targets, assumptions made, anything missed. A missed speed target does not stop the work: record it, try at most two more ideas, then move on.
-
-Stop and ask only for: anything needing money, admin rights or a credential; deleting work that is not yours; making the repository or a release public; or a finding that breaks the architecture in section 2.
-
-## 12. Testing and benchmarks
+## 12. Testing
 
 ### What test-first means here
 
@@ -543,11 +498,7 @@ Tests, reference images and budgets may not be loosened to get a pass. If one is
 
 ### Test speed
 
-| Tier | Command | Limit | When |
-|---|---|---|---|
-| Fast | `just test` | 5 s total, excluding compile | Every change |
-| Visual | `just test-visual` | 20 s | After rendering or UI changes |
-| Heavy | `just bench`, stress, correctness and damaged-file tests | None | Background only |
+Four tiers: fast, visual, safety and heavy. `CLAUDE.md` has the commands and their limits.
 
 - Fast tests use the small generated models and saved cache files. They never start the OCCT kernel, except for one smoke test
 - The fast tier checks itself: over 5 s fails, and any single test over 200 ms moves to a slower tier
@@ -556,7 +507,7 @@ Tests, reference images and budgets may not be loosened to get a pass. If one is
 
 ### Benchmark models
 
-The owner has already placed these in `benchmarks/speed`, `benchmarks/generated`, `benchmarks/correctness` and `benchmarks/stl`. Nothing needs downloading. Treat them as read-only.
+They are in `benchmarks/speed`, `generated`, `correctness` and `stl`. The owner supplied them, and they are read-only.
 
 **`speed/`: real files, ignored by git.** From `tpaviot/pythonocc-demos` at commit `0bbdf10`. No license file was found there, so **never commit them**.
 
@@ -599,15 +550,6 @@ The owner has already placed these in `benchmarks/speed`, `benchmarks/generated`
 
 Robustness sets and the owner's private files are out of scope for now.
 
-### How to benchmark
-
-- Release build, on the owner's Windows PC, on mains power
-- Per model: at least 10 runs. Report median and 95th percentile
-- Report separately: new process with no SkimViewer cache, cached reopen, and warm MCP
-- Always report failed faces and triangle count next to time. **Faster with missing faces is a failure**
-- Append to `docs/perf.md` with commit, CPU, GPU and driver
-- Budgets fail the local benchmark on a miss. CI only flags a slowdown over 25%, because shared CI machines are noisy
-
 ### Tests for analysis
 
 Written first, and in the fast tier unless it says otherwise.
@@ -619,7 +561,7 @@ Written first, and in the fast tier unless it says otherwise.
 - `check` with a failed face in the body, with a value that is only fitted and close to the limit, and with an STL whose unit nobody has given: never `pass`
 - Background: features on the speed and correctness files. Look at every kind of feature in pictures, and record the counts after the first review
 
-**Is a tool worth having?** After each tool, a background test asks 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results go into `docs/perf.md`.
+**Is a tool worth having?** After each tool, a background test asks 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results are in `docs/BENCHMARKS.md`.
 
 ### Other tests
 
@@ -627,26 +569,102 @@ Written first, and in the fast tier unless it says otherwise.
 - Kill the kernel mid-load: the app must survive
 - Test spaces and non-English characters in paths, network drives, high-DPI, mixed-DPI monitors, integrated graphics and WARP
 
-## 13. Rules for Claude Code
+## 13. Decisions
 
-- Never commit `benchmarks/speed`, `benchmarks/correctness`, `benchmarks/stl`, benchmark results, or any other CAD file the owner supplies
-- Keep C++ to the kernel program only, and small
-- Minimalism applies to code, not to requirements. The kernel process split, input validation, failed-face reporting and tests in this document are required, not over-engineering
-- Measure before optimising, and record results in `docs/perf.md`
-- After any visual change, render an image and look at it
-- Add no dependency without a one-line reason in the commit message
-- If a target cannot be met, say so with numbers. Do not lower it quietly
-
-## 14. Decided by the owner
+What is not said above. The first table is the owner's, the others were decided while building.
 
 | Question | Answer |
 |---|---|
 | AI integration | Images and data come back. It does not control the open window |
 | Stacked-layers button | Exploded view. Not yet, but keep per-instance transforms so it can be added |
-| Cache | On disk only, with a clear button in Preferences |
 | License | MIT |
-| First visible milestone | CLI renderer |
-| Explorer thumbnails | Yes, as an optional add-on for STL, STEP and STP |
-| Repositories | Two: `skimviewer` for everything that runs, `skimviewer-ai` for the MCP plugin and the CLI skill. See section 1 |
+| Oldest Windows | Windows 10 22H2, 64-bit. Assumed, and tested only on Windows 11 so far |
 
-Assumed, tell the owner if either causes trouble: large assemblies stream in body by body, and the oldest supported Windows is Windows 10 22H2, 64-bit.
+### Files and loading
+
+| Decision | Why |
+|---|---|
+| Parts that the file marks as hidden stay hidden, and the CLI says so | It is what the author saw. `--isolate` shows them |
+| Parts stored in other files are not opened, only counted and reported | A STEP file from a stranger should not make us open other files |
+| Files with ready-made triangles instead of surfaces are shown as they are | They have no exact geometry. Their areas are marked as not exact |
+| The kernel may use half of the PC's memory, and may be silent for 5 minutes | One hard body can take minutes |
+| Out of memory, the kernel stops at once instead of cleaning up | Cleaning up can need memory. Windows' heap then waited for itself forever, until the time limit |
+| A model whose exact shapes are missing from the cache is read again | It could be shown, but not measured |
+| Cache files (`.skim`) can be opened directly | The fast tests use this, so that they never start the kernel |
+| STL files are not cached | Reading and preparing one takes 40 of the 216 ms for 950,000 triangles. A cache file would be larger than the STL (84 instead of 50 bytes for each triangle) and has to be read too |
+| A model without enough memory for it gives an error, for STL files | Rust would end the program |
+| mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
+
+### App and pictures
+
+| Decision | Why |
+|---|---|
+| Only parallel projection, no perspective | Straight views and sizes can be compared. Common in CAD |
+| A size box shows only the sizes that can be seen in the view | From the front, the depth has no length on screen |
+| Labels that do not fit are left out and counted, never drawn over each other | An AI would read the wrong one |
+| In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the window | The keys were given, not the details |
+| Nothing lights up under the mouse before a click | It would need a new picture for every mouse move. Can be added |
+| Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture |
+
+### Measuring
+
+| Decision | Why |
+|---|---|
+| Measuring snaps to corners, centers, middles, edges and faces. Shift+click takes any point on a face, shown as "about" | A point on a triangle is not exact, and the number should not look as if it were |
+| Only the smallest distance between trimmed shapes comes from the kernel. Everything else is worked out from the tables in the cache | Those answers are there at once |
+| A spline within 0.0001 mm of a plane, cylinder, cone, sphere, ring, line or circle is measured as that shape, and marked "recognized" | Many programs write every surface as a spline |
+| An area is only called exact if it can be trusted: an outline of lines and circles, or two ways to work it out that agree. If not, it is shown as "about" | They were up to 2.6 % apart on real files. See `docs/BENCHMARKS.md` |
+| A face that was not read completely cannot be measured, and neither can its body | The number would look right and be wrong |
+| Parts that the file places larger or mirrored are measured as placed | It is what one sees |
+| On an STL, a click while measuring takes the nearest corner of the mesh, and elsewhere the point under the mouse | There are no faces to measure. Before, a click on the surface gave no distance at all |
+| A volume is worked out twice, with precisions of 1e-6 and 1e-9. If they agree to 1e-5 it is "exact", otherwise "sampled" | OCCT's own estimate of its error is far too small. On 8 files compared with a precision of 1e-11, the ones that agree were right to 2e-7 |
+| A total for the whole file only if every body has a volume. If not, the answer names the bodies and the reason | A sum without some of the bodies would look right and be wrong |
+| A density from the file counts only with a unit of mass per volume | `RC_Buggy` says "density 1.0" without a unit. The NIST files say 1000 kg/m³, which looks like a default of the CAD program. The answer says that it is stated in the file |
+| An STL whose triangles all face inward still has a volume | The surface is closed, and which way round it was written says nothing about the size |
+| A closed piece of an STL that faces inward is a hollow if its box lies in the box of a piece that faces outward, and `inspect` says how many there are. Anywhere else it is inside out, and the file has no volume | Two cubes with one inside out had the volume 0. Refusing every inward piece was tried first and lost the right volume of `prusa_motor_holder`, which has 15 hollow slots. Looking at boxes costs nothing. Its limit: a part that is inside out and lies in the box of another counts as a hollow |
+| "Exact" for a volume or an area means right to 1e-5 of its size, and answers show 7 digits | OCCT stores a slanted outline on a cylinder as an approximation. Both precisions agree there and are 2e-6 off |
+| `measure` gives the thickness behind a face, from up to 50 places. The idea is Ottogeo's, the code is not | Ottogeo is wrong on round walls (1.2 instead of 10 on a cylinder), because it always looks in the direction of the middle |
+| No draft angle, no "is this point inside", and no tolerances from the file | The brief does not ask for the first two, and `measure` gives the angle between a face and any other. Tolerances are not in version 1 |
+
+### Sections
+
+| Decision | Why |
+|---|---|
+| The side that a section's normal points to is cut away | `--section 0,0,1,25` removes everything above z = 25 |
+| A new section goes through the middle, across the axis that points most toward the viewer. X, Y and Z do the same for one axis | One sees the cut at once, and not its back |
+| The angles of a section are "Turn" (around Z) and "Tilt" (up from level) | Two numbers are enough for every direction |
+| A body whose surface has holes is cut but not filled, and the app, the CLI and MCP say which ones | Filling it would draw garbage. In `KR600` that is 8 of 60 shapes: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed |
+| The exact lines of a cut are asked for when the mouse button is up. They can be clicked and measured only while the cut faces the viewer | From behind, the model hides them |
+| A cut through an STL is filled if the mesh is closed, also when nobody asked for edges and holes | The section works that out by itself, much faster |
+| A cut through an STL has an area only if the STL has a volume | The same question, so the same answer. A cube with one turned triangle gave 60 instead of 100 |
+| The CLI and MCP cannot name a line of a cut, and have no ghost | Its number is gone as soon as the plane moves. A ghost says nothing that `--style transparent` does not |
+
+### CLI and MCP
+
+| Decision | Why |
+|---|---|
+| `inspect` looks for holes in an STL anyway | Whether it is closed is part of its answer. It takes 0.3 s for a million triangles |
+| Export writes mm, or the file's own numbers for an STL whose unit nobody has given. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
+| A spline recognized as a cylinder, plane and so on counts as "fitted" in the replies, with its largest deviation. What the app calls "about" is "sampled" | The owner's three marks are exact, sampled and fitted. Recognized shapes are within 0.0001 mm, but not exact |
+| The code that answers a request is in the CLI's crate (`desk.rs`, `request.rs`), and the engine only calculates | The CLI and MCP are one program. The app does not need it |
+| An assistant gets at most 100 entries of a list. The command line has no such limit | Long answers cost an assistant tokens. A script may want everything |
+| `diff` compares faces by the ends of their edges, the centers of round edges, area and radii, and no longer by their triangles | The triangles of a round face change with the size of the whole model, and untouched pins counted as changed |
+| The name of a feature is always "inferred", and curved faces that no rule fits are listed as "unknown" with the reason | The brief: never a guess. A boss, a pin or the outside of a pipe is "unknown" too, because the brief names only holes, fillets, chamfers and pockets |
+| An STL can pass a `check`, but only after somebody has given its unit, and with the note "mesh-based" | See section 9 |
+| A `check` of the whole file never passes if a part is missing from it, and says which | Found in the review: a part in a file of its own was only a warning, and the volume of the rest passed |
+| A value that is not exact never passes a `check` for being equal to the limit | Nobody knows that of an approximation |
+| `diff` matches bodies by name, shape and place, and faces by what they look like | Numbers of faces change with every edit. Its limit: faces are compared in the coordinates of their part |
+| The first `inspect` of a file waits for the volumes, up to 4 s | The plan was to answer "being worked out" after 20 s. No file takes that long, and an answer that is complete saves the AI a second question |
+| Faces can be passed back the way an answer lists them, such as `b1.f32-f39` | An assistant would have to write out each one |
+| The summary of `inspect` has the color of each part, and "Author" as the name of the author is left out | Found by the 20 questions. In one of two sessions the AI said that colors are not available, because only the list of bodies had them. "Author" is what Open CASCADE writes if nobody gives a name |
+
+### Thumbnails
+
+| Decision | Why |
+|---|---|
+| A thumbnail takes the first version of each body that has all of its faces | The owner: speed before quality here. The version before that lacks half of the faces, and `KR600` lost its arm |
+| Thumbnails are drawn without the graphics card | Starting its driver takes 80 ms, and drawing without it 10 to 40. See `docs/BENCHMARKS.md` |
+| No thumbnail for files over 100 MB, after 10 s, or above 1 GB of memory. The kernel runs at low priority | Somebody only wants to look at a folder |
+| A file that took too long is not tried again for an hour | Windows keeps pictures, but not failures. `plate_5000_holes` cost 10 s on every visit. It was a day, but the PC may only have been busy |
+| No `ThumbnailCutoff` is set | The owner wants the same rule as for images, and they have none either: below 20 pixels Windows shows the icon |
+| Our thumbnails replace those of other programs by making SkimViewer the default program for the type (the owner, 2026-12-24) | Tested with made-up endings: Windows asks the default program first, then whoever is registered for the ending (PowerToys, for `.stl`), then the general place where `just thumbnails on` puts ours. Overwriting the entry of PowerToys would not last, because it corrects its entries at each start |

@@ -1,4 +1,4 @@
-"""Times the app on STL files: from launch to the first picture of the model, and to the last change, when its edges are there. DESIGN.md Step 6 has the targets.
+"""Times the app on STL files: from launch to the first picture of the model, and to the last change, when its edges are there. docs/BENCHMARKS.md has the targets.
 
     python benchmarks/stl_time.py RUNS [NAME...]    files of benchmarks/stl. "stress" is 10 copies of the largest one, 9.5 million triangles
 

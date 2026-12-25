@@ -54,4 +54,4 @@
 
 ### Task 4: Record
 
-- [ ] `docs/perf.md` table, `docs/STATUS.md`, code review, Ponytail review, merge, push
+- [ ] `docs/BENCHMARKS.md` table, `docs/HANDOFF.md`, code review, Ponytail review, merge, push

@@ -2,55 +2,65 @@
 
 Fast STEP/STL viewer for Windows: app, CLI (`skimview`) and MCP server on one engine.
 What connects AI assistants (an MCP plugin and a CLI skill) is in a second repository, `skimviewer-ai`, in the folder `../skimviewerai`.
-`DESIGN.md` is the approved spec. `docs/STATUS.md` says what works and what was decided, and
-`docs/HANDOFF.md` what comes next. `docs/perf.md` has every timing,
-`docs/benchmarks.md` how we compare with other programs, and `docs/learnings.md` the traps we fell into.
 
-**Keep all of these files current.** Update them in the same commit as the change, and before every handoff:
+## Documents
 
-| When | Update |
-|---|---|
-| A step or a part of it is done, or the next action changes | `docs/HANDOFF.md`, `docs/STATUS.md` |
-| Something was decided, missed or left open | `docs/STATUS.md` |
-| Something was timed, also when the idea lost | `docs/perf.md` |
-| We were compared with another program, or a limitation came or went | `docs/benchmarks.md`. Only measured claims, and the limitations next to them |
-| Something surprised us or cost time | `docs/learnings.md`, one line with the number or file that shows it |
-| The owner changed what is to be built | `DESIGN.md` |
-| A command or a rule changed | this file |
+Each fact lives in one file. Update it in the same commit as the change, and before every handoff. Point to it from elsewhere instead of repeating it.
+
+| File | Holds | Changes when |
+|---|---|---|
+| `docs/HANDOFF.md` | State, next action, open points. **Read it first** | A step or a part of it is done, or the next action changes |
+| `docs/superpowers/specs/DESIGN.md` | What is built and why: the owner's decisions and ours | Something was decided |
+| `docs/BENCHMARKS.md` | Every number, targets, other programs, limitations | Something was timed, also when the idea lost. A limitation came or went. Only measured claims |
+| `docs/LEARNINGS.md` | Traps. **Read it before touching OCCT, Windows or STL code** | Something surprised us or cost time. One line with the number or file that shows it |
+| `docs/OTTOGEO-REPORT.md` | Research on another MCP server, finished | Never |
+| `docs/superpowers/plans` | One plan for each step. A finished one is history | A step begins |
+| `README.md` | For people who use SkimViewer | What they can do changes |
+| `CLAUDE.md` | How to work here | A command or a rule changes |
+
+Only `README.md` and `CLAUDE.md` are in the root. Add no other document without asking.
 
 ## Commands
-
-| Command | Does |
-|---|---|
-| `just setup` | One-time: conda env with OCCT 8.0.2 + cmake/ninja (needs network) |
-| `just kernel` | Build the C++ kernel into `target/kernel` |
-| `just build` | Release build of everything |
-| `just test` | Fast tier, under 5 s. Run on every change |
-| `just test-visual` | Render tests, under 20 s. Run after rendering or UI changes, then look at the images |
-| `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format |
-| `just accept` | Saves the pictures as references. Only after looking at every one |
-| `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses. 1 to 2 minutes, in the background |
-| `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. In the background |
-| `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything. Half a minute, in the background |
-| `python ../skimviewerai/tests/connect.py EXE` | In the second repository, `skimviewer-ai`: do its plugins still fit this `skimview`? Seconds. After a change to a command, an option or the MCP server |
-| `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool, against Ottogeo and a picture. After a change to what a tool answers. 8 minutes, in the background, and uses the plan of whoever is signed in |
-| `just thumbnails on` | Explorer shows thumbnails from this folder's release build, for the signed-in user. `off` takes them away. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt |
-| `just bench` | Heavy tier. Background only, never wait on it. Results: `benchmarks/results/latest.json` |
 
 The tools are not on the PATH. In Git Bash:
 `export PATH="$HOME/miniforge3/envs/skimviewer/Library/bin:$HOME/miniforge3/envs/skimviewer/bin:$HOME/.cargo/bin:$PATH"`
 
-After the first fetch, everything must build and test with `--offline`.
+| Command | Does | Takes |
+|---|---|---|
+| `just setup` | One-time: conda env with OCCT 8.0.2 + cmake/ninja (needs network) | |
+| `just kernel` | Build the C++ kernel into `target/kernel` | 10 to 20 s |
+| `just build` | Kernel and release build of everything | 10 s to minutes |
+| `just test` | Fast tier. Limits: 5 s together, 200 ms each. Run on every change | 2 s |
+| `just test-visual` | Render tests, limit 20 s. After rendering or UI changes, then look at the images in `target/visual` | 2 s |
+| `just accept` | Saves the pictures as references. Only after looking at every one | 2 s |
+| `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format | 30 s |
+| `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses | 1 to 2 minutes |
+| `cargo clippy --offline --workspace --all-targets -- -D warnings` | Lint. Must be clean | 10 s |
+| `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. Needs the release build | 1 minute |
+| `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything | 30 s |
+| `python ../skimviewerai/tests/connect.py EXE` | Do the plugins still fit this `skimview`? After a change to a command, an option or the MCP server | seconds |
+| `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool. After a change to what a tool answers. Uses the plan of whoever is signed in | 8 minutes |
+| `just thumbnails on` | Explorer shows thumbnails from this folder's release build, for the signed-in user. `off` takes them away. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt | |
+| `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
+| `python benchmarks/app.py time FILE...` | Start and reopen times of the app, processor use when idle | 20 s a file |
+| `python benchmarks/mcp_time.py FILE...` | MCP render times | 10 s a file |
+| `python benchmarks/stl_time.py [RUNS] [NAME...]` | Start to first picture and memory for STL files, from the folder in `SKIMVIEW_STL`. `stress` makes one with 9.5 million triangles and deletes it | 1 minute |
 
-## Rules (DESIGN.md section 13)
+- **Before a merge:** `just fixtures`, clippy, the correctness check, `just test-safety`, `just test-visual`, and `just test` last and alone, because its 200 ms limit fails when the PC is busy
+- **Run every test, build, timing and multi-line command in the background,** also the fast ones
+- **Nothing else may run during a timing.** Whoever times or builds takes `benchmarks/results/.lock` first. `bench.py` does it by itself, everything else through `python benchmarks/results/tools/locked.py LOCKFILE PROGRAM ARGS...`, which stops a program after 20 minutes (`LOCK_LIMIT`, in seconds)
+- After the first fetch, everything must build and test with `--offline`
+- `SKIMVIEW_CACHE` moves the cache, `SKIMVIEW_SOFTWARE=1` draws without the graphics card
 
-- Never commit `benchmarks/speed`, `benchmarks/correctness` (the NIST files), `benchmarks/stl`,
-  `benchmarks/results`, or any other CAD file the owner supplies
+## Rules for the code
+
+- Never commit `benchmarks/speed`, `benchmarks/correctness` (the NIST files), `benchmarks/stl`, `benchmarks/results`, or any other CAD file the owner supplies. They are only on this PC, and read-only except for `results`
 - Keep C++ to the kernel program only, and small
 - Minimalism applies to code, not to requirements. The kernel process split, input validation,
   failed-face reporting and tests are required, not over-engineering
-- Measure before optimising, and record results in `docs/perf.md`
+- Measure before optimising
 - After any visual change, render an image and look at it
+- Look up a library in Context7 or in its unpacked sources before writing code against it
 - Add no dependency without a one-line reason in the commit message
 - If a target cannot be met, say so with numbers. Do not lower it quietly
 - Never loosen a test, budget or reference image to get a pass. Faster with missing faces is a failure
@@ -60,10 +70,18 @@ After the first fetch, everything must build and test with `--offline`.
 - Quality before speed: drop an experiment that loses a face, moves an ID or changes a measured value, or that makes
   answers longer or harder for an AI to read. Speed targets are goals. Being slower than another program that is at
   least as good is the failure to avoid
-- Nothing else may run during a timing. Whoever times or builds takes `benchmarks/results/.lock` first
+- An idea is adopted only if it wins by more than runs differ from each other. Repeat the main claims of an agent's report first
+- Geometry code from Ottogeo goes into the kernel program and is credited in `THIRD_PARTY_NOTICES.txt`. Its Node server stays out
 - Never redraw or rescale the files in `assets/skimviewer-icons`, and never ship its `index.html` or `preview/`
 
-## OCCT trap
+## Working without the owner
 
-`SetShapeProcessFlags()` is silently ignored before `ReadFile()`. Call it after `ReadFile()` and before
-`Transfer()`, and confirm the failed-face count and the timing both moved.
+They approved the design and asked for all steps in order, without stopping for approval. Where a step asks for a choice, take the sensible option and log it in `DESIGN.md`.
+
+- **For each step:** a plan in `docs/superpowers/plans`, tests first, full tests, a code review and a Ponytail review, one commit, merge to `main`, push, documents, then the next step
+- **A missed speed target does not stop the work:** record it, try at most two more ideas, move on
+- **Stop and ask only for** money, admin rights or a credential; deleting work that is not yours; making a repository or a release public; a finding that breaks the architecture in section 2 of `DESIGN.md`
+- **Commits:** no Co-Authored-By line and no AI as author or contributor. The author address is GitHub's no-reply one, already set here. The release stays a draft
+- **Subagents and worktrees** are allowed for work that shares no files, and for code reviews
+- **Superpowers** for the workflow, but skip brainstorming. **Ponytail** at `lite`: final answers end with one or two lines on what was skipped or not checked, and any risk
+- **At the very end, show the owner:** the results table, sample renders, what missed its target, how to install it, and a table of time, triangles and defects for the STL files against `expected.json`

@@ -10,6 +10,8 @@ pub enum Dialog {
     Assistant { copied: bool },
     Licenses,
     About,
+    /// Library mode would close tabs.
+    Library,
 }
 
 /// Only text, because the app never goes online.
@@ -26,13 +28,25 @@ pub fn show(ui: &Ui, app: &mut App) {
             Dialog::Assistant { copied } => assistant(ui, app, copied),
             Dialog::Licenses => licenses(ui, app.notices.get_or_insert_with(notices), space.y - 160.),
             Dialog::About => about(ui),
+            Dialog::Library => {
+                ui.heading("Change to library mode?");
+                let others = app.tabs.len() - 1;
+                ui.label(format!("It shows one file at a time. This closes the other {others} {}, and keeps the one that is shown.", if others == 1 { "tab" } else { "tabs" }));
+            }
         }
         ui.add_space(8.);
-        let close = ui.with_layout(Layout::right_to_left(Align::Min), |ui| ui.add(filled(ui, "Close"))).inner;
+        let (close, sure) = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let asks = dialog == Dialog::Library;
+            (ui.add(filled(ui, if asks { "Cancel" } else { "Close" })), asks && ui.add(filled(ui, "Close the other tabs")).clicked())
+        }).inner;
         if ui.memory(|m| m.focused().is_none()) {
             close.request_focus(); // so that Enter works at once
         }
-        close.clicked()
+        if sure {
+            app.close_others();
+            app.use_library(true);
+        }
+        close.clicked() || sure
     });
     if modal.should_close() || modal.inner {
         (app.dialog, app.notices) = (None, None);
@@ -45,9 +59,10 @@ pub fn filled(ui: &Ui, text: &'static str) -> Button<'static> {
 }
 
 /// README.md has the same list.
-const KEYBOARD: [(&str, &str); 14] = [
-    ("Ctrl+O", "Open a file"),
-    ("Ctrl+← →", "Previous and next file in the folder"),
+const KEYBOARD: [(&str, &str); 15] = [
+    ("Ctrl+O", "Open one or more files, each in a tab"),
+    ("Ctrl+← →", "Previous and next tab, or file of the folder in library mode"),
+    ("Ctrl+W", "Close the tab"),
     ("F5", "Reload the file, and keep looking at the same place"),
     ("Ctrl+C", "Copy the value or the text that is selected"),
     ("Ctrl+Shift+C", "Copy the picture, at any time"),
@@ -59,10 +74,10 @@ const KEYBOARD: [(&str, &str); 14] = [
     ("Ctrl+Plus, Ctrl+Minus", "Larger and smaller text and buttons"),
     ("Ctrl+0", "Normal size of text and buttons"),
     ("F1", "This list"),
-    ("Esc", "Put the tool away, or close the window"),
+    ("Esc", "Put the tool away, or close the tab, and the window after the last one"),
 ];
 
-fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 8] {
+fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 9] {
     let (rotate, pan) = if middle_rotates { ("Middle drag", "Left drag, Shift + drag") } else { ("Left drag", "Middle drag, Shift + drag") };
     [
         (rotate, "Rotate"),
@@ -70,6 +85,7 @@ fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 8] {
         ("Wheel", "Zoom in and out where the pointer is"),
         ("Click", "Select a face, an edge or a body"),
         ("Click again", "Select the body it belongs to"),
+        ("Double click", "In the list of bodies: zoom in on it"),
         ("Ctrl + click", "Select more, or less"),
         ("Shift + click", "While measuring: exactly this point"),
         ("Right click", "Hide, isolate and fit"),

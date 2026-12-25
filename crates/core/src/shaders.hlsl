@@ -16,6 +16,7 @@ cbuffer Frame : register(b0) {
     float4 floor_lines[2];         // cell at the top left pixel, cells per pixel right and down, cells until it has faded
     float4 cut;                    // what is above this plane is cut away: its normal, and its distance from the scene's center
     float4 accent, grid, edge;     // colors
+    float4 cut_paint;              // of all cuts, or without alpha that of each body
     uint outlined;                 // what is highlighted has the accent's color and thick lines around it, and is not only tinted
     uint flat_faces;               // the normal of a triangle is that of its first corner
     uint2 unused;
@@ -196,7 +197,7 @@ CapPoint cap_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     float3 at = c.corner + c.across * (corner & 1) + c.up * (corner >> 1);
     o.position = mul(clip, float4(at, 1));
     o.at = float2(dot(at, normalize(c.across)), dot(at, normalize(c.up)));
-    float3 paint = to_linear(unpack(c.color).rgb);
+    float3 paint = cut_paint.a ? cut_paint.rgb : to_linear(unpack(c.color).rgb);
     o.color = c.highlighted ? chosen(paint) : tinted(paint, c.id, 0xffffffff);
     o.id = c.id;
     o.spacing = c.spacing;

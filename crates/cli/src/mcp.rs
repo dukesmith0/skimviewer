@@ -18,7 +18,7 @@ struct Server(Arc<Mutex<Desk>>);
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Say what is in a CAD model (STEP or STL file) in under 2 KB: size, number of bodies, largest parts, volume, mass, faces by type, holes and other features, frequent radii, materials. Start here. With expand, list one group in full.",
+        description = "Say what is in a CAD model (STEP or STL file) in under 2 KB: size, number of bodies, largest parts, volume, mass, faces by type, holes and other features, frequent radii, materials. Start here. With expand, list one group in full, such as metadata: everything the file says in words, like approvals, revisions, dates, people, materials and custom properties.",
         annotations(title = "Inspect a model", read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect(&self, Parameters(ask): Parameters<Inspect>, context: RequestContext<RoleServer>) -> CallToolResult {

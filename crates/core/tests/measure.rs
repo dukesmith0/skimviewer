@@ -4,7 +4,7 @@ mod common;
 
 use common::{model, placed};
 use glam::{DAffine3, DQuat, DVec3, dvec3};
-use skimview_core::measure::{self, Basis, Filter, Item, Spot, Value, along, describe, faces, one, two};
+use skimview_core::measure::{self, Basis, Filter, Item, Spot, Value, along, describe, faces, on_model, one, two};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::Scene;
 use std::path::Path;
@@ -33,6 +33,12 @@ fn item(text: &str) -> Item {
     text.parse().unwrap()
 }
 
+/// What is written on the model: each size with its name, and how long its line is.
+fn drawn(model: &Model, id: Id, viewer: [DVec3; 2]) -> Vec<(&'static str, f64, f64)> {
+    let sizes = on_model(model, &Scene::of(model), id, viewer).unwrap();
+    sizes.iter().map(|s| (s.value.name, (s.value.amount * 1e6).round() / 1e6, (s.ends[0].distance(s.ends[1]) * 1e6).round() / 1e6)).collect()
+}
+
 /// The edges of this kind in the first body.
 fn edges(model: &Model, kind: u32) -> Vec<Id> {
     let all = model.geometry[0].as_ref().unwrap().edges().iter();
@@ -48,6 +54,73 @@ fn items_are_written_as_they_are_read() {
     assert_eq!(item(" 1, 2 ,3 "), Item::Point(dvec3(1., 2., 3.), Basis::Exact));
     for bad in ["", "b0", "b1.", "b1.center.center", ".center", "b1.e4center", "1,2", "1,2,3,4", "1,2,nan", "1,2,inf", "b1.v2"] {
         assert!(bad.parse::<Item>().is_err(), "accepted {bad:?}");
+    }
+}
+
+/// From the front and a little from above.
+const VIEWER: [DVec3; 2] = [dvec3(0.6, -0.64, 0.48), dvec3(-0.3283, 0.3502, 0.8773)];
+
+#[test]
+fn sizes_are_where_they_belong() {
+    // 10 x 20 x 30 mm around the origin.
+    let block = model("block");
+    let scene = Scene::of(&block);
+    let whole = |item: Item| item.id().unwrap();
+    for (normal, sides) in [(DVec3::X, [30., 20.]), (DVec3::NEG_Y, [30., 10.]), (DVec3::Z, [20., 10.])] {
+        let id = whole(face(&block, &scene, "plane", Some(normal)));
+        assert_eq!(drawn(&block, id, VIEWER), [("length", sides[0], sides[0]), ("width", sides[1], sides[1])]);
+        for size in on_model(&block, &scene, id, VIEWER).unwrap() {
+            let middle = (size.ends[0] + size.ends[1]) / 2.;
+            assert!(size.value.basis == Basis::Exact && size.aside.dot(normal).abs() < 1e-9 && size.aside.dot(size.ends[1] - size.ends[0]).abs() < 1e-9);
+            let face_middle = normal * dvec3(5., 10., 15.);
+            assert!((middle - face_middle).normalize().distance(size.aside) < 1e-9, "{size:?} does not point out of the face");
+        }
+    }
+    let lengths: Vec<_> = edges(&block, 1).into_iter().flat_map(|e| drawn(&block, e, VIEWER)).collect();
+    assert_eq!([10., 20., 30.].map(|want| lengths.iter().filter(|l| **l == ("length", want, want)).count()), [4, 4, 4]);
+
+    // Radius 5, 20 mm long, from z = 0. The end that the viewer sees.
+    let cylinder = model("cylinder");
+    let scene = Scene::of(&cylinder);
+    let round = whole(face(&cylinder, &scene, "cylinder", None));
+    for id in [round, whole(face(&cylinder, &scene, "plane", None)), edges(&cylinder, 2)[0]] {
+        assert_eq!(drawn(&cylinder, id, VIEWER), [("diameter", 10., 10.)], "{id}");
+    }
+    for (toward, z) in [(DVec3::Z, 20.), (DVec3::NEG_Z, 0.)] {
+        let size = on_model(&cylinder, &scene, round, [toward, DVec3::Y]).unwrap()[0];
+        assert!(size.ends.iter().all(|p| (p.z - z).abs() < 1e-9), "{size:?}");
+    }
+    let sphere = model("sphere");
+    let ball = drawn(&sphere, Id::Face(0, 0), VIEWER);
+    assert!(ball.len() == 1 && ball[0].0 == "diameter" && ball[0].1 == ball[0].2, "{ball:?}");
+    let large = placed("block", &[DAffine3::from_scale(DVec3::splat(2.))]);
+    assert_eq!(drawn(&large, whole(face(&large, &Scene::of(&large), "plane", Some(DVec3::Z))), VIEWER)[0], ("length", 40., 40.));
+}
+
+/// Holes, half holes, fillets and steps: every size that is drawn is one of the table's, or that of a rectangle with that area.
+#[test]
+fn sizes_on_a_real_part_fit_the_tables() {
+    for name in ["features", "tiny", "halves", "nested_assembly_colors", "torus", "cone"] {
+        let model = model(name);
+        let scene = Scene::of(&model);
+        for (body, geometry) in (0..).zip(model.geometry.iter().flatten()) {
+            let ids = (0..geometry.edges().len() as u32).map(|i| Id::Edge(body, i)).chain((0..geometry.faces().len() as u32).map(|i| Id::Face(body, i)));
+            for id in ids {
+                let table = one(&model, &scene, Item::Whole(id)).unwrap();
+                let sizes = on_model(&model, &scene, id, VIEWER).unwrap();
+                for size in &sizes {
+                    let on_line = size.ends[0].distance(size.ends[1]);
+                    assert!(size.ends[0] == size.ends[1] || (on_line / size.value.amount - 1.).abs() < 1e-6, "{name} {id}: {size:?}");
+                    let known = table.iter().any(|v| v.name == size.value.name && (v.amount / size.value.amount - 1.).abs() < 1e-9);
+                    let Id::Face(_, f) = id else { assert!(known, "{name} {id}: {size:?} is not in {table:?}"); continue };
+                    assert!(known || FACE_KINDS[geometry.faces()[f as usize].kind as usize] == "plane", "{name} {id}: {size:?} is not in {table:?}");
+                }
+                // A hole only makes the area smaller.
+                if let ([a, b], Id::Face(..)) = (&sizes[..], id) {
+                    assert!(value(&table, "area") <= a.value.amount * b.value.amount * (1. + 1e-6), "{name} {id}");
+                }
+            }
+        }
     }
 }
 

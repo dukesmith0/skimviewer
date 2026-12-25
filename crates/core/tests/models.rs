@@ -190,3 +190,13 @@ fn what_was_left_out_is_said() {
     assert_eq!((some["count"].as_u64(), some["list"].as_array().unwrap().len(), some["list"][0]["id"].as_str()), (Some(6), 2, Some("b2")));
     assert!(group("holes", 0..9).unwrap_err().contains("parts, bodies, features, radii, file"));
 }
+
+/// All bodies of a cached model are in one block of memory. Counted once for each body, a large assembly had gigabytes.
+#[test]
+fn the_bodies_of_a_model_are_as_large_as_its_file() {
+    for name in ["block", "nested_boxes", "nested_assembly_colors"] {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).with_extension("skim").metadata().unwrap().len() as usize;
+        let bodies: usize = model(name).geometry.iter().flatten().map(|g| g.size()).sum();
+        assert!((file / 2..=file).contains(&bodies), "{name}: {bodies} of {file} bytes");
+    }
+}

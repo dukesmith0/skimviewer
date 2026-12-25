@@ -5,6 +5,7 @@ mod app;
 mod cube;
 mod dialogs;
 mod handles;
+mod handover;
 mod icons;
 mod settings;
 mod theme;
@@ -23,6 +24,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use ui::Ask;
@@ -42,7 +44,9 @@ type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
 enum Happened {
     /// `App::receive` has something to do.
     Arrived,
-    Chosen(Option<PathBuf>),
+    Chosen(Vec<PathBuf>),
+    /// Somebody has started the app again, for these files.
+    Handed(Vec<PathBuf>),
     /// Where to export to, and what that makes. Taken before the question, because another file may arrive meanwhile.
     Target(PathBuf, Make),
     /// A question without an answer.
@@ -59,8 +63,12 @@ struct Main {
     open: Option<Open>,
     /// The dialog is there.
     choosing: bool,
+    /// To open with the next picture. Files that are dropped together, or opened together in Explorer, come one by one.
+    files: Vec<PathBuf>,
     /// Before this there is no other picture, because of the limit in the settings.
     next: Option<Instant>,
+    /// From then on it takes no more files from others.
+    closing: Arc<AtomicBool>,
 }
 
 /// When the picture after one that is drawn now may come. Counted from when this one was due, as nobody comes exactly on time.
@@ -86,16 +94,29 @@ struct Open {
 }
 
 fn main() {
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let settings = Settings::load();
+    let door = handover::name();
+    let given = || !settings.library && !files.is_empty() && handover::give(&door, &files);
+    if given() {
+        return;
+    }
+    let pipe = handover::claim(&door);
+    if pipe.is_none() && given() {
+        return; // another one that started at the same time was faster
+    }
     let renderer = std::thread::spawn(|| Renderer::new(std::env::var_os("SKIMVIEW_SOFTWARE").is_some()));
     let events = EventLoop::with_user_event().build().unwrap_or_else(|e| fail(e));
     let proxy = events.create_proxy();
     let wake = proxy.clone();
     let mut app = App::new(settings.clone(), Arc::new(move || _ = wake.send_event(Happened::Arrived)));
-    if let Some(file) = std::env::args_os().nth(1) {
-        app.open(file.into());
+    let window = proxy.clone();
+    let closing = Arc::new(AtomicBool::new(false));
+    if let Some(pipe) = pipe {
+        handover::listen(pipe, closing.clone(), move |files| _ = window.send_event(Happened::Handed(files)));
     }
-    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, next: None };
+    app.open(files);
+    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), next: None, closing };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -155,6 +176,7 @@ impl Main {
             return; // minimized
         }
         self.next = Some(after(self.next, Instant::now(), app.settings.frames()));
+        app.open(std::mem::take(&mut self.files));
         app.receive();
         open.letters(app);
         let mut screen = open.screen.take().expect("put back below");
@@ -169,6 +191,10 @@ impl Main {
             open.turning_pointer(events);
         }
 
+        if self.settings.library != app.settings.library {
+            app.settings.save(&self.settings); // the next start of the app has to know it
+            self.settings.library = app.settings.library;
+        }
         if open.dark != app.settings.dark {
             open.dark = app.settings.dark;
             theme::choose(&ctx, open.dark);
@@ -245,7 +271,8 @@ impl Main {
         let (Some(open), false) = (&self.open, std::mem::replace(&mut self.choosing, true)) else { return };
         let dialog = rfd::FileDialog::new().set_parent(&open.window).add_filter("CAD models", &app::EXTENSIONS);
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || proxy.send_event(Happened::Chosen(dialog.pick_file())));
+        let library = self.app.settings.library;
+        std::thread::spawn(move || proxy.send_event(Happened::Chosen(if library { dialog.pick_file().into_iter().collect() } else { dialog.pick_files().unwrap_or_default() })));
     }
 
     fn choose_target(&mut self, what: Ask) {
@@ -297,8 +324,8 @@ impl Open {
 
     /// Shows the name of the file. After the picture, so that benchmarks/app.py knows when that is there.
     fn name(&mut self, app: &App) {
-        let Some(document) = &app.document else { return };
-        let title = format!("{} - {PRODUCT}", document.path.file_name().unwrap_or_default().to_string_lossy());
+        let file = app.document.as_ref().map(|d| d.path.file_name().unwrap_or_default().to_string_lossy());
+        let title = file.map_or(PRODUCT.into(), |name| format!("{name} - {PRODUCT}"));
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
@@ -311,7 +338,7 @@ impl Open {
             return;
         }
         let wide = |text: &str| text.chars().any(|c| c >= '\u{2e80}');
-        let paths = app.settings.recent.iter().chain(app.loading.as_ref().map(|l| &l.path)).chain(app.document.as_ref().map(|d| &d.path));
+        let paths = app.settings.recent.iter().chain(app.tabs.iter().map(|t| &t.path));
         let in_file = app.document.iter().flat_map(|d| app::texts(&d.model.structure));
         if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) {
             self.wide_fonts = true;
@@ -339,9 +366,17 @@ impl ApplicationHandler<Happened> for Main {
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
         self.next = None; // what has arrived is shown at once
-        self.choosing &= matches!(event, Happened::Arrived);
+        self.choosing &= matches!(event, Happened::Arrived | Happened::Handed(_));
         match event {
-            Happened::Chosen(Some(file)) => self.app.open(file),
+            Happened::Chosen(files) => self.files.extend(files),
+            Happened::Handed(files) => {
+                self.files.extend(files);
+                self.app.settings.library = false; // files are only handed over with tabs, so another window has switched to them
+                if let Some(open) = &self.open {
+                    open.window.set_minimized(false);
+                    open.window.focus_window();
+                }
+            }
             Happened::Target(path, make) => self.app.save(path, make),
             _ => {}
         }
@@ -365,7 +400,7 @@ impl ApplicationHandler<Happened> for Main {
             // While its border is dragged, Windows leaves no time for waiting.
             WindowEvent::Resized(_) => self.next = None,
             WindowEvent::DroppedFile(file) => {
-                self.app.open(file.clone());
+                self.files.push(file.clone());
                 open.window.request_redraw();
                 return;
             }
@@ -379,6 +414,7 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.closing.store(true, Ordering::Relaxed);
         self.app.finish_saving();
         let Some(open) = &self.open else { return };
         let settings = &mut self.app.settings;

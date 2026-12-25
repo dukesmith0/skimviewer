@@ -82,6 +82,16 @@ fn an_assistant_can_look_at_a_model() {
     assert_eq!(names, [("check", Some(true)), ("diff", Some(true)), ("find", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true)), ("section", Some(true))]);
 
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim"}));
+    assert_eq!(facts["file"]["protocol"], "AP214");
+    let file = session.facts("inspect", json!({"file": "block.skim", "expand": "file"}))["file"].take();
+    assert_eq!((&file["protocol"], &file["modeling_accuracy"], &file["revision"], &file["stated"]), (&json!("AP214"), &json!("1e-07 mm"), &Value::Null, &Value::Null));
+    let all = session.facts("inspect", json!({"file": "nested_assembly_colors.skim", "expand": "metadata", "limit": 100}));
+    let rows: Vec<_> = all["list"].as_array().unwrap().iter().map(|r| ["of", "name", "value"].map(|k| r[k].as_str().unwrap())).collect();
+    for row in [["file", "STEP version", "AP214"], ["b1-b6", "category", "part"], ["bracket with pins", "category", "part"], ["file", "category", "part"]] {
+        assert_eq!(rows.iter().filter(|r| **r == row).count(), 1, "{row:?} in {rows:?}");
+    }
+    assert!(rows.is_sorted_by_key(|r| r[0] != "file") && rows.iter().any(|r| r[1] == "part ID" && r[2] == "pin"), "{rows:?}");
+    assert_eq!(all["count"], rows.len());
     assert_eq!((facts["bodies"].as_u64(), facts["units"].as_str()), (Some(6), Some("mm")));
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim", "expand": "bodies", "from": 2, "limit": 2}));
     assert_eq!((facts["list"][0]["id"].as_str(), facts["list"].as_array().unwrap().len()), (Some("b2"), 2));

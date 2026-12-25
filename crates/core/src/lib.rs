@@ -20,7 +20,7 @@ pub mod stl;
 pub mod thumbnail;
 
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 
@@ -56,11 +56,11 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Opens a file in the app, which is beside this program and stays when this program ends. Returns its process ID.
-pub fn open_window(file: &Path) -> Result<u32, String> {
-    let cannot = |e| format!("cannot open {}: {e}", file.display());
-    std::fs::File::open(file).map_err(cannot)?;
-    let file = std::path::absolute(file).map_err(cannot)?;
+/// Opens files in the app, which is beside this program and stays when this program ends. If it is open already, that
+/// window takes them.
+pub fn open_window(files: &[PathBuf]) -> Result<(), String> {
+    let full = |file: &PathBuf| std::fs::File::open(file).and_then(|_| std::path::absolute(file)).map_err(|e| format!("cannot open {}: {e}", file.display()));
+    let files = files.iter().map(full).collect::<Result<Vec<_>, _>>()?;
     let name = format!("{}.exe", PRODUCT.to_lowercase());
     let app = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(&name);
     if !app.is_file() {
@@ -73,8 +73,8 @@ pub fn open_window(file: &Path) -> Result<u32, String> {
     }
     // In its own folder, because the one it runs in cannot be renamed or deleted.
     let folder = app.parent().unwrap_or(Path::new("."));
-    let started = Command::new(&app).arg(file).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    started.map(|app| app.id()).map_err(|e| format!("cannot start {name}: {e}"))
+    let started = Command::new(&app).args(files).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    started.map(drop).map_err(|e| format!("cannot start {name}: {e}"))
 }
 
 #[cfg(test)]

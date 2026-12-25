@@ -87,6 +87,18 @@ pub fn read(file: &[u8]) -> Result<Mesh, String> {
     mesh.finished()
 }
 
+/// The line of text at the start, where some programs write a name or their own.
+pub fn title(file: &[u8], text: bool) -> String {
+    let start = if text {
+        let line = file.strip_prefix(b"\xef\xbb\xbf").unwrap_or(file).trim_ascii_start();
+        let line = line.split(|b| matches!(b, b'\n' | b'\r')).next().unwrap_or_default();
+        line.get(5..).filter(|_| line[..5].eq_ignore_ascii_case(b"solid")).unwrap_or_default()
+    } else {
+        file[..file.len().min(HEAD - 4)].split(|b| *b == 0).next().unwrap_or_default()
+    };
+    String::from_utf8_lossy(start).replace(char::is_control, " ").trim().into()
+}
+
 /// The number of triangles in a binary file.
 pub fn count(file: &[u8]) -> usize {
     file.len().saturating_sub(HEAD) / RECORD
@@ -534,6 +546,18 @@ mod tests {
     fn binary_files_are_read_whatever_their_title_says() {
         for title in ["", "solid part", "solid\nfacet normal 0 0 1\nouter loop\nvertex"] {
             assert_eq!(read(&binary(title, &cube(0.))), Ok(Mesh { corners: corners(&cube(0.)), text: false, unreadable: 0 }), "{title:?}");
+        }
+        for (file, text, says) in [
+            (binary("solid part 7", &cube(0.)), false, "solid part 7"),
+            (binary(&"x".repeat(80), &cube(0.)), false, &"x".repeat(80)),
+            (binary("", &cube(0.)), false, ""),
+            (b"\xef\xbb\xbf\n SOLID  bracket v2 \r\nfacet".to_vec(), true, "bracket v2"),
+            (b"solid\nfacet".to_vec(), true, ""),
+            (b"facet".to_vec(), true, ""),
+            (b"so".to_vec(), true, ""),
+            (vec![], false, ""),
+        ] {
+            assert_eq!(title(&file, text), says);
         }
         let longer = [binary("", &cube(0.)), vec![0; 7]].concat();
         assert_eq!(read(&longer).unwrap().corners.len(), 36, "bytes after the end");

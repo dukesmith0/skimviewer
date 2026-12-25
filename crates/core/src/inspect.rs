@@ -3,17 +3,17 @@
 use crate::features::Feature;
 use crate::mass::{self, Mass, Solid};
 use crate::measure::{Basis, scale};
-use crate::model::{FACE_KINDS, Id, Model};
+use crate::model::{FACE_KINDS, Id, Model, Structure};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short, shorten};
 use crate::shot::color;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// What `group` can list.
-pub const GROUPS: [&str; 5] = ["parts", "bodies", "features", "radii", "file"];
+pub const GROUPS: [&str; 6] = ["parts", "bodies", "features", "radii", "file", "metadata"];
 /// What `features` can look for.
 pub const FEATURES: [&str; 5] = ["hole", "fillet", "chamfer", "pocket", "unknown"];
 /// Bytes of a summary as JSON. DESIGN.md allows 2048 for the whole answer, which says a little more.
@@ -87,24 +87,77 @@ pub fn group(model: &Model, scene: &Scene, matter: &Matter, name: &str, range: R
         "features" => return features(model, scene, matter, None, None, range),
         "radii" if !model.structure.mesh => some(&radii(scene), range, Value::clone),
         "radii" => return Err(crate::stl::NO_FACES.into()),
-        "file" => {
-            let mut file = model.structure.file.clone();
-            // What Open CASCADE writes if nobody gives a name.
-            if file.author == "Author" {
-                file.author.clear();
-            }
-            json!({ "file": file })
-        }
+        "file" => json!({ "file": header(model) }),
+        "metadata" => return Ok(metadata(model, scene, range)),
         _ => return Err(format!("There is no group {name}. Use {}", GROUPS.join(", "))),
     };
     shorten(&mut facts, ROUGH);
     Ok(facts)
 }
 
+fn header(model: &Model) -> Value {
+    let file = &model.structure.file;
+    // What Open CASCADE writes if nobody gives a name.
+    let author = if file.author == "Author" { "" } else { &file.author };
+    json!({
+        "name": file.name, "protocol": file.protocol(), "schema": file.schema, "description": file.description, "author": author,
+        "organization": file.organization, "system": file.system, "preprocessor": file.preprocessor, "date": file.date, "unit": file.unit,
+        "security": file.security(), "approval": file.approval(), "revision": file.revision(),
+        "design_date": file.design_date(), "modeling_accuracy": file.accuracy(),
+    })
+}
+
+/// Everything the file says in words, in its own words: first about the whole file, then about its parts. What is the same
+/// for several parts is there once.
+fn metadata(model: &Model, scene: &Scene, range: Range<usize>) -> Value {
+    const LONGEST: usize = 2000; // letters
+    let Structure { file, bodies, .. } = &model.structure;
+    let mut rows: Vec<(&str, &str, String, BTreeSet<u32>)> = Vec::new();
+    let mut place = HashMap::new();
+    let mut say = |of, name, value: &str, about: &[u32]| {
+        let value = cut(value.trim(), LONGEST);
+        if !value.is_empty() {
+            let at = *place.entry((of, name, value.clone(), about.is_empty())).or_insert(rows.len());
+            if at == rows.len() {
+                rows.push((of, name, value, BTreeSet::new()));
+            }
+            rows[at].3.extend(about);
+        }
+    };
+    let protocol = file.protocol();
+    for (name, value) in [
+        ("name", &file.name), ("STEP version", &protocol), ("schema", &file.schema), ("description", &file.description), ("author", &file.author),
+        ("organization", &file.organization), ("system", &file.system), ("preprocessor", &file.preprocessor), ("date", &file.date), ("unit", &file.unit),
+    ] {
+        say("", name, value, &[]);
+    }
+    for s in &file.stated {
+        say(&s.of, &s.name, &s.value, &s.bodies);
+    }
+    for (b, part) in (0..).zip(bodies) {
+        for (name, value) in [("part ID", &part.part_id), ("description", &part.description), ("material", &part.material)] {
+            say("", name, value, &[b]);
+        }
+        part.layers.iter().for_each(|layer| say("", "layer", layer, &[b]));
+        part.properties.iter().for_each(|(name, value)| say("", name, value, &[b]));
+    }
+    rows.sort_by_key(|row| !(row.0.is_empty() && row.3.is_empty())); // keeps the order otherwise
+    let list = rows.iter().take(range.end).skip(range.start).map(|(of, name, value, about)| {
+        let placed = (0..).map(Id::Body).zip(&scene.instances).filter(|(_, i)| about.contains(&(i.body as u32)));
+        let of = match about.is_empty() {
+            true if of.is_empty() => "file".into(),
+            true => cut(of, NAME),
+            false => ranges(&placed.map(|(id, _)| id).collect::<Vec<_>>()),
+        };
+        json!({ "of": of, "name": cut(name, NAME), "value": value })
+    });
+    json!({ "count": rows.len(), "list": list.collect::<Vec<_>>() })
+}
+
 fn about_file(model: &Model, letters: usize) -> Value {
     let file = &model.structure.file;
     let text = |t: &str| cut(t, letters);
-    json!({ "name": text(&file.name), "format": text(&file.schema), "made_with": text(&file.system), "date": text(&file.date), "unit": unit(model) })
+    json!({ "name": text(&file.name), "protocol": file.protocol(), "format": text(&file.schema), "made_with": text(&file.system), "date": text(&file.date), "unit": unit(model) })
 }
 
 /// Of the numbers in the file.

@@ -1,7 +1,7 @@
 //! Opens a model: from the cache, or by running the kernel in a process of its own.
 
 use crate::cache::{self, Cache};
-use crate::model::{self, Geometry, Model, Structure, Summary};
+use crate::model::{self, Geometry, Model, Stated, Structure, Summary};
 use crate::section::Section;
 use crate::stl;
 use std::collections::HashSet;
@@ -165,8 +165,10 @@ fn open_stl(path: &Path, preview: bool, on: &mut dyn FnMut(Event) -> bool) -> Re
         send(Event::Waiting)?;
     }
     let mesh = stl::read(&bytes).map_err(|e| cannot(&e))?;
+    let title = stl::title(&bytes, mesh.text);
     drop(bytes);
     let mut model = Model::new(mesh.structure(&path.file_stem().unwrap_or_default().to_string_lossy()));
+    model.structure.file.stated.push(Stated { name: "text at the start".into(), value: title, ..Default::default() });
     // Before the structure, so that both come together and nobody sees an empty view.
     let body = mesh.body().map_err(|e| cannot(&e))?;
     (model.geometry[0], model.summary.unreadable) = (Some(body.clone()), mesh.unreadable);

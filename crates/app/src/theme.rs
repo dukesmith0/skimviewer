@@ -16,6 +16,8 @@ pub struct Theme {
     pub model_edge: Color32,
     /// Selection, the active tool, measurements, the section plane and keyboard focus. Nothing else.
     pub accent: Color32,
+    /// Cut faces that are to stand out from their bodies.
+    pub cut: Color32,
     pub error: Color32,
     /// X, Y and Z: red, green and blue, as light or dark as it takes to read them.
     pub axes: [Color32; 3],
@@ -36,6 +38,7 @@ pub const LIGHT: Theme = Theme {
     grid: hex(0xD3D7DA),
     model_edge: hex(0x2B2E31),
     accent: hex(0x0B7A7C),
+    cut: hex(0xE07A2F),
     error: hex(0xB3261E),
     axes: [hex(0xB8322A), hex(0x2E7D32), hex(0x2A5BD7)],
 };
@@ -51,6 +54,7 @@ pub const DARK: Theme = Theme {
     grid: hex(0x26292C),
     model_edge: hex(0x0A0B0C),
     accent: hex(0x3CC8C4),
+    cut: hex(0xE07A2F),
     error: hex(0xFF8A80),
     axes: [hex(0xF0716A), hex(0x6CC070), hex(0x7FA8FF)],
 };
@@ -104,11 +108,11 @@ impl Theme {
 
     /// For what is drawn into the picture of the model.
     pub fn palette(&self) -> Palette {
-        let [background, accent, grid, edge] = [self.viewport, self.accent, self.grid, self.model_edge].map(|color| {
+        let [background, accent, cut, grid, edge] = [self.viewport, self.accent, self.cut, self.grid, self.model_edge].map(|color| {
             let [r, g, b, _] = egui::Rgba::from(color).to_array();
             [r, g, b]
         });
-        Palette { background, accent, grid, edge }
+        Palette { background, accent, cut, grid, edge }
     }
 
     fn visuals(&self) -> Visuals {

@@ -9,7 +9,7 @@ Where the work is and what comes next, for a session with no other context. `CLA
 | Folder | `C:\Users\craigs\source\projects\skimviewer\skimviewer`. It was one level higher until 2026-12-24. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
 | `main` | Steps 0 to 6b and the audit, all checks passed. Pushed |
-| `step-6c-looks` | Step 6c, the owner's feedback on it and the fixes from its review. **Not merged**: the owner still has to say that the new look of cuts is right. Then `SKIMVIEW_ACCEPT=1` for `section.png`, `section-transparent.png` and `section-ghost.png`, all checks, merge |
+| `step-6c-looks` | Step 6c, committed. Step 6d is on top of it. **Not merged and not pushed**: the owner tries 6d first, and has not said yes to a merge |
 | `step-7-release` | Only on this PC: `tools/notices.py`, which writes the list of licenses. Sits on the first commit of `step-6c-looks` |
 | Prepared | The branch `steps-6b-6c-7`, one commit, only on this PC: first code for the installer and the license list. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its documents are out of date |
 | GitHub | https://github.com/dukesmith0/skimviewer. Both repositories are private. Only the owner makes them public |
@@ -30,22 +30,20 @@ Where the work is and what comes next, for a session with no other context. `CLA
 | 6a. Analysis in the CLI and MCP | done. An AI got all 20 questions right for each tool, in all 21 sessions |
 | 6b. Explorer thumbnails | done. Switched on with `just thumbnails on`, later by the installer |
 | Audit, two repositories, `skimview open` | done |
-| 6c. Icons, light and dark themes, menus, section handles, faster drawing | done, not merged |
-| **6d. Tabs, sizes on the model, more for the section** | **next** |
-| 7. Installer, file types, README, draft release | after that |
-| Comparison with F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files | last of all, as the owner decided |
+| 6c. Icons, light and dark themes, menus, section handles, faster drawing | done. The owner accepted the look of the cuts |
+| 6d. Tabs or library mode, one window for all files, sizes on the model, more for the section, all metadata | done, reviewed. The owner tries it with the installer |
+| **7. Installer, file types, README, draft release** | **in progress on `step-7-release`** |
+| Comparison with F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files | last, as the owner decided. What may come later is under "Future ideas" in section 11 of `DESIGN.md` |
 
 All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed values, and every picture was looked at.
 
 ## Next action
 
-**Step 6d** by its plan `docs/superpowers/plans/2026-12-24-step-6d-tabs-and-sizes.md`. How things look is judged by the owner: open a copy for them with numbered steps to check, and merge after that.
-
-Then **Step 7** on `step-7-release`, by its plan `docs/superpowers/plans/2026-12-24-step-7-release.md` and section 10 of `DESIGN.md`.
+**Step 7** on `step-7-release`, by its plan `docs/superpowers/plans/2026-12-24-step-7-release.md` and section 10 of `DESIGN.md`. The owner wants to go through the whole installation from GitHub: the draft release, the installer, then the plugins of `skimviewer-ai`. Also take in what they say about step 6d: the orange of "Contrast", the labels on the model, the tabs.
 
 ## Needed for what comes
 
-- **Step 7:** the owner wants an `.exe` and an `.msi`. Inno Setup is not installed yet (`winget install JRSoftware.InnoSetup`, for the user only). The release build should leave out the picture libraries of OCCT that nobody uses
+- **Step 7:** the owner wants an `.exe` and an `.msi`. The release build should leave out the picture libraries of OCCT that nobody uses
 - **Comparison:** F3D 4.0.1 (`f3d-download`), Foxtrot's source (`foxtrot`, not built), Papa's viewer (`papa`) and Ottogeo's server (`ottogeo`) are in `benchmarks/results/tools`, which git ignores. `benchmarks/viewers.py` times the viewers all in the same way, but has not run yet
 - **Reports and prototypes of the speed experiments,** and earlier kernels to compare with, are in the same folder. `mimalloc/compare.py` measures the first body
 
@@ -57,7 +55,7 @@ Then **Step 7** on `step-7-release`, by its plan `docs/superpowers/plans/2026-12
 - The real window at another scale than this screen's 200 %. The pictures of the tests are at 100, 125, 150 and 200 %
 - Thumbnails of files on OneDrive that are not on the PC yet. Windows may download them, as it may for images
 
-## Ideas, not built
+## Ideas for more speed, not built
 
 - Draw the first picture of a small STL file without the graphics driver, and change over when it is ready. Worth it if another viewer turns out to be faster
 - Take the area of single faces from the exact calculation for bodies. It would cost up to 4 s once for each file

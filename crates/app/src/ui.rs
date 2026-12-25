@@ -1,6 +1,6 @@
 //! Panels, menus, tree and mouse.
 
-use crate::app::{App, Tool, name_of, short};
+use crate::app::{App, Document, Tool, name_of, one_line};
 use crate::cube;
 use crate::dialogs::{self, Dialog, filled};
 use crate::handles::{self, Solid};
@@ -8,13 +8,14 @@ use crate::icons::{self, Icon};
 use crate::settings::{Display, MOST_FRAMES};
 use crate::theme;
 use egui::containers::menu::{MenuButton, MenuConfig, menu_style};
-use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Stroke, Ui, UiBuilder, vec2};
+use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
+use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Label, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rangef, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Slider, SliderClamping, Stroke, Ui, UiBuilder, vec2};
 use glam::{DQuat, DVec2, DVec3, Vec3};
 use skimview_core::PRODUCT;
 use skimview_core::annotate::box_lines;
 use skimview_core::cache::Cache;
 use skimview_core::camera::Up;
-use skimview_core::measure::{self, Basis, Item, Spot};
+use skimview_core::measure::{self, Basis, Item, Size, Spot};
 use skimview_core::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, FINE, Geometry, Id, UNITS};
 use skimview_core::render::{Colors, Pick, Renderer, Show, Style, View};
 use skimview_core::section::{self, Section};
@@ -82,6 +83,9 @@ pub fn show(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> 
     app.glide(ui.input(|i| i.time));
     let mut ask = keys(ui, app, renderer);
     Panel::top("menu").show(ui, |ui| ask = menu(ui, app, renderer).or(ask));
+    if !app.tabs.is_empty() && !app.settings.library {
+        Panel::top("tabs").show(ui, |ui| ask = tabs(ui, app).or(ask));
+    }
     let mut sidebar = app.sidebar;
     Panel::left("sidebar").default_size(270.).size_range(180.0..=600.).show_collapsible(ui, &mut sidebar, |ui| side(ui, app));
     app.sidebar = sidebar;
@@ -123,10 +127,11 @@ fn keys(ui: &Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     }
     // egui itself closes an open menu, and has already left the field or button that the keyboard was on.
     if !Popup::is_any_open(ctx) && !app.focused && pressed(Modifiers::NONE, K::Escape) {
-        if app.tool == Tool::Select {
-            return Some(Ask::Exit);
+        match app.tool {
+            Tool::Select if app.tabs.len() > 1 => app.close(app.tab),
+            Tool::Select => return Some(Ask::Exit),
+            _ => app.use_tool(Tool::Select),
         }
-        app.use_tool(Tool::Select);
     }
     if pressed(Modifiers::NONE, K::M) {
         app.use_tool(if app.tool == Tool::Measure { Tool::Select } else { Tool::Measure });
@@ -138,11 +143,12 @@ fn keys(ui: &Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
         }
     }
     for (key, step) in [(K::ArrowLeft, -1), (K::ArrowRight, 1)] {
-        if pressed(Modifiers::COMMAND, key)
-            && let Some(path) = app.neighbour(step)
-        {
-            app.open(path);
+        if pressed(Modifiers::COMMAND, key) {
+            app.go_beside(step);
         }
+    }
+    if pressed(Modifiers::COMMAND, K::W) && !app.settings.library {
+        app.close(app.tab);
     }
     if pressed(Modifiers::NONE, K::F1) {
         app.dialog = Some(Dialog::Keys);
@@ -196,6 +202,56 @@ fn menu(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     ask
 }
 
+/// One for each open file. They can be dragged, and closed with their X or the middle mouse button.
+fn tabs(ui: &mut Ui, app: &mut App) -> Option<Ask> {
+    const GAP: f32 = 2.;
+    let theme = theme::now(ui);
+    let (mut go, mut close, mut to, mut more) = (None, None, None, false);
+    ui.spacing_mut().item_spacing.x = GAP;
+    ui.horizontal(|ui| {
+        let room = ui.available_width() - 30.; // for the plus
+        let width = (room / app.tabs.len() as f32 - GAP).clamp(90., 200.);
+        let strip = |ui: &mut Ui| {
+            for (i, tab) in app.tabs.iter().enumerate() {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+                let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+                let response = ui.interact(rect, Key::unique(("tab", tab.number)), Sense::click_and_drag()).on_hover_text(tab.path.display().to_string());
+                let here = i == app.tab;
+                ui.painter().rect_filled(rect, 4., if here { theme.selected() } else if response.hovered() { theme.border } else { theme.control });
+                theme::ring(ui, &response);
+                let mut inside = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(8., 0.))).layout(Layout::right_to_left(Align::Center)));
+                if icons::button(&mut inside, Icon::Close, &format!("Close {name}"), "", false).clicked() || response.middle_clicked() {
+                    close = Some(i);
+                }
+                inside.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(&*name).truncate().selectable(false)));
+                if response.clicked() {
+                    go = Some(i);
+                }
+                if let (true, Some(at)) = (response.dragged_by(PointerButton::Primary), response.interact_pointer_pos()) {
+                    let steps = ((at.x - rect.center().x) / (width + GAP)).round() as isize;
+                    to = Some((i, i.saturating_add_signed(steps).min(app.tabs.len() - 1)));
+                }
+                let last = Key::unique("last tab");
+                if here && ui.data(|d| d.get_temp(last)) != Some(tab.number) {
+                    ui.data_mut(|d| d.insert_temp(last, tab.number));
+                    response.scroll_to_me(None);
+                }
+            }
+        };
+        // The wheel scrolls. A bar would lie on the tabs, or need a line of its own.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        ScrollArea::horizontal().max_width(room).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(strip));
+        more = icons::button(ui, Icon::Plus, "Open more files", "Ctrl+O", false).clicked();
+    });
+    match (to, close, go) {
+        (Some((from, to)), ..) if from != to => app.move_tab(from, to),
+        (_, Some(tab), _) => app.close(tab),
+        (.., Some(tab)) => app.go(tab),
+        _ => {}
+    }
+    more.then_some(Ask::ChooseFile)
+}
+
 fn file(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     let mut ask = None;
     if ui.add(Button::new("Open…").shortcut_text("Ctrl+O")).clicked() {
@@ -206,7 +262,7 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
             for path in app.settings.recent.clone() {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
-                    app.open(path);
+                    app.open(vec![path]);
                 }
             }
             ui.separator();
@@ -216,16 +272,21 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
         });
     });
     ui.separator();
-    if app.beside.is_none() {
-        app.beside = Some([-1, 1].map(|step| app.neighbour(step)));
+    let library = app.settings.library;
+    if library && app.beside.is_none() {
+        app.beside = Some([-1, 1].map(|step| app.neighbour(step).is_some()));
     }
-    for ((name, key), path) in [("Previous file", "Ctrl+←"), ("Next file", "Ctrl+→")].into_iter().zip(app.beside.clone().into_iter().flatten()) {
-        if ui.add_enabled(path.is_some(), Button::new(name).shortcut_text(key)).clicked()
-            && let Some(path) = path
-        {
-            app.open(path);
+    let there = app.beside.filter(|_| library).unwrap_or([!library && app.tabs.len() > 1; 2]);
+    let names = if library { ["Previous file", "Next file"] } else { ["Previous tab", "Next tab"] };
+    for (((name, there), key), step) in names.into_iter().zip(there).zip(["Ctrl+←", "Ctrl+→"]).zip([-1, 1]) {
+        if ui.add_enabled(there, Button::new(name).shortcut_text(key)).clicked() {
+            app.go_beside(step);
         }
     }
+    if !library && ui.add_enabled(!app.tabs.is_empty(), Button::new("Close tab").shortcut_text("Ctrl+W")).clicked() {
+        app.close(app.tab);
+    }
+    ui.separator();
     let shown = app.document.as_ref().is_some_and(|d| !d.too_large);
     if ui.add_enabled(app.document.is_some(), Button::new("Reload").shortcut_text("F5")).clicked() {
         app.reload();
@@ -283,6 +344,9 @@ fn copy_picture(ui: &Ui, app: &mut App, renderer: &mut Renderer) {
 
 /// Says for a moment what has been done.
 fn toast(ui: &Ui, app: &mut App, rect: Rect) {
+    if std::mem::take(&mut app.left_out) {
+        app.toast = Some(("Only the first file was opened. Library mode shows one at a time", ui.input(|i| i.time) + 5.));
+    }
     let Some((text, until)) = app.toast else { return };
     let left = until - ui.input(|i| i.time);
     let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12.)).show(ui.ctx(), |ui| {
@@ -301,6 +365,9 @@ fn toast(ui: &Ui, app: &mut App, rect: Rect) {
 
 /// How many pictures a second the last movement had. Nothing is drawn while nothing changes, so it stays then.
 fn frame_rate(ui: &Ui, app: &mut App, rect: Rect) {
+    if !app.settings.show_frames {
+        return;
+    }
     let now = ui.input(|i| i.time);
     if app.frames.last().is_some_and(|last| now - last > 0.25) {
         app.frames.clear();
@@ -322,6 +389,19 @@ fn stay_open() -> MenuConfig {
 
 fn preferences(ui: &mut Ui, app: &mut App) {
     theme::switches(ui);
+    ui.weak("Files");
+    ui.horizontal(|ui| {
+        let mut library = app.settings.library;
+        ui.radio_value(&mut library, false, "Tabs").on_hover_text("Every file has a tab, all in one window. Ctrl + arrows go from tab to tab");
+        ui.radio_value(&mut library, true, "Library").on_hover_text("One file at a time. Ctrl + arrows go through its folder");
+        if library != app.settings.library {
+            app.use_library(library);
+            if app.dialog.is_some() {
+                ui.close(); // the question is behind the menu otherwise
+            }
+        }
+    });
+    ui.separator();
     let settings = &mut app.settings;
     ui.weak("Theme");
     ui.horizontal(|ui| {
@@ -349,6 +429,7 @@ fn preferences(ui: &mut Ui, app: &mut App) {
             settings.most_frames = Some(most);
         }
     });
+    ui.checkbox(&mut settings.show_frames, "Show them in the view").on_hover_text("How many frames a second the last movement had, at the top left");
     ui.separator();
     ui.weak("Copy picture");
     ui.horizontal(|ui| {
@@ -508,16 +589,25 @@ fn section_settings(ui: &mut Ui, app: &mut App, section: Section) {
     // About the picture: a pixel of movement and what can be seen of it.
     let pixel = app.camera.height / f64::from(app.place[3]) / unit;
     let decimals = (1. - pixel.log10()).clamp(2., 9.) as usize;
-    Grid::new("section").num_columns(2).spacing([10., 4.]).show(ui, |ui| {
-        let mut offset = section.offset / unit;
+    let grid = |name| Grid::new(name).num_columns(2).min_col_width(40.).spacing([10., 4.]);
+    let mut offset = section.offset / unit;
+    let mut moved = grid("offset").show(ui, |ui| {
+        ui.weak("Offset");
+        ui.add(DragValue::new(&mut offset).speed(pixel).max_decimals(decimals).suffix(if app.display.inches { " in" } else { " mm" })).changed()
+    }).inner;
+    if let Some((low, high)) = app.document.as_ref().and_then(Document::extent) {
+        // From one end of the model to the other.
+        let (middle, half) = (((low + high) / 2.).dot(normal) / unit, ((high - low) / 2.).dot(normal.abs()) / unit);
+        ui.spacing_mut().slider_width = ui.available_width();
+        moved |= ui.add(Slider::new(&mut offset, middle - half..=middle + half).show_value(false).clamping(SliderClamping::Never)).on_hover_text("From one end of the model to the other").changed();
+    }
+    if moved {
+        now = Section::new(normal, offset * unit).map(|s| s.with(section.look)).or(now);
+    }
+    grid("angles").show(ui, |ui| {
         // Adding 0 makes 0 of -0, which would be half a turn away.
         let mut around = (normal.y + 0.).atan2(normal.x + 0.).to_degrees();
         let mut up = normal.z.clamp(-1., 1.).asin().to_degrees(); // rounding can make it more than 1
-        ui.weak("Offset");
-        if ui.add(DragValue::new(&mut offset).speed(pixel).max_decimals(decimals).suffix(if app.display.inches { " in" } else { " mm" })).changed() {
-            now = Section::new(normal, offset * unit).map(|s| s.with_ghost(section.ghost)).or(now);
-        }
-        ui.end_row();
         let angle = |ui: &mut Ui, name: &str, hint: &str, value: &mut f64| {
             ui.weak(name).on_hover_text(hint);
             let changed = ui.add(DragValue::new(value).speed(0.5).max_decimals(3).suffix("°")).on_hover_text(hint).changed();
@@ -554,9 +644,12 @@ fn section_settings(ui: &mut Ui, app: &mut App, section: Section) {
         ui.weak("Click a flat face, or a round one to cut through its axis");
     }
     theme::switches(ui);
-    let mut ghost = section.ghost;
-    if ui.checkbox(&mut ghost, "Ghost").on_hover_text("Shows faintly what is cut away").changed() {
-        now = Some(section.with_ghost(ghost));
+    let mut look = section.look;
+    ui.checkbox(&mut look.only, "Only the cut").on_hover_text("Shows the cut faces and their lines, and nothing else");
+    ui.checkbox(&mut look.contrast, "Contrast").on_hover_text("All cut faces in one color that stands out from the bodies");
+    ui.add_enabled_ui(!look.only, |ui| ui.checkbox(&mut look.ghost, "Ghost").on_hover_text("Shows faintly what is cut away"));
+    if look != section.look {
+        now = Some(section.with(look));
     }
     let settings = &mut app.settings;
     for (hidden, name, hint) in [(&mut settings.no_arrow, "Move handle", "The arrow, which moves the plane"), (&mut settings.no_rings, "Rotate handles", "The two rings, which turn the plane around the dot")] {
@@ -668,9 +761,12 @@ fn measurement(ui: &mut Ui, app: &App) {
     }
     let facts: Vec<(String, String)> = match (now.items.is_empty(), app.document.as_ref().and_then(|d| d.size())) {
         (true, Some(size)) => measure::sizes(size).iter().map(|v| (v.name.into(), app.value(v))).collect(),
-        _ => now.values.iter().map(|v| (capital(v.name), app.value(v))).collect(),
+        _ => {
+            let sides = app.sizes().into_iter().map(|s| s.value).filter(|v| now.values.iter().all(|w| w.name != v.name));
+            now.values.iter().copied().chain(sides).map(|v| (capital(v.name), app.value(&v))).collect()
+        }
     };
-    table(ui, &facts.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
+    table(ui, "measured", &facts.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
     if now.busy() {
         ui.weak("Measuring the distance…");
     }
@@ -757,9 +853,9 @@ fn grab(app: &App, start: DVec2) -> Option<Drag> {
     Some(Drag::Plane { from, start, by, turn })
 }
 
-/// Whether the cut faces the viewer.
+/// Whether the cut faces the viewer, or nothing hides it.
 fn cut_in_view(app: &App) -> bool {
-    app.section.is_some_and(|s| s.normal().dot(app.camera.axes.z_axis) > 1e-6)
+    app.section.is_some_and(|s| s.look.only || s.normal().dot(app.camera.axes.z_axis) > 1e-6)
 }
 
 /// The exact lines of the cut near a pixel. If the cut faces the viewer, nothing is in front of it.
@@ -854,12 +950,12 @@ fn dimensions(ui: &Ui, app: &App, rect: Rect) {
     let at = |p: DVec3| place(pixel_of(app, p));
     let dot = |p: DVec3| _ = painter.circle(at(p), 4., color, Stroke::new(1.5, theme.panel));
     let note = |middle: egui::Pos2, text: String| {
-        let text = painter.layout_no_wrap(text, FontId::proportional(13.), theme.text);
+        let text = painter.layout_no_wrap(text, FontId::proportional(13.), theme.panel);
         let around = Rect::from_center_size(middle, text.size() + vec2(12., 6.));
         // Beside the border instead of cut off.
         let around = around.translate((rect.min - around.min).max(egui::Vec2::ZERO)).translate((rect.max - around.max).min(egui::Vec2::ZERO));
-        painter.rect(around, 4., theme.control, Stroke::new(1., color), egui::StrokeKind::Middle);
-        painter.galley(around.min + vec2(6., 3.), text, theme.text);
+        painter.rect(around, 8., color, Stroke::new(1.5, theme.panel), egui::StrokeKind::Outside);
+        painter.galley(around.min + vec2(6., 3.), text, theme.panel);
     };
     if let Some(Ok(Some((p, _)))) = app.aimed.map(|item| measure::point(&document.model, &document.scene, item)) {
         painter.circle(at(p), 6., theme.panel.gamma_multiply(0.6), Stroke::new(2., color));
@@ -879,6 +975,25 @@ fn dimensions(ui: &Ui, app: &App, rect: Rect) {
         if let Ok(Some((p, _))) = measure::point(&document.model, &document.scene, *item) {
             dot(p);
         }
+    }
+    for Size { ends, aside, value } in app.sizes() {
+        // Beside a face, as in a drawing. An edge is thick already, and only needs its number.
+        let gap = aside * (16. * f64::from(app.scale) * now.height / f64::from(height));
+        let [a, b] = ends.map(|end| at(end + gap));
+        let (out, along) = ((a - at(ends[0])).normalized() * 24., (b - a).normalized());
+        if value.name != "length" || aside != DVec3::ZERO {
+            let tick = vec2(-along.y, along.x) * 5.;
+            for stroke in [Stroke::new(5., theme.panel), Stroke::new(2., color)] {
+                let more = along * (stroke.width - 2.) / 2.; // the light border goes all the way around
+                for [from, to] in [[a - more, b + more], [a - tick, a + tick], [b - tick, b + tick]] {
+                    painter.line_segment([from, to], stroke);
+                }
+            }
+        }
+        let sign = match value.name { "diameter" => "Ø", "radius" => "R", _ => "" };
+        let about = if value.basis == Basis::Exact { "" } else { "about " };
+        let lift = if a.distance(b) < 90. { if out == egui::Vec2::ZERO { vec2(0., -24.) } else { out } } else { egui::Vec2::ZERO };
+        note(a.lerp(b, 0.5) + lift, format!("{about}{sign}{}", app.length(value.amount)));
     }
     if let (Some([a, b]), Some(distance)) = (now.closest, now.values.first()) {
         painter.line_segment([at(a), at(b)], Stroke::new(2., color));
@@ -1139,7 +1254,7 @@ fn snap(app: &mut App, renderer: &mut Renderer, pixel: DVec2, found: Option<Pick
         near.extend(corners.min_by(|a, b| a.1.total_cmp(&b.1)));
     }
     // The center of a hole is in the air, so it can belong to any circle that is in view.
-    let bodies = (0..scene.instances.len() as u32).filter_map(|b| Some((b, scene.geometry(b)?, Id::Edge as fn(u32, u32) -> Id)));
+    let bodies = (0..scene.instances.len() as u32).filter(|_| view.section.is_none_or(|s| !s.look.only)).filter_map(|b| Some((b, scene.geometry(b)?, Id::Edge as fn(u32, u32) -> Id)));
     let cuts = scene.outline.iter().map(|(&b, (_, lines))| (b, lines, Id::Cut as fn(u32, u32) -> Id));
     for (b, g, id) in bodies.chain(cuts).filter(|g| !scene.show().hidden[g.0 as usize]) {
         let world = scene.instances[b as usize].world;
@@ -1185,8 +1300,11 @@ fn show_all(ui: &mut Ui, app: &mut App) {
 
 fn side(ui: &mut Ui, app: &mut App) {
     if app.document.is_none() {
+        ui.take_available_width(); // or it would lose the width that somebody gave it, whenever a file loads
         ui.add_space(8.);
-        ui.weak("No file is open");
+        if app.tabs.is_empty() {
+            ui.weak("No file is open");
+        }
         return;
     }
     // At the bottom and always in view, as large as it needs to be, but never more than half.
@@ -1209,6 +1327,7 @@ fn contents(ui: &mut Ui, app: &mut App) {
         let facts = [
             ("Size", bytes(document.bytes)),
             ("Name", file.name.clone()),
+            ("STEP version", file.protocol()),
             ("Schema", file.schema.clone()),
             ("Description", file.description.clone()),
             ("Author", file.author.clone()),
@@ -1217,8 +1336,13 @@ fn contents(ui: &mut Ui, app: &mut App) {
             ("Written by", file.preprocessor.clone()),
             ("Date", file.date.clone()),
             ("Units", file.unit.clone()),
+            ("Security", file.security()),
+            ("Approval", file.approval()),
+            ("Revision", file.revision()),
+            ("Design date", file.design_date()),
+            ("Accuracy", file.accuracy()),
         ];
-        table(ui, &facts);
+        table(ui, "metadata", &facts);
     });
     let mesh = document.model.structure.mesh;
     let unit = file.unit.clone();
@@ -1248,17 +1372,35 @@ fn chosen() -> Key {
     Key::unique("chosen value")
 }
 
-/// Leaves out what is empty. What is too long ends with "…", and shows all of it under the mouse. A click selects a value.
-fn table(ui: &mut Ui, facts: &[(&str, String)]) {
+/// What is too long for its place can be scrolled sideways, with Shift + wheel or the bar below it. `rows` gets the left and right
+/// end of what is in view and how far it is scrolled, and says how wide it is with everything in it.
+fn sideways(ui: &mut Ui, salt: &str, rows: impl FnOnce(&mut Ui, Rangef, f32) -> f32) {
+    // Dragging is left to what scrolls up and down around it.
+    let wheel_and_bar = ScrollSource { drag: DragScroll::Never, ..Default::default() };
+    let place = ui.available_rect_before_wrap().min;
+    // egui moves a bar that is below the view into it, where it would cover what is above these rows.
+    let bar = if place.y + 2. * ROW < ui.clip_rect().bottom() { ScrollBarVisibility::VisibleWhenNeeded } else { ScrollBarVisibility::AlwaysHidden };
+    ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]).animated(false).scroll_source(wheel_and_bar).scroll_bar_visibility(bar).show_viewport(ui, |ui, view| {
+        let left = ui.max_rect().left();
+        let wide = rows(ui, Rangef::new(place.x, place.x + view.width()), view.left());
+        ui.expand_to_include_x(left + wide);
+    });
+}
+
+/// Leaves out what is empty. What is too long ends with "…", shows all of it under the mouse, and can be scrolled. A click selects a value.
+fn table(ui: &mut Ui, salt: &str, facts: &[(&str, String)]) {
     let facts: Vec<_> = facts.iter().filter(|f| !f.1.trim().is_empty()).collect();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let wide = |name: &str| ui.painter().layout_no_wrap(short(name).into(), font.clone(), theme::now(ui).text).size().x;
+    let wide = |name: &str| ui.painter().layout_no_wrap(one_line(name), font.clone(), theme::now(ui).text).size().x;
     let names = facts.iter().map(|f| wide(f.0)).fold(0., f32::max).min(ui.available_width() * 0.45);
-    ui.scope(|ui| {
+    let values = facts.iter().map(|f| wide(&f.1)).fold(0., f32::max);
+    sideways(ui, salt, |ui, view, scrolled| {
         ui.spacing_mut().item_spacing.y = 0.;
         for (i, (name, value)) in facts.into_iter().enumerate() {
+            let (space, response) = ui.allocate_exact_size(vec2(view.span(), ROW), Sense::hover());
+            let row = Rect::from_x_y_ranges(view, space.y_range());
             // Not to be reached with Tab, as there can be dozens.
-            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::CLICK);
+            let response = ui.interact(row, response.id.with("row"), Sense::CLICK);
             let this = (response.id, value.clone());
             let on = ui.data(|d| d.get_temp::<Chosen>(chosen())).is_some_and(|chosen| chosen == this);
             // Here, so that only what is on the screen is copied. A part of a text, selected by dragging, is copied by egui.
@@ -1271,16 +1413,21 @@ fn table(ui: &mut Ui, facts: &[(&str, String)]) {
             }
             let row = row.shrink2(vec2(6., 0.));
             let (left, right) = row.split_left_right_at_x(row.left() + names);
-            let mut cell = |rect, label: egui::Label| ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center))).add(label.truncate());
-            let name = RichText::new(short(name));
-            cell(left, egui::Label::new(if on { name } else { name.weak() }));
+            let mut cell = |rect: Rect, scrolled: f32, label: egui::Label| {
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(rect.with_min_x(rect.left() - scrolled)).layout(Layout::left_to_right(Align::Center)));
+                ui.shrink_clip_rect(rect);
+                ui.add(if scrolled > 0. { label.extend() } else { label.truncate() })
+            };
+            let name = RichText::new(*name);
+            cell(left, 0., egui::Label::new(if on { name } else { name.weak() }));
             // Never as anything but plain text, because it comes from the file.
-            let text = cell(right.with_min_x(right.left() + 10.), egui::Label::new(short(value)).selectable(true));
+            let text = cell(right.with_min_x(right.left() + 10.), scrolled, egui::Label::new(one_line(value)).selectable(true));
             // Clicking twice, or with Shift, selects a part of the text.
             if [response, text].iter().any(|r| r.clicked() && !r.double_clicked() && !r.triple_clicked()) && !ui.input(|i| i.modifiers.shift) {
                 ui.data_mut(|d| d.insert_temp(chosen(), this));
             }
         }
+        names + values + 24. // with the margins
     });
 }
 
@@ -1304,79 +1451,92 @@ fn tree(ui: &mut Ui, app: &mut App) {
     });
     let mut chosen: Vec<bool> = vec![false; show.hidden.len()];
     app.selection.iter().for_each(|id| chosen[id.body() as usize] = true);
-    ui.spacing_mut().item_spacing.y = 0.;
-    // Only the rows that are in view are drawn, because there can be thousands.
-    let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows.len() as f32 * ROW), Sense::hover());
-    let row = |i: usize| Rect::from_min_size(whole.min + vec2(0., i as f32 * ROW), vec2(whole.width(), ROW));
-    let view = ui.clip_rect();
-    if let Some(node) = app.reveal.take()
-        && let Some(i) = rows.iter().position(|&r| r == node)
-        && !(view.top()..=view.bottom() - ROW).contains(&row(i).top())
-    {
-        ui.scroll_to_rect(row(i), Some(Align::Center));
-    }
-    let line = |y: f32| (((y - whole.top()) / ROW).max(0.) as usize).min(rows.len());
-    let visible = line(view.top())..(line(view.bottom()) + 1).min(rows.len());
+    let reveal = app.reveal.take();
     enum Act {
         Fold(usize),
         Hide(std::ops::Range<u32>, bool),
         /// Together with what is selected already, if the first is true. Without these, if the second is.
         Select(std::ops::Range<u32>, bool, bool),
+        Zoom(std::ops::Range<u32>),
     }
     let mut act = None;
     let mut menu = None;
-    for i in visible {
-        let node = rows[i];
-        let bodies = document.bodies(node);
-        let range = bodies.start as usize..bodies.end as usize;
-        let hidden = !range.is_empty() && show.hidden[range.clone()].iter().all(|h| *h);
-        let selected = !range.is_empty() && chosen[range].iter().all(|c| *c);
-        let rect = row(i);
-        let response = ui.interact(rect, Key::unique(("row", node)), Sense::click());
-        let name = name_of(&document.model.structure, node);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
-        let visuals = ui.visuals();
-        let color = if hidden && !selected { visuals.weak_text_color() } else { visuals.text_color() };
-        if selected || response.hovered() {
-            let fill = if selected { visuals.selection.bg_fill } else { visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.5) };
-            ui.painter().rect_filled(rect, 3., fill);
+    ui.spacing_mut().item_spacing.y = 0.;
+    let view = ui.clip_rect();
+    sideways(ui, "bodies", |ui, across, scrolled| {
+        // Only the rows that are in view are drawn, because there can be thousands.
+        let (whole, _) = ui.allocate_exact_size(vec2(across.span(), rows.len() as f32 * ROW), Sense::hover());
+        let row = |i: usize| Rect::from_min_size(egui::pos2(across.min, whole.top() + i as f32 * ROW), vec2(across.span(), ROW));
+        if let Some(node) = reveal
+            && let Some(i) = rows.iter().position(|&r| r == node)
+            && !(view.top()..=view.bottom() - ROW).contains(&row(i).top())
+        {
+            ui.scroll_to_rect(row(i), Some(Align::Center));
         }
-        theme::ring(ui, &response);
-        let start = rect.left() + 4. + document.levels[node].min(20) as f32 * 14.;
-        let icon = |x: f32| Rect::from_min_size(egui::pos2(x, rect.top()), vec2(18., ROW));
-        let paint = |ui: &Ui, at: Rect, text: &str| _ = ui.painter().text(at.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.), color);
-        if document.ends[node] > node + 1 {
-            let at = icon(start);
-            let fold = ui.interact(at, response.id.with("fold"), Sense::click());
-            if fold.clicked() {
-                act = Some(Act::Fold(node));
+        let line = |y: f32| (((y - whole.top()) / ROW).max(0.) as usize).min(rows.len());
+        let visible = line(view.top())..(line(view.bottom()) + 1).min(rows.len());
+        let mut widest = 0f32;
+        for i in visible {
+            let node = rows[i];
+            let bodies = document.bodies(node);
+            let range = bodies.start as usize..bodies.end as usize;
+            let hidden = !range.is_empty() && show.hidden[range.clone()].iter().all(|h| *h);
+            let selected = !range.is_empty() && chosen[range].iter().all(|c| *c);
+            let rect = row(i);
+            let response = ui.interact(rect, Key::unique(("row", node)), Sense::click());
+            let name = name_of(&document.model.structure, node);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+            let visuals = ui.visuals();
+            let color = if hidden && !selected { visuals.weak_text_color() } else { visuals.text_color() };
+            if selected || response.hovered() {
+                let fill = if selected { visuals.selection.bg_fill } else { visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.5) };
+                ui.painter().rect_filled(rect, 3., fill);
             }
-            theme::ring(ui, &fold);
-            paint(ui, at, if document.collapsed[node] { RIGHT } else { DOWN });
+            theme::ring(ui, &response);
+            let start = rect.left() - scrolled + 4. + document.levels[node].min(20) as f32 * 14.;
+            let icon = |x: f32| Rect::from_min_size(egui::pos2(x, rect.top()), vec2(18., ROW));
+            let paint = |ui: &Ui, at: Rect, text: &str| _ = ui.painter().text(at.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.), color);
+            if document.ends[node] > node + 1 {
+                let at = icon(start);
+                let fold = ui.interact(at, response.id.with("fold"), Sense::click());
+                if fold.clicked() {
+                    act = Some(Act::Fold(node));
+                }
+                theme::ring(ui, &fold);
+                paint(ui, at, if document.collapsed[node] { RIGHT } else { DOWN });
+            }
+            let eye = icon(rect.right() - 22.);
+            let toggle = ui.interact(eye, response.id.with("eye"), Sense::click()).on_hover_text(if hidden { "Show" } else { "Hide" });
+            if toggle.clicked() {
+                act = Some(Act::Hide(bodies.clone(), !hidden));
+            }
+            theme::ring(ui, &toggle);
+            if hidden || response.hovered() || toggle.hovered() || toggle.has_focus() {
+                paint(ui, eye, if hidden { HIDDEN } else { SEEN });
+            }
+            let text = Rect::from_min_max(egui::pos2(start + 20., rect.top()), egui::pos2(eye.left(), rect.bottom()));
+            let galley = |how| egui::WidgetText::from(RichText::new(one_line(name)).color(color)).into_galley(ui, Some(how), text.width(), egui::TextStyle::Body);
+            let mut written = galley(egui::TextWrapMode::Extend);
+            widest = widest.max(text.left() + written.size().x + rect.right() - text.right() - (rect.left() - scrolled));
+            if scrolled <= 0. && written.size().x > text.width() {
+                written = galley(egui::TextWrapMode::Truncate); // "…" shows that there is more
+            }
+            ui.painter().with_clip_rect(ui.clip_rect().intersect(rect.with_max_x(eye.left()))).galley(egui::pos2(text.left(), text.center().y - written.size().y / 2.), written, color);
+            if response.double_clicked() {
+                act = Some(Act::Zoom(bodies.clone()));
+            } else if response.clicked() {
+                let more = ui.input(|i| i.modifiers.command);
+                act = Some(Act::Select(bodies.clone(), more, more && selected));
+            }
+            if response.secondary_clicked() && !selected {
+                act = Some(Act::Select(bodies, false, false));
+            }
+            if response.secondary_clicked() || response.context_menu_opened() {
+                menu = Some(response);
+            }
         }
-        let eye = icon(rect.right() - 22.);
-        let toggle = ui.interact(eye, response.id.with("eye"), Sense::click()).on_hover_text(if hidden { "Show" } else { "Hide" });
-        if toggle.clicked() {
-            act = Some(Act::Hide(bodies.clone(), !hidden));
-        }
-        theme::ring(ui, &toggle);
-        if hidden || response.hovered() || toggle.hovered() || toggle.has_focus() {
-            paint(ui, eye, if hidden { HIDDEN } else { SEEN });
-        }
-        let text = Rect::from_min_max(egui::pos2(start + 20., rect.top()), egui::pos2(eye.left(), rect.bottom()));
-        let galley = egui::WidgetText::from(RichText::new(name).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text.width(), egui::TextStyle::Body);
-        ui.painter().galley(egui::pos2(text.left(), text.center().y - galley.size().y / 2.), galley, color);
-        if response.clicked() {
-            let more = ui.input(|i| i.modifiers.command);
-            act = Some(Act::Select(bodies.clone(), more, more && selected));
-        }
-        if response.secondary_clicked() && !selected {
-            act = Some(Act::Select(bodies, false, false));
-        }
-        if response.secondary_clicked() || response.context_menu_opened() {
-            menu = Some(response);
-        }
-    }
+        widest
+    });
     if let Some(response) = menu {
         response.context_menu(|ui| body_menu(ui, app));
     }
@@ -1399,6 +1559,10 @@ fn tree(ui: &mut Ui, app: &mut App) {
                 ids.extend(bodies.map(Id::Body));
             }
             app.select(ids);
+        }
+        Some(Act::Zoom(bodies)) => {
+            app.select(bodies.map(Id::Body).collect());
+            app.zoom_to_selection();
         }
         None => {}
     }
@@ -1458,7 +1622,7 @@ fn properties(ui: &mut Ui, app: &App) {
             facts.push(("Faces", geometry.map_or(0, |g| g.faces().len()).to_string()));
         }
     }
-    table(ui, &facts);
+    table(ui, "selected", &facts);
     ui.add_space(6.);
     ui.strong("Part");
     let color = if instance.color != 0 { instance.color } else { part.color };
@@ -1472,17 +1636,18 @@ fn properties(ui: &mut Ui, app: &App) {
         ("Color", if color == 0 { String::new() } else { skimview_core::shot::color(color) }),
     ];
     facts.extend(part.properties.iter().map(|(name, value)| (name.as_str(), value.clone())));
-    table(ui, &facts);
+    table(ui, "part", &facts);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::Document;
-    use crate::app::tests::{opened, opened_mesh};
+    use crate::app::tests::{beside, opened, opened_mesh};
+    use skimview_core::section::Look;
     use crate::window::Painter;
     use skimview_core::camera::{Camera, extent};
-    use skimview_core::model::Node;
+    use skimview_core::model::{Node, Stated};
     use windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
     use egui::{Event, Pos2, pos2};
@@ -1732,7 +1897,7 @@ mod tests {
     fn the_file_menu() {
         let mut me = Person::new("nested_assembly_colors");
         me.choose("File");
-        for name in ["Open…", "Open recent", "Previous file", "Next file", "Reload", "Export", "Show in Explorer", "Exit"] {
+        for name in ["Open…", "Open recent", "Previous tab", "Next tab", "Close tab", "Reload", "Export", "Show in Explorer", "Exit"] {
             assert!(me.find(name).is_some(), "no {name} in {:?}", me.seen);
         }
         me.choose("Show in Explorer");
@@ -1928,21 +2093,110 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_and_an_arrow_go_to_the_next_file() {
-        let folder = std::env::temp_dir().join(format!("skimviewer-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        for name in ["a.step", "b.step", "c.step"] {
-            std::fs::write(folder.join(name), "").unwrap();
-        }
+    fn tabs_by_mouse_and_keyboard() {
+        let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
         let mut me = Person::new("block");
-        me.app.open(folder.join("b.step"));
-        let opening = |me: &Person| me.app.loading.as_ref().map(|l| l.path.file_name().unwrap().to_owned());
-        let opened = [(K::ArrowRight, Modifiers::NONE), (K::ArrowRight, Modifiers::COMMAND | Modifiers::CTRL), (K::ArrowLeft, Modifiers::COMMAND | Modifiers::CTRL)].map(|(key, held)| {
+        for name in ["cylinder", "torus", "cone"] {
+            beside(&mut me.app, name);
+        }
+        me.sees(Vec::new());
+        let shown = |me: &Person| me.app.document.as_ref().unwrap().path.to_str().unwrap().to_string();
+        let order = |me: &Person| me.app.tabs.iter().map(|t| t.path.to_str().unwrap()).collect::<Vec<_>>().join(" ");
+        let at = |me: &Person, name: &str| me.seen.iter().find(|(text, at)| text == name && at.y < 70.).unwrap().1; // not in the tree
+        for (key, held, wanted) in [(K::ArrowRight, Modifiers::NONE, "cone"), (K::ArrowRight, ctrl, "block"), (K::ArrowRight, ctrl, "cylinder"), (K::ArrowLeft, ctrl, "block"), (K::ArrowLeft, ctrl, "cone")] {
             me.key(key, held);
-            opening(&me)
-        });
-        std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(opened, ["b.step", "c.step", "b.step"].map(|name| Some(name.into())));
+            assert_eq!(shown(&me), wanted, "after {key:?}");
+        }
+        me.click(at(&me, "torus"), PointerButton::Primary);
+        assert_eq!((shown(&me).as_str(), order(&me).as_str()), ("torus", "block cylinder torus cone"));
+        let (from, to) = (at(&me, "cone"), at(&me, "block"));
+        me.drag(from, to, PointerButton::Primary);
+        assert_eq!((shown(&me).as_str(), order(&me).as_str()), ("torus", "cone block cylinder torus"));
+        me.sees(Vec::new());
+        me.click(at(&me, "block"), PointerButton::Middle);
+        me.sees(Vec::new());
+        me.click(me.find("Close cylinder").unwrap(), PointerButton::Primary);
+        assert_eq!((shown(&me).as_str(), order(&me).as_str()), ("torus", "cone torus"));
+        me.sees(Vec::new());
+        me.choose("Open more files");
+        assert_eq!(me.asked.take(), Some(Ask::ChooseFile));
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((me.asked, order(&me).as_str(), shown(&me).as_str()), (None, "cone", "cone"), "Esc closes the tab, if there is another one");
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!(me.asked.take(), Some(Ask::Exit));
+        me.key(K::W, ctrl);
+        assert!(me.app.tabs.is_empty() && me.asked.is_none());
+        me.sees(Vec::new());
+        assert!(me.find("Drop a STEP or STL file here").is_some());
+    }
+
+    #[test]
+    fn library_mode_asks_before_it_closes_tabs() {
+        let mut me = Person::new("block");
+        for name in ["cylinder", "torus", "cone"] {
+            beside(&mut me.app, name);
+        }
+        me.app.go(1);
+        me.app.cut(me.app.new_section());
+        let (section, model) = (me.app.section, me.app.place);
+        let library = |me: &mut Person| {
+            me.choose("Preferences");
+            me.choose("Library");
+        };
+        library(&mut me);
+        assert!(!me.app.settings.library && me.app.tabs.len() == 4, "it only asks");
+        assert!(me.seen.iter().any(|(text, _)| text.contains("closes the other 3 tabs")), "{:?}", me.seen);
+        me.choose("Cancel");
+        assert!(!me.app.settings.library && me.app.tabs.len() == 4 && me.app.dialog.is_none());
+        library(&mut me);
+        me.key(K::Enter, Modifiers::NONE);
+        assert!(!me.app.settings.library && me.app.tabs.len() == 4 && me.app.dialog.is_none(), "Enter closes no tabs by accident");
+        library(&mut me);
+        me.choose("Close the other tabs");
+        let shown = |me: &Person| me.app.document.as_ref().unwrap().path.to_str().unwrap().to_string();
+        assert_eq!((me.app.settings.library, me.app.tabs.len(), me.app.tab, shown(&me).as_str(), me.app.section), (true, 1, 0, "cylinder", section), "the one that is shown stays, as it is");
+        me.sees(Vec::new());
+        assert!(me.app.dialog.is_none() && me.app.place[1] < model[1] && me.find("Open more files").is_none(), "the strip is still there");
+        me.choose("File");
+        assert!(me.find("Next file").is_some() && me.find("Next tab").is_none() && me.find("Close tab").is_none(), "{:?}", me.seen);
+        me.key(K::Escape, Modifiers::NONE);
+        me.key(K::W, Modifiers::COMMAND | Modifiers::CTRL);
+        assert_eq!(me.app.tabs.len(), 1);
+        // Back, and with a single tab there is nothing to ask.
+        me.choose("Preferences");
+        me.choose("Tabs");
+        assert!(!me.app.settings.library && me.find("Open more files").is_some());
+        me.choose("Library");
+        assert!(me.app.settings.library && me.app.dialog.is_none());
+        me.key(K::Escape, Modifiers::NONE);
+        me.app.open(vec!["a.step".into(), "b.step".into()]);
+        (0..2).for_each(|_| me.sees(Vec::new())); // a new box shows one frame later
+        assert!(me.app.tabs.len() == 1 && me.seen.iter().any(|(text, _)| text.starts_with("Only the first file")), "{:?}", me.seen);
+    }
+
+    /// As many as anybody wants. They get narrower, and then the strip scrolls to the one that is shown.
+    #[test]
+    fn the_shown_tab_is_always_in_view() {
+        let mut me = Person::new("block");
+        let model = me.app.place;
+        (0..40).for_each(|i| _ = me.app.add_tab(format!("file {i}.stl").into()));
+        for step in [-1, 1, 20] {
+            me.app.go_beside(step);
+            (0..20).for_each(|_| me.sees(Vec::new())); // it slides there
+            let name = me.app.tabs[me.app.tab].path.to_string_lossy().into_owned();
+            let seen = me.seen.iter().find(|(text, at)| *text == name && at.y < 70.);
+            assert!(seen.is_some_and(|(_, at)| at.x > 0. && at.x < 960.), "{name} is at {seen:?}");
+        }
+        // Nothing has moved: the sidebar is as wide as before, and the strip as high as with one tab. The plus is on the same line.
+        let tab = |me: &Person| me.seen.iter().find(|(text, at)| text.starts_with("file") && at.y < 70. && at.x > 300.).unwrap().clone();
+        let (name, before) = tab(&me);
+        assert_eq!(me.app.place, model);
+        assert!((me.find("Open more files").unwrap().y - before.y).abs() < 1., "{:?} and {before:?}", me.find("Open more files"));
+        // The wheel goes through them.
+        me.sees(vec![Event::PointerMoved(before), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., -40.), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+        (0..20).for_each(|_| me.sees(Vec::new()));
+        let after = me.seen.iter().find(|(text, at)| *text == name && at.y < 70.).unwrap().1;
+        assert!(after.x < before.x - 20., "{before:?} and {after:?}");
     }
 
     #[test]
@@ -2060,15 +2314,93 @@ mod tests {
         assert!(me.find("straight").is_some() || me.find("bracket 1").is_some(), "{:?}", me.seen);
     }
 
+    /// The names of the bodies and the values of the metadata each by themselves. Everything else stays where it is.
+    #[test]
+    fn long_names_scroll_sideways() {
+        let mut app = opened("nested_assembly_colors");
+        let structure = &mut app.document.as_mut().unwrap().model.structure;
+        let (name, author) = ("a very long name of a part ".repeat(6), "a very long name of a person ".repeat(6));
+        structure.nodes.last_mut().unwrap().name = name.clone();
+        structure.file.author = author.clone();
+        let mut me = Person::at(app, (1000, 900), 1.);
+        me.choose("Metadata");
+        let place = |me: &Person, text: &str| me.find(text).unwrap_or_else(|| panic!("no {text} in {:?}", me.seen));
+        let wheel = |me: &mut Person, at: Pos2, delta: egui::Vec2, held: Modifiers| {
+            me.hold(held);
+            me.sees(vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: held }]);
+            (0..20).for_each(|_| me.sees(Vec::new()));
+            me.hold(Modifiers::NONE);
+        };
+        let still = ["Metadata", "Author", "Schema", "Collapse all", "Bodies (4)"];
+        let count = me.app.document.as_ref().unwrap().scene.instances.len();
+        let still = still.map(|text| if text.starts_with("Bodies") { format!("Bodies ({count})") } else { text.into() });
+        let before = still.clone().map(|text| place(&me, &text));
+        for (text, other) in [(&name, &author), (&author, &name)] {
+            let (start, beside) = (place(&me, text), place(&me, other));
+            let row = pos2(200., start.y);
+            wheel(&mut me, row, vec2(-30., 0.), Modifiers::NONE);
+            let first = place(&me, text);
+            wheel(&mut me, row, vec2(0., -30.), Modifiers::SHIFT);
+            let second = place(&me, text);
+            assert!((first.x - second.x - 30.).abs() < 1., "with Shift, the wheel does the same: {first} {second}");
+            wheel(&mut me, row, vec2(-3600., 0.), Modifiers::NONE);
+            let font = egui::TextStyle::Body.resolve(&me.ctx.global_style());
+            let half = me.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font, egui::Color32::PLACEHOLDER).size().x) / 2.;
+            let end = place(&me, text).x + half;
+            assert!((200. ..270.).contains(&end), "the end of the name is at {end}");
+            assert_eq!((place(&me, other), still.clone().map(|text| place(&me, &text))), (beside, before), "only this one moves");
+            wheel(&mut me, row, vec2(3600., 0.), Modifiers::NONE);
+            assert_eq!(place(&me, text), start);
+        }
+    }
+
+    #[test]
+    fn a_double_click_in_the_list_zooms_in_on_the_body() {
+        let mut me = Person::new("nested_assembly_colors");
+        me.sees(Vec::new());
+        let at = me.find("pin right").unwrap(); // later also in the table of what is selected
+        let twice = |me: &mut Person| {
+            for down in [true, false, true, false] {
+                me.press(at, PointerButton::Primary, down);
+            }
+            (0..15).for_each(|_| me.sees(Vec::new()));
+        };
+        /// How much of the 3D view the selection takes, in the direction where it is larger.
+        fn share(me: &Person) -> f64 {
+            let [_, _, width, height] = me.app.place;
+            let points = me.app.document.as_ref().unwrap().scene.points(&me.app.selection);
+            let (low, high) = extent(points.into_iter().map(|p| me.app.camera.pixel(p, width, height).extend(0.))).unwrap();
+            assert!(low.min_element() >= 0. && high.x <= f64::from(width) && high.y <= f64::from(height), "it is cut off: {low} {high}");
+            ((high.x - low.x) / f64::from(width)).max((high.y - low.y) / f64::from(height))
+        }
+        let whole = me.app.camera;
+        me.click(at, PointerButton::Primary);
+        assert!(me.app.camera == whole && me.app.selection.len() == 1 && share(&me) < 0.6, "one click only selects: {}", share(&me));
+        (0..10).for_each(|_| me.sees(Vec::new()));
+        twice(&mut me);
+        assert_eq!((me.app.selection.len(), me.app.camera.axes), (1, whole.axes));
+        assert!(share(&me) > 0.7 && me.app.camera.height < whole.height, "{}", share(&me));
+        me.key(K::F, Modifiers::NONE);
+        (0..15).for_each(|_| me.sees(Vec::new()));
+        assert_eq!(me.app.camera, whole);
+        // At once, if that is preferred.
+        me.app.settings.snap = true;
+        twice(&mut me);
+        assert!(share(&me) > 0.7 && me.app.gliding.is_none());
+    }
+
     /// It lay on top of the right half of "Collapse all".
     #[test]
     fn the_scroll_bar_covers_nothing() {
-        let mut me = Person::at(opened("nested_assembly_colors"), (1000, 420), 1.);
+        let mut app = opened("nested_assembly_colors");
+        // Too wide as well. That bar belongs to the list, which starts below what is in view here.
+        app.document.as_mut().unwrap().model.structure.nodes.iter_mut().for_each(|n| n.name = "a very long name of a part ".repeat(6));
+        let mut me = Person::at(app, (1000, 464), 1.);
         me.choose("Metadata");
         let rows = |me: &Person| me.app.document.as_ref().unwrap().rows().len();
         let all = rows(&me);
         let button = me.find("Collapse all").unwrap();
-        for at in [button + vec2(-9., 0.), button, button + vec2(9., 0.)] {
+        for at in [button + vec2(-9., 0.), button, button + vec2(9., 0.), button + vec2(0., 8.)] {
             // It grows when the mouse is there.
             (0..3).for_each(|_| me.sees(vec![Event::PointerMoved(at)]));
             me.click(at, PointerButton::Primary);
@@ -2079,6 +2411,34 @@ mod tests {
     }
 
     #[test]
+    fn the_metadata_says_whether_a_file_is_secret_and_approved() {
+        let mut app = opened("block");
+        let file = &mut app.document.as_mut().unwrap().model.structure.file;
+        file.stated = [("security classification", "confidential"), ("approval", "not_yet_approved"), ("revision", "D"), ("creation date", "2008-01-30"), ("modeling accuracy", "0.005 mm")]
+            .map(|(name, value)| Stated { name: name.into(), value: value.into(), ..Default::default() }).into();
+        let mut me = Person::at(app, (1000, 900), 1.);
+        me.choose("Metadata");
+        for (name, value) in [("Security", "confidential"), ("Approval", "not yet approved"), ("Revision", "D"), ("Design date", "2008-01-30"), ("Accuracy", "0.005 mm")] {
+            assert_eq!(me.value(name).0, value);
+        }
+        // Without them, there are no empty rows.
+        me.app.document.as_mut().unwrap().model.structure.file.stated.clear();
+        me.sees(Vec::new());
+        assert!(me.find("Security").is_none() && me.find("Accuracy").is_none() && me.find("Units").is_some());
+    }
+
+    #[test]
+    fn a_name_with_a_line_break_stays_on_one_line() {
+        let mut app = opened("block");
+        let structure = &mut app.document.as_mut().unwrap().model.structure;
+        structure.nodes.iter_mut().for_each(|n| n.name = "Plate\nLeft".into());
+        structure.file.author = "one\ntwo".into();
+        let mut me = Person::at(app, (1000, 700), 1.);
+        me.choose("Metadata");
+        assert!(me.find("Plate Left").is_some() && me.find("one two").is_some(), "{:?}", me.seen);
+    }
+
+    #[test]
     fn long_metadata_stays_on_one_line() {
         let mut app = opened("block");
         let file = &mut app.document.as_mut().unwrap().model.structure.file;
@@ -2086,7 +2446,7 @@ mod tests {
         let mut me = Person::at(app, (1000, 700), 1.);
         me.choose("Metadata");
         assert!((me.find("Author").unwrap().y - me.find("Schema").unwrap().y).abs() < 60., "{:?}", me.seen);
-        assert!((me.find("Schema").unwrap().y - me.find("Name").unwrap().y).abs() < 30., "{:?}", me.seen);
+        assert!((me.find("STEP version").unwrap().y - me.find("Name").unwrap().y).abs() < 30., "{:?}", me.seen);
     }
 
     #[test]
@@ -2217,6 +2577,77 @@ mod tests {
         pos2(p.x as f32 + left as f32, p.y as f32 + top as f32) / me.app.scale
     }
 
+    /// Beside what is measured, and the same numbers in the table.
+    #[test]
+    fn sizes_are_written_on_the_model() {
+        let written = |me: &Person, text: &str| me.seen.iter().any(|(t, at)| t == text && at.x > me.app.place[0] as f32 + 215.); // not in the table
+        let mut me = Person::new("block"); // 10 x 20 x 30 mm around the origin
+        me.choose("Measure");
+        me.app.look(Camera::named("right").unwrap());
+        me.sees(Vec::new());
+        me.click(CENTER, PointerButton::Primary);
+        me.sees(Vec::new());
+        assert!(written(&me, "30 mm") && written(&me, "20 mm") && !written(&me, "10 mm"), "{:?}", me.seen);
+        assert_eq!((me.value("Length").0.as_str(), me.value("Width").0.as_str()), ("30 mm", "20 mm"));
+        let edge = at(&me, DVec3::new(5., 10., 5.));
+        me.key(K::Escape, Modifiers::NONE);
+        me.choose("Measure");
+        me.click(edge, PointerButton::Primary);
+        me.sees(Vec::new());
+        assert!(written(&me, "30 mm") && !written(&me, "20 mm"), "{:?} {:?}", me.app.measurement.items, me.seen);
+        me.app.display.inches = true;
+        me.sees(Vec::new());
+        assert!(written(&me, "1.1811 in"), "{:?}", me.seen);
+
+        let mut me = Person::new("cylinder"); // radius 5, from z = 0 to 20
+        me.choose("Measure");
+        me.app.look(Camera::named("front").unwrap());
+        me.sees(Vec::new());
+        me.click(CENTER, PointerButton::Primary);
+        me.sees(Vec::new());
+        assert!(written(&me, "Ø10 mm"), "{:?}", me.seen);
+        me.app.measure(vec![Item::Whole(Id::Face(0, 0)), Item::Whole(Id::Face(0, 1))]);
+        assert!(me.app.sizes().is_empty(), "two things have a distance");
+    }
+
+    /// The owner saw the line across a circle turn with the camera.
+    /// Measures what is in the middle of this view, and looks from somewhere else.
+    fn sizes_stay(model: &str, view: &str, count: usize) -> Person {
+        let mut me = Person::new(model);
+        me.app.settings.snap = true; // the way there takes many pictures
+        me.choose("Measure");
+        me.app.look(Camera::named(view).unwrap());
+        me.sees(Vec::new());
+        me.click(CENTER, PointerButton::Primary);
+        let placed = me.app.sizes();
+        assert_eq!(placed.len(), count, "{model} from the {view}");
+        for other in ["iso", "back", "bottom", "left", view] {
+            me.app.look(Camera::named(other).unwrap());
+            me.sees(Vec::new());
+            me.app.measure(me.app.measurement.items.clone()); // as when more of the file arrives
+            assert_eq!(me.app.sizes(), placed, "{model} from the {view} and then from {other}");
+        }
+        me
+    }
+
+    #[test]
+    fn a_diameter_stays_where_it_is_when_the_camera_moves() {
+        sizes_stay("cylinder", "front", 1);
+        sizes_stay("cylinder", "top", 1);
+    }
+
+    #[test]
+    fn the_sides_of_a_face_stay_where_they_are_when_the_camera_moves() {
+        let mut me = sizes_stay("block", "right", 2);
+        me.sees(Vec::new());
+        // The lines beside it stay in the model as well when somebody zooms.
+        let label = |me: &Person| me.seen.iter().find(|(t, at)| t == "20 mm" && at.x > me.app.place[0] as f32 + 215.).unwrap().1 - at(me, DVec3::ZERO);
+        let before = label(&me);
+        me.app.camera.height *= 1.5;
+        me.sees(Vec::new());
+        assert!((label(&me) * 1.5 - before).length() < 1.5, "{before} and then {}", label(&me));
+    }
+
     #[test]
     fn measuring_by_clicks() {
         let mut me = Person::new("block"); // 10 x 20 x 30
@@ -2309,7 +2740,7 @@ mod tests {
         let plane = |me: &Person| { let s = me.app.section.unwrap(); (s.normal(), s.offset) };
         me.cuts();
         assert_eq!(plane(&me), (DVec3::Z, 0.));
-        assert!(me.app.section.unwrap().ghost && me.find("Offset").is_some(), "{:?}", me.seen);
+        assert!(me.app.section.unwrap().look.ghost && me.find("Offset").is_some(), "{:?}", me.seen);
         let handles = |me: &Person| grips(&me.app, &me.app.section.unwrap(), None).map(|(_, line)| line);
 
         // The arrow follows the pointer, whatever is behind it, and the camera stays.
@@ -2426,9 +2857,14 @@ mod tests {
     #[test]
     fn the_frame_rate_is_that_of_the_last_movement() {
         let mut me = Person::new("block");
+        me.sees(Vec::new());
+        assert!(!me.seen.iter().any(|(text, _)| text.ends_with(" fps")), "only for those who ask for it");
+        me.choose("Preferences");
+        me.choose("Show them in the view");
+        me.key(K::Escape, Modifiers::NONE);
         me.time += 10.;
         (0..15).for_each(|_| me.sees(Vec::new())); // every 50 ms
-        assert!(me.find("20 fps").is_some_and(|at| at.x < 330. && at.y < 60.), "{:?}", me.seen);
+        assert!(me.find("20 fps").is_some_and(|at| at.x < 330. && at.y - (me.app.place[1] as f32) < 20.), "not in the corner: {:?}", me.seen);
         me.time += 100.;
         me.sees(Vec::new());
         assert!(me.find("20 fps").is_some(), "a pause is not slow");
@@ -2509,9 +2945,54 @@ mod tests {
         me.types("Offset", "1");
         assert_eq!(plane(&me), (DVec3::X, 25.4));
         me.choose("Ghost");
-        assert!(!me.app.section.unwrap().ghost && plane(&me).1 == 25.4);
+        assert!(!me.app.section.unwrap().look.ghost && plane(&me).1 == 25.4);
         me.choose("Reset");
-        assert_eq!((plane(&me), me.app.section.unwrap().ghost), ((DVec3::Z, 0.), false));
+        assert_eq!((plane(&me), me.app.section.unwrap().look.ghost), ((DVec3::Z, 0.), false));
+    }
+
+    #[test]
+    fn the_offset_has_a_slider_from_end_to_end() {
+        let mut me = Person::new("nested_boxes"); // 60 mm around the origin
+        let offset = |me: &Person| me.app.section.unwrap().offset;
+        me.cuts();
+        me.sees(Vec::new());
+        // It is below the number, as wide as the box.
+        let under = me.value("Offset").1 + vec2(0., 24.);
+        let slider = |me: &mut Person, x: f32| {
+            me.click(pos2(x, under.y), PointerButton::Primary);
+            offset(me)
+        };
+        let (left, right) = (me.find("X").unwrap().x, me.find("Flip").unwrap().x);
+        let (low, high) = (slider(&mut me, left), slider(&mut me, right));
+        assert!(-30. < low && low < 0. && 0. < high && high < 30., "{low} and {high}");
+        me.drag(pos2(right, under.y), pos2(1100., under.y), PointerButton::Primary);
+        assert!((offset(&me) - 30.).abs() < 1e-9, "its end is the end of the model: {}", offset(&me));
+        me.types("Offset", "45");
+        me.sees(Vec::new());
+        assert_eq!(offset(&me), 45., "a number may go further, and the slider leaves it alone");
+    }
+
+    #[test]
+    fn a_look_of_the_cut_stays_wherever_the_plane_goes() {
+        let mut me = Person::new("nested_boxes");
+        me.cuts();
+        let camera = me.app.camera;
+        assert!(me.app.hovered.is_none());
+        me.choose("Only the cut");
+        me.choose("Contrast");
+        let wanted = Look { ghost: true, only: true, contrast: true };
+        assert_eq!(me.app.section.unwrap().look, wanted);
+        me.choose("Ghost");
+        assert_eq!(me.app.section.unwrap().look, wanted, "nothing is left that could be a ghost");
+        for button in ["Flip", "X", "Reset"] {
+            me.choose(button);
+            assert_eq!(me.app.section.unwrap().look, wanted, "{button}");
+        }
+        me.types("Offset", "12");
+        me.app.show_section(false);
+        me.app.show_section(true);
+        assert_eq!((me.app.section.unwrap().look, me.app.section.unwrap().offset), (wanted, 12.));
+        assert_eq!(me.app.camera, camera);
     }
 
     #[test]
@@ -2563,7 +3044,7 @@ mod tests {
         }
         let mut me = Person::at(App::new(Default::default(), Arc::new(|| ())), (1000, 700), 1.);
         me.app.settings.snap = true;
-        me.app.open(project.join("benchmarks/generated/trimmed_distance.step"));
+        me.app.open(vec![project.join("benchmarks/generated/trimmed_distance.step")]);
         let until = |me: &mut Person, done: &dyn Fn(&App) -> bool| {
             let began = std::time::Instant::now();
             while !done(&me.app) {
@@ -2583,7 +3064,7 @@ mod tests {
         me.photo("measure-kernel");
 
         // The exact lines of a cut, from the kernel to the measurement.
-        me.app.open(project.join("benchmarks/generated/cylinder.step")); // radius 5, from z = 0 to 20
+        me.app.open(vec![project.join("benchmarks/generated/cylinder.step")]); // radius 5, from z = 0 to 20
         until(&mut me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with("cylinder.step")));
         me.app.use_tool(Tool::Select);
         me.app.look(Camera::named("top").unwrap());
@@ -2635,7 +3116,7 @@ mod tests {
         until(&mut me, &|app| lines(app) == 1);
 
         // Equal copies are asked for once, and what was hidden gets its lines when it is shown.
-        me.app.open(project.join("benchmarks/generated/nested_assembly_colors.step"));
+        me.app.open(vec![project.join("benchmarks/generated/nested_assembly_colors.step")]);
         until(&mut me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with("nested_assembly_colors.step")));
         me.app.use_tool(Tool::Select);
         me.app.cut(me.app.across(DVec3::Z));
@@ -2699,7 +3180,7 @@ mod tests {
 
     /// How long the parts of a frame take, on the graphics card, as large as a whole screen. See docs/BENCHMARKS.md.
     #[test]
-    #[ignore = "timing: only with a file in SKIMVIEW_FRAMES, the kernel and a quiet computer"]
+    #[ignore = "timing: only with one or more files in SKIMVIEW_FRAMES, with ; between them, the kernel and a quiet computer"]
     fn frames() {
         use windows::Win32::Graphics::Direct3D11::{D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
         let Some(file) = std::env::var_os("SKIMVIEW_FRAMES") else { return };
@@ -2711,10 +3192,11 @@ mod tests {
         style(&me.ctx);
         me.ctx.set_pixels_per_point(1.5);
         me.app.settings.snap = true;
-        me.app.open(file.into());
+        me.app.open(std::env::split_paths(&file).collect());
         let until = |me: &mut Person, done: &dyn Fn(&App) -> bool| {
             let began = std::time::Instant::now();
-            while !done(&me.app) && began.elapsed().as_secs() < 60 {
+            while !done(&me.app) {
+                assert!(began.elapsed().as_secs() < 60 && me.app.error.is_none(), "{:?}", me.app.error);
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 me.app.receive();
             }
@@ -2769,6 +3251,11 @@ mod tests {
             events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
             events
         };
+        for _ in 1..me.app.tabs.len() {
+            me.app.go_beside(1);
+            until(&mut me, &|app| app.loading.is_none() && app.document.is_some());
+        }
+        time(&mut me, "to the next tab", &|me, _| { me.app.go_beside(1); Vec::new() });
         time(&mut me, "turning", &turn);
         time(&mut me, "zooming", &zoom);
         time(&mut me, "the mouse moves", &|me, i| there(me, i));
@@ -2785,12 +3272,12 @@ mod tests {
         time(&mut me, "section: zooming", &zoom);
         time(&mut me, "section: the mouse moves", &|me, i| there(me, i));
         me.sees(vec![Event::PointerGone]);
-        me.app.cut(Some(section.with_ghost(false)));
+        me.app.cut(Some(section.with(Look::default())));
         time(&mut me, "section without ghost: turning", &turn);
         let size = me.app.document.as_ref().unwrap().extent().map(|(low, high)| (high - low).y).unwrap();
         for (name, ghost) in [("section: moving it", true), ("section without ghost: moving it", false)] {
             time(&mut me, name, &|me, i| {
-                let mut moved = section.with_ghost(ghost);
+                let mut moved = section.with(Look { ghost, ..Default::default() });
                 moved.offset += size * 0.002 * i as f64;
                 me.app.cut(Some(moved));
                 Vec::new()
@@ -2884,7 +3371,7 @@ mod tests {
         me.app.look(Camera::angles(20., -30.));
         me.photo("section-behind");
         me.app.home();
-        me.app.cut(Section::new([1., -1., 0.5], 3.).map(|s| s.with_ghost(true)));
+        me.app.cut(Section::new([1., -1., 0.5], 3.).map(|s| s.with(Look { ghost: true, ..Default::default() })));
         me.app.use_tool(Tool::Align);
         me.photo("section-turned");
         me.app.use_tool(Tool::Select);

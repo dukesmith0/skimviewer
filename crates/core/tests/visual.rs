@@ -9,7 +9,7 @@ use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
 use skimview_core::render::{self, CAP, Colors, Floor, Image, Palette, Renderer, Scene, Show, Style, View};
-use skimview_core::section::Section;
+use skimview_core::section::{Look, Section};
 use skimview_core::shot::{Labels, Shot, sheet, take};
 use skimview_core::stl;
 use std::path::{Path, PathBuf};
@@ -487,6 +487,8 @@ fn a_sheet_has_four_views_and_the_size_asked_for() {
     assert!(facts["views"][1]["camera"][1] == 0. && facts["views"][1]["visible"].is_string());
 }
 
+const GHOST: Look = Look { ghost: true, only: false, contrast: false };
+
 fn cut(normal: [f64; 3], offset: f64) -> Option<Section> {
     Some(Section::new(normal, offset).unwrap())
 }
@@ -586,7 +588,7 @@ fn the_hatching_stays_on_the_cut() {
 #[test]
 fn the_exact_lines_of_a_cut_are_drawn() {
     let model = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::new(30., 5., 0.))]); // 10 x 20 x 30
-    let section = Section::new([0., 0., 1.], 0.).unwrap().with_ghost(false);
+    let section = Section::new([0., 0., 1.], 0.).unwrap();
     let looks = |from: &str, lines: &[u32], hidden: bool| {
         let mut scene = Scene::of(&model);
         let mut show = scene.show().clone();
@@ -717,7 +719,7 @@ fn a_tidied_stl_looks_the_same() {
         tidy.geometry[0] = Some(stl::tidy(raw.geometry[0].as_ref().unwrap()).unwrap());
         let vertices = |m: &Model| m.geometry[0].as_ref().unwrap().header.vertices;
         assert!(vertices(&tidy) * 5 < vertices(&raw) * 2);
-        let section = cut([0., 1., 0.3], 0.).map(|s| s.with_ghost(true));
+        let section = cut([0., 1., 0.3], 0.).map(|s| s.with(GHOST));
         for (style, section) in [(Style::Solid, None), (Style::Transparent, None), (Style::Solid, section)] {
             for zoom in [1., 6.] {
                 let mut from = View { style, section, ..view("iso", &raw) };
@@ -877,7 +879,7 @@ fn a_cut_seen_from_its_edge_is_only_a_line() {
 fn the_ghost_shows_what_was_cut_away() {
     let model = model("nested_boxes");
     let plain = View { section: cut([0., 0., 1.], 0.), ..view("front", &model) };
-    let ghost = View { section: plain.section.map(|s| s.with_ghost(true)), ..plain };
+    let ghost = View { section: plain.section.map(|s| s.with(GHOST)), ..plain };
     let (without, with, whole) = (drawn(&model, &plain, |_| ()), drawn(&model, &ghost, |_| ()), drawn(&model, &View { section: None, ..plain }, |_| ()));
     let mean = |image: &Image, rows: std::ops::Range<u32>| {
         let darkness: Vec<f64> = pixels(image).filter(|(x, y, _)| (50..350).contains(x) && rows.contains(y)).map(|p| f64::from(255 - p.2[0])).collect();
@@ -887,6 +889,43 @@ fn the_ghost_shows_what_was_cut_away() {
     let (faint, solid) = (mean(&with, 30..190), mean(&whole, 30..190));
     assert!(faint > 5. && faint < solid / 2., "{faint} and {solid}");
     assert_eq!(mean(&without, 210..370), mean(&with, 210..370), "the rest is as solid as before");
+}
+
+/// From above, from below, and exactly from the side, where a plane has no width.
+#[test]
+fn only_the_cut_is_left() {
+    let model = model("nested_boxes"); // 60 mm around the origin
+    for style in [Style::Solid, Style::Transparent] {
+        let looks = |from: &str, look: Look| {
+            let view = View { style, section: cut([0., 0., 1.], 0.).map(|s| s.with(look)), ..view(from, &model) };
+            let (mut scene, mut renderer) = (Scene::of(&model), Renderer::new(true).unwrap());
+            renderer.draw(&mut scene, &view).unwrap();
+            let image = renderer.image().unwrap();
+            let seen = renderer.ids(&mut scene, &view).unwrap();
+            (image, (0..3).map(|b| seen.iter().flatten().filter(|p| p.0 == b).count()).collect::<Vec<_>>())
+        };
+        let only = Look { only: true, ghost: true, contrast: false };
+        let drawn = |image: &Image| pixels(image).filter(|p| p.2 != [255; 3]).count();
+        let (above, bodies) = looks("top", only);
+        let (below, bodies_below) = looks("bottom", only);
+        assert!(bodies.iter().all(|&n| n > 1000) && bodies == bodies_below, "{bodies:?} and {bodies_below:?}");
+        assert!(drawn(&above).abs_diff(drawn(&below)) < 20 && drawn(&above).abs_diff(bodies.iter().sum()) < 1000, "{} and {} pixels, {bodies:?}", drawn(&above), drawn(&below));
+        let (side, bodies) = looks("front", only);
+        assert_eq!((drawn(&side), bodies), (0, vec![0; 3]), "{style:?}: something else is there");
+        assert!(drawn(&looks("front", Look::default()).0) > 10_000);
+    }
+}
+
+#[test]
+fn cuts_can_stand_out_from_their_bodies() {
+    let model = model("nested_boxes");
+    let palette = Palette { cut: [1., 0., 1.], ..white() };
+    let looks = |from: &str, contrast: bool| drawn(&model, &View { edges: false, palette, section: cut([0., 0., 1.], 0.).map(|s| s.with(Look { contrast, ..Default::default() })), ..view(from, &model) }, |_| ());
+    let strong = |image: &Image| pixels(image).filter(|(_, _, [r, g, b])| *r > 90 && *b > 90 && *g < 60).count();
+    let (plain, marked) = (looks("top", false), looks("top", true));
+    let cut = (1100 + 700 + 400) * 36; // mm², with 6 pixels per mm
+    assert!(strong(&plain) == 0 && strong(&marked).abs_diff(cut) < cut / 50, "{} and {} of {cut} pixels", strong(&plain), strong(&marked));
+    assert_eq!(looks("bottom", false).rgba, looks("bottom", true).rgba, "only the cut has another color");
 }
 
 #[test]
@@ -941,7 +980,7 @@ fn pictures_match_their_references() {
     let accept = std::env::var_os("SKIMVIEW_ACCEPT").is_some();
     let clear = |view| Shot { style: Style::Transparent, ..shot(view) };
     let slanted = cut([1., -2., 3.], 4.);
-    let ghost = slanted.map(|s| s.with_ghost(true));
+    let ghost = slanted.map(|s| s.with(GHOST));
     let mut wrong = Vec::new();
     for (model, name, shot) in [
         ("nested_assembly_colors", "assembly", shot("iso")),

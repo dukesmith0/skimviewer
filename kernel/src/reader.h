@@ -29,8 +29,16 @@ struct Body {
   Bnd_Box box; // exact, once finely meshed
 };
 
+// Something the file says in words, such as who approved a part.
+struct Stated {
+  std::string of; // the part or assembly, if it has no bodies. Empty for the whole file
+  std::string name, value;
+  std::vector<int> bodies; // of the part, in Model::bodies
+};
+
 struct FileInfo {
   std::string name, schema, description, author, organization, system, preprocessor, date, unit;
+  std::vector<Stated> stated;
 };
 
 struct Node {

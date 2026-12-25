@@ -4,14 +4,24 @@ use crate::model::Geometry;
 use std::fmt::{Display, Formatter};
 use glam::{DAffine3, DVec2, DVec3};
 
+/// How a cut is drawn, wherever the plane is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Shows what is cut away as a faint ghost.
+    pub ghost: bool,
+    /// Shows nothing but the cut.
+    pub only: bool,
+    /// Fills all cuts with the color that the palette has for it, and not with those of the bodies.
+    pub contrast: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Section {
     /// Length 1. What lies on the side it points to is cut away.
     normal: DVec3,
     /// How far the plane is from the origin, along the normal.
     pub offset: f64,
-    /// Shows what is cut away as a faint ghost.
-    pub ghost: bool,
+    pub look: Look,
 }
 
 /// As the kernel reads it.
@@ -27,7 +37,7 @@ impl Section {
         let normal = normal.into();
         let largest = normal.abs().max_element();
         let normal = (normal / largest).try_normalize().filter(|_| largest.is_finite() && offset.is_finite())?;
-        Some(Self { normal: straight(normal), offset, ghost: false })
+        Some(Self { normal: straight(normal), offset, look: Look::default() })
     }
 
     /// Through this point.
@@ -36,8 +46,8 @@ impl Section {
         Self::new(normal, point.dot(section.normal))
     }
 
-    pub fn with_ghost(self, ghost: bool) -> Self {
-        Self { ghost, ..self }
+    pub fn with(self, look: Look) -> Self {
+        Self { look, ..self }
     }
 
     pub fn normal(&self) -> DVec3 {
@@ -68,7 +78,7 @@ impl Section {
 
     /// Turned to another direction, around the point of the plane that is nearest to `middle`.
     pub fn turned(self, normal: DVec3, middle: DVec3) -> Self {
-        Self::at(normal, self.nearest(middle)).map_or(self, |s| s.with_ghost(self.ghost))
+        Self::at(normal, self.nearest(middle)).map_or(self, |s| s.with(self.look))
     }
 
     /// The other half stays.
@@ -176,8 +186,8 @@ mod tests {
         assert!((tiny.normal().length() - 1.).abs() < 1e-12);
         let s = Section::at(DVec3::new(1., 2., 3.), DVec3::new(7., 8., 9.)).unwrap();
         assert!(s.above(DVec3::new(7., 8., 9.)).abs() < 1e-12);
-        let turned = Section { ghost: true, ..s }.turned(DVec3::Y, DVec3::new(7., 8., 9.));
-        assert!(turned.ghost && turned.normal() == DVec3::Y && (turned.offset - 8.).abs() < 1e-12, "{turned:?}");
+        let turned = s.with(Look { ghost: true, ..Default::default() }).turned(DVec3::Y, DVec3::new(7., 8., 9.));
+        assert!(turned.look.ghost && turned.normal() == DVec3::Y && (turned.offset - 8.).abs() < 1e-12, "{turned:?}");
         assert_eq!(s.turned(DVec3::ZERO, DVec3::ZERO), s, "not a direction");
         for normal in [s.normal(), DVec3::X, DVec3::NEG_Z, DVec3::new(0.6, 0.8, 1e-12), DVec3::new(0.6, 0.8, -1e-12)] {
             let [a, b] = Section::new(normal, 0.).unwrap().axes();

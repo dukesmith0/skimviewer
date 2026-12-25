@@ -4,16 +4,17 @@ use crate::dialogs::Dialog;
 use crate::settings::{Display, Settings};
 use crate::theme::{self, Theme};
 use glam::{DMat3, DVec2, DVec3};
-use skimview_core::section::Section;
+use skimview_core::section::{Look, Section};
 use skimview_core::annotate::{millimeters, number};
 use skimview_core::camera::{Camera, Up, extent};
 use skimview_core::load::{self, Event, Kernel};
-use skimview_core::measure::{self, Basis, Item, Kind, Two, Value};
+use skimview_core::measure::{self, Basis, Item, Size, Kind, Two, Value};
 use skimview_core::model::{FINE, Geometry, Id, Model, Structure};
 use skimview_core::render::{Floor, Scene, Show, View};
 use skimview_core::{save, shot, stl};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -151,6 +152,11 @@ impl Document {
         first(node)..first(self.ends[node])
     }
 
+    /// Of its geometry, in bytes.
+    fn weight(&self) -> usize {
+        self.model.geometry.iter().flatten().map(Geometry::size).sum()
+    }
+
     pub fn finished(&self) -> usize {
         self.model.geometry.iter().flatten().filter(|g| g.header.stage == FINE).count()
     }
@@ -204,6 +210,9 @@ pub struct Measurement {
     pub problem: Option<String>,
     /// The nearest points of two items.
     pub closest: Option<[DVec3; 2]>,
+    /// Where the camera looked from when this was measured, and how much it saw. The sizes on the model stay where that put them.
+    seen_from: DMat3,
+    pub height: f64,
     waiting: Option<Waiting>,
 }
 
@@ -234,6 +243,70 @@ struct Tracing {
     _wanted: Arc<()>,
 }
 
+/// A file that is open. What belongs to the one on the screen is in `App`, and here is only what the others have there.
+pub struct Tab {
+    pub path: PathBuf,
+    /// Stays the same when tabs are moved.
+    pub number: usize,
+    /// Higher for those that were looked at later. 0 if nobody has yet.
+    looked: usize,
+    document: Option<Document>,
+    loading: Option<Loading>,
+    error: Option<String>,
+    camera: Camera,
+    gliding: Option<Glide>,
+    touched: bool,
+    fitted: Option<(u32, [u32; 4], f32, DMat3)>,
+    measurement: Measurement,
+    section: Option<Section>,
+    hub: DVec3,
+    put_away: Option<(Section, DVec3)>,
+    tracing: Option<Tracing>,
+    traced: Option<u32>,
+    untraced: Option<String>,
+    selection: Vec<Id>,
+    asleep: Option<Asleep>,
+}
+
+/// What is left of a document that had to make room: which bodies were hidden, and the unit that somebody chose for an STL.
+struct Asleep {
+    hidden: Vec<bool>,
+    unit: String,
+}
+
+impl Tab {
+    fn new(path: PathBuf, number: usize, up: Up) -> Self {
+        Self {
+            path,
+            number,
+            looked: 0,
+            document: None,
+            loading: None,
+            error: None,
+            camera: home(up),
+            gliding: None,
+            touched: false,
+            fitted: None,
+            measurement: Measurement::default(),
+            section: None,
+            hub: DVec3::ZERO,
+            put_away: None,
+            tracing: None,
+            traced: None,
+            untraced: None,
+            selection: Vec::new(),
+            asleep: None,
+        }
+    }
+}
+
+/// How much geometry the tabs in the background may keep, in bytes.
+const ROOM: usize = 512 << 20;
+
+fn same(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
 /// How long the camera takes to another view, in seconds.
 const GLIDE: f64 = 0.35;
 
@@ -245,6 +318,14 @@ pub struct Glide {
 }
 
 pub struct App {
+    /// From left to right.
+    pub tabs: Vec<Tab>,
+    /// Which of them is on the screen.
+    pub tab: usize,
+    /// For the next tab, and the next look at one.
+    count: usize,
+    room: usize,
+    asleep: Option<Asleep>,
     pub document: Option<Document>,
     pub loading: Option<Loading>,
     pub error: Option<String>,
@@ -254,8 +335,6 @@ pub struct App {
     pub touched: bool,
     /// What the camera was last fitted to.
     fitted: Option<(u32, [u32; 4], f32, DMat3)>,
-    /// The last file that was asked for, also if it could not be opened.
-    last: Option<PathBuf>,
     /// There may be texts in letters that have not been needed before.
     pub new_texts: bool,
     /// Where the 3D view is in the window: left, top, width and height in pixels.
@@ -291,15 +370,17 @@ pub struct App {
     pub reveal: Option<usize>,
     pub sidebar: bool,
     pub settings: Settings,
+    /// Whether there is a file before and after this one in its folder. Only known while the menu is open.
+    pub beside: Option<[bool; 2]>,
     /// In bytes. Only known while the preferences are open.
     pub cache_size: Option<u64>,
-    /// The files before and after this one. Only known while the menu is open.
-    pub beside: Option<[Option<PathBuf>; 2]>,
     pub dialog: Option<Dialog>,
     /// The keyboard was on a field or a button in the last picture.
     pub focused: bool,
     /// Something that has just been done, and until when to say so.
     pub toast: Option<(&'static str, f64)>,
+    /// More files were given than library mode can show.
+    pub left_out: bool,
     /// When the last pictures were drawn, without a pause in between, and how many a second that was.
     pub frames: Vec<f64>,
     pub rate: Option<f64>,
@@ -316,6 +397,11 @@ pub struct App {
 impl App {
     pub fn new(settings: Settings, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
+            tabs: Vec::new(),
+            tab: 0,
+            count: 0,
+            room: ROOM,
+            asleep: None,
             document: None,
             loading: None,
             error: None,
@@ -323,7 +409,6 @@ impl App {
             gliding: None,
             touched: false,
             fitted: None,
-            last: None,
             new_texts: true,
             place: [0, 0, 1, 1],
             scale: 1.,
@@ -346,11 +431,12 @@ impl App {
             reveal: None,
             sidebar: true,
             settings,
-            cache_size: None,
             beside: None,
+            cache_size: None,
             dialog: None,
             focused: false,
             toast: None,
+            left_out: false,
             frames: Vec::new(),
             rate: None,
             notices: None,
@@ -360,16 +446,205 @@ impl App {
         }
     }
 
-    /// What is open stays on screen until the first part of the new file is there.
-    pub fn open(&mut self, path: PathBuf) {
-        let file = path.clone();
-        self.start(path, move |on| load::open(&file, true, on));
+    /// Each file gets a tab of its own, unless it has one. The first of them is shown. In library mode it takes the place
+    /// of the one that is open, and the others are left out.
+    pub fn open(&mut self, mut files: Vec<PathBuf>) {
+        if self.settings.library {
+            self.left_out |= files.len() > 1;
+            files.truncate(1);
+            if let (Some(file), Some(tab)) = (files.first(), self.tabs.first_mut()) {
+                tab.path = std::path::absolute(file).unwrap_or(file.clone());
+                self.asleep = None; // that was about the file before
+                self.new_texts = true;
+                return self.reload();
+            }
+        }
+        let mut first = None;
+        for file in files {
+            let file = std::path::absolute(&file).unwrap_or(file);
+            let at = self.tabs.iter().position(|t| same(&t.path, &file)).unwrap_or_else(|| self.add_tab(file));
+            first.get_or_insert(at);
+        }
+        let Some(first) = first else { return };
+        self.go(first);
+        if self.error.is_some() && self.loading.is_none() {
+            self.reload(); // it may be there now
+        }
     }
 
-    /// Reads the file again. What was looked at stays in view.
+    pub fn add_tab(&mut self, path: PathBuf) -> usize {
+        self.count += 1;
+        self.tabs.push(Tab::new(path, self.count, self.display.up));
+        self.new_texts = true;
+        self.tabs.len() - 1
+    }
+
+    /// Exchanges what is on the screen with what a tab has.
+    fn swap(&mut self, tab: usize) {
+        use std::mem::swap;
+        let Tab { path: _, number: _, looked: _, document, loading, error, camera, gliding, touched, fitted, measurement, section, hub, put_away, tracing, traced, untraced, selection, asleep } = &mut self.tabs[tab];
+        swap(document, &mut self.document);
+        swap(loading, &mut self.loading);
+        swap(error, &mut self.error);
+        swap(camera, &mut self.camera);
+        swap(gliding, &mut self.gliding);
+        swap(touched, &mut self.touched);
+        swap(fitted, &mut self.fitted);
+        swap(measurement, &mut self.measurement);
+        swap(section, &mut self.section);
+        swap(hub, &mut self.hub);
+        swap(put_away, &mut self.put_away);
+        swap(tracing, &mut self.tracing);
+        swap(traced, &mut self.traced);
+        swap(untraced, &mut self.untraced);
+        swap(selection, &mut self.selection);
+        swap(asleep, &mut self.asleep);
+    }
+
+    /// Does something in a tab, without showing it.
+    fn within(&mut self, tab: usize, act: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.tab, tab);
+        let (tool, looking) = (self.tool, self.looking.take()); // these belong to the tab on the screen
+        self.swap(before);
+        self.swap(tab);
+        act(self);
+        self.swap(tab);
+        self.swap(before);
+        (self.tab, self.tool, self.looking) = (before, tool, looking);
+    }
+
+    /// Shows a tab. The one before keeps everything that was done there.
+    pub fn go(&mut self, tab: usize) {
+        if tab != self.tab {
+            self.leave();
+            self.swap(self.tab);
+            self.tab = tab;
+            self.swap(tab);
+            // The colors are the same for all files.
+            self.refresh();
+            self.document.iter_mut().for_each(|d| d.too_large = false); // there may be room now
+        }
+        self.count += 1;
+        self.tabs[tab].looked = self.count;
+        self.new_texts = true;
+        if self.document.is_none() && self.loading.is_none() && self.error.is_none() {
+            self.reload();
+        }
+        self.find_edges(); // the option may have been switched on in another tab
+        self.make_room();
+    }
+
+    /// Asks first if that would close tabs.
+    pub fn use_library(&mut self, library: bool) {
+        if library && self.tabs.len() > 1 {
+            self.dialog = Some(Dialog::Library);
+        } else {
+            self.settings.library = library;
+        }
+    }
+
+    /// Only the tab on the screen is left.
+    pub fn close_others(&mut self) {
+        self.tabs.swap(0, self.tab);
+        self.tabs.truncate(1);
+        self.tab = 0;
+    }
+
+    /// The file before or after this one in its folder, in the order that Explorer shows them.
+    pub fn neighbour(&self, step: isize) -> Option<PathBuf> {
+        let open = &self.tabs.get(self.tab)?.path;
+        let readable = |name: &OsString| Path::new(name).extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x.eq_ignore_ascii_case(e)));
+        let mut names: Vec<_> = std::fs::read_dir(open.parent()?).ok()?.flatten().map(|e| e.file_name()).filter(readable).collect();
+        names.sort_by(|a, b| {
+            // SAFETY: both strings end in a zero and outlive the call.
+            unsafe { StrCmpLogicalW(&HSTRING::from(a.as_os_str()), &HSTRING::from(b.as_os_str())) }.cmp(&0)
+        });
+        let now = names.iter().position(|name| name.eq_ignore_ascii_case(open.file_name().unwrap_or_default()))?;
+        names.get(now.checked_add_signed(step)?).map(|name| open.with_file_name(name))
+    }
+
+    /// To the tab beside this one, and from the last to the first. In library mode to the next file in the folder.
+    pub fn go_beside(&mut self, step: isize) {
+        if self.settings.library {
+            self.open(self.neighbour(step).into_iter().collect());
+        } else if !self.tabs.is_empty() {
+            self.go((self.tab as isize + step).rem_euclid(self.tabs.len() as isize) as usize);
+        }
+    }
+
+    fn leave(&mut self) {
+        if let Some(way) = self.gliding.take() {
+            self.camera = way.to;
+        }
+        if self.tool == Tool::Align {
+            self.tool = Tool::Select; // that was about this section
+        }
+        // Whoever only walks past does not want it read. Another look starts again.
+        if self.loading.as_ref().is_some_and(|l| !l.arrived) {
+            self.loading = None;
+        }
+        self.document.iter_mut().for_each(|d| d.scene.rest());
+        (self.aim, self.aimed, self.hovered, self.reveal, self.looking) = (None, None, None, None, None);
+    }
+
+    pub fn close(&mut self, tab: usize) {
+        if tab == self.tab {
+            match self.tabs.len() {
+                0 => return,
+                1 => {
+                    self.leave();
+                    self.swap(tab); // an empty one
+                }
+                count => {
+                    self.document = None; // or the others would make room for it
+                    self.go(if tab + 1 < count { tab + 1 } else { tab - 1 })
+                }
+            }
+        }
+        self.tabs.remove(tab);
+        self.tab -= usize::from(tab < self.tab);
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        let shown = self.tabs[self.tab].number;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.tab = self.tabs.iter().position(|t| t.number == shown).expect("it was only moved");
+    }
+
+    /// The tabs in the background with all their geometry, or without that of those that nobody has looked at for longest.
+    fn make_room(&mut self) {
+        let mut others: Vec<usize> = (0..self.tabs.len()).filter(|&t| t != self.tab && self.tabs[t].document.is_some() && self.tabs[t].loading.is_none()).collect();
+        others.sort_by_key(|&t| std::cmp::Reverse(self.tabs[t].looked));
+        let mut free = self.room;
+        for t in others {
+            let tab = &mut self.tabs[t];
+            let weight = tab.document.as_ref().map_or(0, Document::weight);
+            if let Some(left) = free.checked_sub(weight) {
+                free = left;
+            } else if let Some(document) = tab.document.take() {
+                tab.asleep = Some(Asleep { hidden: document.scene.show().hidden.clone(), unit: document.model.structure.file.unit.clone() });
+                (tab.tracing, tab.traced, tab.selection, tab.measurement) = (None, None, Vec::new(), Measurement::default());
+                tab.error = None; // or it would not be read again
+            }
+        }
+    }
+
+    /// While nothing else is being read: the next file that is not there yet, so that it is when somebody goes to it.
+    fn read_ahead(&mut self) {
+        let fresh = |t: &Tab| t.document.is_none() && t.error.is_none() && t.asleep.is_none();
+        let next = (1..self.tabs.len()).map(|i| (self.tab + i) % self.tabs.len()).find(|&t| fresh(&self.tabs[t]));
+        let Some(next) = next.filter(|_| self.loading.is_none() && self.tabs.iter().all(|t| t.loading.is_none())) else { return };
+        if self.tabs.iter().flat_map(|t| &t.document).map(Document::weight).sum::<usize>() <= self.room / 2 {
+            self.within(next, Self::reload);
+        }
+    }
+
+    /// Reads the file again. What was looked at stays in view, and what is open stays until the first part of it is there.
     pub fn reload(&mut self) {
-        if let Some(path) = self.last.clone() {
-            self.open(path);
+        if let Some(path) = self.tabs.get(self.tab).map(|t| t.path.clone()) {
+            let file = path.clone();
+            self.start(path, move |on| load::open(&file, true, on));
         }
     }
 
@@ -424,8 +699,6 @@ impl App {
             document.complete |= document.model.check_complete().is_ok(); // an STL that was still being sorted
         }
         self.error = None;
-        self.new_texts = true;
-        self.last = Some(path.clone());
         self.loading = Some(Loading { path, messages, arrived: false, stamp: None });
     }
 
@@ -459,6 +732,25 @@ impl App {
                 self.error = Some(problem);
             }
         }
+        if let Some(changed) = self.looking.as_ref().and_then(|answer| answer.try_recv().ok()) {
+            self.looking = None;
+            self.document.iter_mut().for_each(|d| d.changed = changed);
+        }
+        self.take_in();
+        for tab in (0..self.tabs.len()).filter(|&t| t != self.tab).collect::<Vec<_>>() {
+            if self.tabs[tab].loading.is_some() {
+                self.within(tab, |app| {
+                    app.take_in();
+                    app.document.iter_mut().for_each(|d| d.scene.rest());
+                });
+                self.make_room();
+            }
+        }
+        self.read_ahead();
+    }
+
+    /// What has arrived for the tab that is in `App` now.
+    fn take_in(&mut self) {
         let answer = self.measurement.waiting.as_ref().and_then(|w| Some((w.answer.try_recv().ok()?, w.basis)));
         if let Some((answer, basis)) = answer {
             self.measurement.waiting = None;
@@ -477,10 +769,6 @@ impl App {
                     Err(problem) => self.untraced = Some(problem),
                 }
             }
-        }
-        if let Some(changed) = self.looking.as_ref().and_then(|answer| answer.try_recv().ok()) {
-            self.looking = None;
-            self.document.iter_mut().for_each(|d| d.changed = changed);
         }
         let Some(loading) = &self.loading else { return };
         let messages: Vec<Message> = loading.messages.try_iter().collect();
@@ -513,8 +801,7 @@ impl App {
                             document.model = Model { structure, ..model };
                             document.complete = true;
                             document.count_failed();
-                            let items = std::mem::take(&mut self.measurement.items);
-                            self.measure(items); // some of it may have been missing
+                            self.measure(self.measurement.items.clone()); // some of it may have been missing
                         }
                         _ => self.show(path, model, stamp),
                     }
@@ -536,11 +823,12 @@ impl App {
         self.settings.opened(&path);
         let (section, hub) = (self.section, self.hub);
         self.cut(None);
-        let before = self.document.take().filter(|d| d.path == path);
-        if let Some(before) = &before {
+        let before = self.document.take().filter(|d| d.path == path).map(|d| Asleep { hidden: Vec::new(), unit: d.model.structure.file.unit });
+        let before = self.asleep.take().or(before);
+        if let Some(Asleep { unit, .. }) = &before {
             // Somebody said what the numbers in this STL file mean, and that is still so. A STEP file says it itself.
             if model.structure.mesh {
-                let _ = model.structure.set_units(Some(&before.model.structure.file.unit).filter(|u| !u.is_empty()).map(String::as_str));
+                let _ = model.structure.set_units(Some(unit.as_str()).filter(|u| !u.is_empty()));
             }
         } else {
             self.camera = home(self.display.up);
@@ -562,6 +850,11 @@ impl App {
         }
         self.new_texts = true;
         self.refresh();
+        if let (Some(Asleep { hidden, .. }), Some(document)) = (before, &mut self.document)
+            && hidden.len() == document.scene.instances.len()
+        {
+            document.change(|show| show.hidden = hidden);
+        }
     }
 
     /// "Loading 34 of 91 bodies"
@@ -596,18 +889,6 @@ impl App {
         out
     }
 
-    /// The file before or after the last one in its folder, in the order that Explorer shows them.
-    pub fn neighbour(&self, step: isize) -> Option<PathBuf> {
-        let open = std::path::absolute(self.last.as_ref()?).ok()?;
-        let mut names: Vec<_> = std::fs::read_dir(open.parent()?).ok()?.flatten().map(|e| e.file_name()).filter(|name| readable(Path::new(name))).collect();
-        names.sort_by(|a, b| {
-            // SAFETY: both strings end in a zero and outlive the call.
-            unsafe { StrCmpLogicalW(&HSTRING::from(a.as_os_str()), &HSTRING::from(b.as_os_str())) }.cmp(&0)
-        });
-        let now = names.iter().position(|name| name.eq_ignore_ascii_case(open.file_name().unwrap_or_default()))?;
-        names.get(now.checked_add_signed(step)?).map(|name| open.with_file_name(name))
-    }
-
     pub fn select(&mut self, ids: Vec<Id>) {
         self.selection = ids;
         self.refresh();
@@ -629,9 +910,18 @@ impl App {
 
     /// Replaces what was measured before.
     pub fn measure(&mut self, items: Vec<Item>) {
-        self.measurement = Measurement { items, ..Default::default() };
+        let again = !items.is_empty() && items == self.measurement.items;
+        let (seen_from, height) = if again { (self.measurement.seen_from, self.measurement.height) } else { (self.camera.axes, self.camera.height) };
+        self.measurement = Measurement { items, seen_from, height, ..Default::default() };
         self.measurement.problem = self.work_out().err();
         self.refresh();
+    }
+
+    /// The sizes of the one thing that is measured, and where they are on the model.
+    pub fn sizes(&self) -> Vec<Size> {
+        let (Some(document), [Item::Whole(id)]) = (&self.document, &self.measurement.items[..]) else { return Vec::new() };
+        let axes = self.measurement.seen_from;
+        measure::on_model(&document.model, &document.scene, *id, [axes.z_axis, axes.y_axis]).unwrap_or_default()
     }
 
     fn work_out(&mut self) -> Result<(), String> {
@@ -677,8 +967,11 @@ impl App {
     /// Like that, but across this axis.
     pub fn across(&self, axis: DVec3) -> Option<Section> {
         let toward = if axis.dot(self.camera.axes.z_axis) < 0. { -axis } else { axis };
-        let ghost = self.section.is_none_or(|s| s.ghost);
-        Section::at(toward, self.middle()).map(|s| s.with_ghost(ghost))
+        Section::at(toward, self.middle()).map(|s| s.with(self.look_of_cut()))
+    }
+
+    fn look_of_cut(&self) -> Look {
+        self.section.map_or(Look { ghost: true, ..Default::default() }, |s| s.look)
     }
 
     /// Moves the plane, or takes it away. The lines of the old cut are gone then, and everything that needs them.
@@ -800,7 +1093,7 @@ impl App {
         match measure::along(&document.model, &document.scene, id, self.camera.axes.z_axis) {
             Ok(plane) => {
                 self.hub = self.middle();
-                self.cut(Some(plane.with_ghost(self.section.is_none_or(|s| s.ghost))));
+                self.cut(Some(plane.with(self.look_of_cut())));
                 self.use_tool(Tool::Select);
             }
             Err(problem) => self.error = Some(problem),
@@ -897,6 +1190,7 @@ impl App {
         if up != self.display.up {
             self.display.up = up;
             self.home();
+            self.tabs.iter_mut().for_each(|tab| (tab.camera, tab.touched, tab.fitted) = (home(up), false, None));
         }
     }
 
@@ -909,11 +1203,20 @@ impl App {
         let now = Some((document.revision, self.place, self.scale, camera.axes));
         if !self.touched && self.fitted != now {
             self.fitted = now;
-            let [width, height] = [self.place[2], self.place[3]].map(f64::from);
-            // The bar at the bottom should not cover the model, and it looks best in the middle.
-            let free = (height - 2. * BAR * f64::from(self.scale)).max(height / 2.);
-            camera.fit(document.scene.points(&[]), width / free);
-            camera.height *= height / free;
+            fill(camera, document, &[], self.place, self.scale);
+        }
+    }
+
+    /// Goes closer to what is selected and stays there. The direction does not change.
+    pub fn zoom_to_selection(&mut self) {
+        let Some(document) = &self.document else { return };
+        let mut to = self.gliding.as_ref().map_or(self.camera, |way| way.to);
+        fill(&mut to, document, &self.selection, self.place, self.scale);
+        self.steer();
+        if self.settings.snap {
+            self.camera = to;
+        } else {
+            self.gliding = Some(Glide { from: self.camera, to, began: None });
         }
     }
 
@@ -958,15 +1261,24 @@ impl App {
 }
 
 
+/// Shows these as large as possible, or everything.
+fn fill(camera: &mut Camera, document: &Document, ids: &[Id], place: [u32; 4], scale: f32) {
+    let mut points = document.scene.points(ids).into_iter().peekable();
+    if points.peek().is_none() {
+        return;
+    }
+    let [width, height] = [place[2], place[3]].map(f64::from);
+    // The bar at the bottom should not cover the model, and it looks best in the middle.
+    let free = (height - 2. * BAR * f64::from(scale)).max(height / 2.);
+    camera.fit(points, width / free);
+    camera.height *= height / free;
+}
+
 /// What the bar at the bottom needs, in points.
 const BAR: f64 = 54.;
 
 fn home(up: Up) -> Camera {
     Camera::named("iso").expect("a view with that name").with_up(up)
-}
-
-pub fn readable(path: &Path) -> bool {
-    path.extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x.eq_ignore_ascii_case(e)))
 }
 
 fn floor((low, high): (DVec3, DVec3), up: Up) -> Option<Floor> {
@@ -991,6 +1303,11 @@ pub fn name_of(structure: &Structure, node: usize) -> &str {
     let node = &structure.nodes[node];
     let part = usize::try_from(node.body).map_or("", |b| structure.bodies[b].name.as_str());
     short([node.name.as_str(), part].into_iter().find(|n| !n.trim().is_empty()).unwrap_or("(no name)"))
+}
+
+/// On one line, whatever the file has in it.
+pub fn one_line(text: &str) -> String {
+    short(text).replace('\n', " ")
 }
 
 /// Laying out a text of megabytes, which a file may well contain, would take minutes.
@@ -1024,6 +1341,10 @@ pub mod tests {
     /// Opens a file whose events the test sends itself.
     fn opening(app: &mut App, name: &str) -> Sender<Result<Event, Result<Model, String>>> {
         let (sender, events) = channel();
+        match app.tabs.get_mut(app.tab) {
+            Some(tab) => tab.path = name.into(),
+            None => _ = app.add_tab(name.into()),
+        }
         app.start(name.into(), move |on| {
             for event in events {
                 match event {
@@ -1117,6 +1438,18 @@ pub mod tests {
         app.settings.stl_edges = false;
         assert!(!app.view().edges);
 
+        // In all tabs, each when somebody goes to it.
+        let (mut app, mesh) = (opened_mesh("block", 1.), opened_mesh("block", 1.).document.unwrap().model);
+        let tab = app.add_tab("other".into());
+        app.within(tab, |app| opening(app, "other").send(Err(Ok(mesh))).unwrap());
+        until(&mut app, |a| a.tabs[1].document.is_some() && a.tabs[1].loading.is_none());
+        app.settings.stl_edges = true;
+        app.find_edges();
+        until(&mut app, |a| a.loading.is_none());
+        app.go(1);
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!(edges(&app), 12);
+
         // The next file, with the option on from the start.
         let mut app = app_with_edges();
         let mesh = opened_mesh("block", 1.).document.unwrap().model;
@@ -1168,7 +1501,7 @@ pub mod tests {
         };
         save(1.);
         let mut app = app();
-        app.open(file.clone());
+        app.open(vec![file.clone()]);
         until(&mut app, |a| a.document.is_some() && a.loading.is_none());
         assert!(!looks(&mut app), "nothing has happened yet");
         app.set_units("cm");
@@ -1297,7 +1630,7 @@ pub mod tests {
         let mut app = opened("block");
         app.cut(app.new_section());
         app.select(vec![Id::Cut(0, 0), Id::Body(0)]);
-        app.cut(app.section.map(|s| s.with_ghost(false)));
+        app.cut(app.section.map(|s| s.with(Default::default())));
         assert_eq!(app.selection.len(), 2, "the plane is where it was");
         app.cut(app.section.map(Section::flipped));
         assert_eq!(app.selection, [Id::Body(0)]);
@@ -1341,6 +1674,127 @@ pub mod tests {
         assert_eq!(app.reveal, Some(document.scene.instances[below as usize].node));
     }
 
+    /// A file in one more tab, which is shown then.
+    pub fn beside(app: &mut App, name: &str) {
+        let tab = app.add_tab(name.into());
+        app.go(tab);
+        opening(app, name).send(Err(Ok(model(name)))).unwrap();
+        until(app, |a| a.loading.is_none());
+    }
+
+    fn shown(app: &App) -> &str {
+        app.document.as_ref().map_or("", |d| d.path.to_str().unwrap())
+    }
+
+    #[test]
+    fn each_tab_keeps_what_was_done_there() {
+        let mut app = opened("nested_boxes");
+        app.settings.snap = true;
+        app.look(Camera::named("front").unwrap());
+        app.cut(Section::new(DVec3::Y, 3.));
+        app.set_hidden([1], true);
+        app.use_tool(Tool::Measure);
+        app.measure(vec![Item::Whole(Id::Face(0, 0))]);
+        app.select(vec![Id::Body(2)]);
+        let state = |a: &App| (a.camera, a.section, a.selection.clone(), a.measurement.items.clone(), a.measurement.values.clone(), a.document.as_ref().unwrap().scene.show().hidden.clone());
+        let first = state(&app);
+        beside(&mut app, "cylinder");
+        assert_eq!((shown(&app), app.tab, app.section, app.selection.len(), app.measurement.items.len()), ("cylinder", 1, None, 0, 0));
+        app.look(Camera::named("top").unwrap());
+        let second = state(&app);
+        for (step, name, wanted) in [(1, "nested_boxes", &first), (-1, "cylinder", &second), (-1, "nested_boxes", &first)] {
+            app.go_beside(step);
+            assert_eq!((shown(&app), state(&app)), (name, wanted.clone()));
+            assert!(app.loading.is_none() && app.document.as_ref().unwrap().scene.changed(), "it is drawn again, and not read again");
+        }
+        // A camera that was on its way has arrived when somebody comes back.
+        app.settings.snap = false;
+        app.look(Camera::named("back").unwrap());
+        app.go_beside(1);
+        app.go_beside(1);
+        assert!(app.gliding.is_none() && app.camera.axes == Camera::named("back").unwrap().axes);
+    }
+
+    #[test]
+    fn tabs_are_moved_and_closed() {
+        let mut app = opened("block");
+        for name in ["cylinder", "torus", "cone"] {
+            beside(&mut app, name);
+        }
+        let order = |a: &App| a.tabs.iter().map(|t| t.path.to_str().unwrap().to_string()).collect::<Vec<_>>();
+        app.move_tab(3, 0);
+        assert_eq!((order(&app), shown(&app), app.tab), (["cone", "block", "cylinder", "torus"].map(String::from).to_vec(), "cone", 0));
+        app.move_tab(1, 3);
+        assert_eq!((order(&app), shown(&app), app.tab), (["cone", "cylinder", "torus", "block"].map(String::from).to_vec(), "cone", 0));
+        app.close(0);
+        assert_eq!((order(&app).len(), shown(&app), app.tab), (3, "cylinder", 0), "the next one");
+        app.go(2);
+        app.close(0);
+        assert_eq!((order(&app), shown(&app), app.tab), (["torus", "block"].map(String::from).to_vec(), "block", 1), "one that is not shown");
+        app.close(1);
+        assert_eq!((shown(&app), app.tab), ("torus", 0), "there is none after the last");
+        app.cut(app.new_section());
+        app.close(0);
+        assert!(app.tabs.is_empty() && app.document.is_none() && app.section.is_none() && app.error.is_none() && app.warnings().is_empty());
+        app.close(0);
+        app.go_beside(1);
+        beside(&mut app, "sphere");
+        assert_eq!((shown(&app), app.tab, app.tabs.len()), ("sphere", 0, 1));
+        // What is closed needs no room.
+        beside(&mut app, "torus");
+        beside(&mut app, "block");
+        app.room = app.tabs[0].document.as_ref().unwrap().weight();
+        app.close(2);
+        assert!(shown(&app) == "torus" && app.tabs[0].document.is_some());
+    }
+
+    /// STL files, because these need no kernel.
+    #[test]
+    fn many_files_at_once_are_read_one_after_the_other() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["a.stl", "b.stl", "missing.stl", "c.stl"].map(|name| folder.join(name));
+        for (file, name) in files.iter().zip(["block", "cylinder", "", "torus"]).filter(|f| !f.1.is_empty()) {
+            std::fs::write(file, stl::write(&model(name), None).unwrap()).unwrap();
+        }
+        let mut app = app();
+        app.settings.snap = true;
+        app.open(files.to_vec());
+        app.open(vec![folder.join("B.STL"), files[1].clone()]);
+        assert_eq!((app.tabs.len(), app.tab), (4, 1), "a file that is open is shown, however it is written");
+        app.go(0);
+        let began = Instant::now();
+        while app.document.is_none() || app.tabs[1..].iter().any(|t| t.document.is_none() && t.error.is_none()) {
+            assert!(began.elapsed() < Duration::from_secs(5), "not all of them were read");
+            app.receive();
+            assert!(app.tabs.iter().filter(|t| t.loading.is_some()).count() + usize::from(app.loading.is_some()) <= 1, "one at a time");
+            std::thread::yield_now();
+        }
+        until(&mut app, |a| a.loading.is_none() && a.tabs.iter().all(|t| t.loading.is_none()));
+        assert!(app.tab == 0 && app.error.is_none() && app.tabs[2].error.as_ref().unwrap().contains("missing.stl"), "{:?}", app.error);
+
+        // Without room, only the one on the screen keeps its triangles. The others are read again, and are as they were.
+        app.go(1);
+        app.set_units("in");
+        app.look(Camera::named("front").unwrap());
+        app.follow();
+        app.camera.orbit(30., 10., DVec3::ZERO, Up::Z);
+        app.touched = true;
+        app.cut(Section::new(DVec3::X, 25.4));
+        let (camera, section) = (app.camera, app.section);
+        app.error = Some("this face is round".into()); // nobody has closed the message
+        app.room = 0;
+        app.go(3);
+        assert!(app.tabs.iter().all(|t| t.document.is_none()), "they still have their triangles");
+        app.receive();
+        assert!(app.tabs.iter().all(|t| t.loading.is_none()), "nothing is read for which there is no room");
+        app.go(1);
+        assert!(app.document.is_none() && app.loading.is_some());
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!((app.camera, app.section, app.document.as_ref().unwrap().model.structure.file.unit.as_str()), (camera, section, "in"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn next_and_previous_file_in_the_order_of_explorer() {
         let folder = std::env::temp_dir().join(format!("skimviewer-next-{}", std::process::id()));
@@ -1358,6 +1812,72 @@ pub mod tests {
         let found = [from("Part1.step", 1), from("part2.STP", 1), from("part10.step", 1), from("part10.step", -1), from("part1.step", -1), from("gone.step", 1)];
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(found, [Some("part2.STP".into()), Some("part10.step".into()), None, Some("part2.STP".into()), None, None]);
+    }
+
+    /// STL files, because these need no kernel. The second one is damaged.
+    #[test]
+    fn library_mode_goes_through_the_folder_with_one_file_at_a_time() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-library-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (file, name) in [("a.stl", "block"), ("c.stl", "torus")] {
+            std::fs::write(folder.join(file), stl::write(&model(name), None).unwrap()).unwrap();
+        }
+        std::fs::write(folder.join("b.stl"), "solid").unwrap();
+        let mut app = app();
+        // Coming from tabs, while one of them is read again. Its unit is not that of another file.
+        app.open(["a.stl", "c.stl"].map(|f| folder.join(f)).to_vec());
+        until(&mut app, |a| a.loading.is_none() && a.document.is_some());
+        app.set_units("in");
+        app.room = 0;
+        app.go(1);
+        app.go(0);
+        assert!(app.loading.is_some() && app.document.is_none());
+        app.close_others();
+        app.settings.library = true;
+        app.open(vec![folder.join("c.stl")]);
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!(app.document.as_ref().unwrap().model.structure.file.unit, "");
+
+        let name = |a: &App| a.document.as_ref().unwrap().path.file_name().unwrap().to_str().unwrap().to_string();
+        app.open(["a.stl", "c.stl"].map(|f| folder.join(f)).to_vec());
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!((app.tabs.len(), name(&app).as_str()), (1, "a.stl"));
+        app.look(Camera::named("front").unwrap());
+        app.cut(app.new_section());
+        app.go_beside(-1);
+        assert!(app.loading.is_none(), "there is none before the first");
+        app.go_beside(1);
+        assert!(app.loading.is_some() && name(&app) == "a.stl", "it stays until there is something else to show");
+        until(&mut app, |a| a.loading.is_none());
+        assert!(app.error.is_some() && name(&app) == "a.stl");
+        app.go_beside(1);
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!((app.tabs.len(), name(&app).as_str(), app.error.is_none(), app.section.is_none()), (1, "c.stl", true, true));
+        app.go_beside(1);
+        assert!(app.loading.is_none(), "there is none after the last");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_arrives_for_another_tab_changes_nothing_here() {
+        let mut app = opened("nested_boxes");
+        let tab = app.add_tab("cylinder".into());
+        app.look(Camera::named("front").unwrap());
+        app.select(vec![Id::Body(2)]);
+        app.settings.snap = false;
+        app.look(Camera::named("top").unwrap());
+        app.cut(app.new_section());
+        app.use_tool(Tool::Align);
+        let (_file, looking) = channel();
+        app.looking = Some(looking);
+        app.within(tab, |app| opening(app, "cylinder").send(Err(Ok(model("cylinder")))).unwrap());
+        let began = Instant::now();
+        while app.tabs[tab].document.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(5), "nothing arrived");
+            app.receive();
+        }
+        assert!(app.gliding.is_some() && app.loading.is_none() && app.selection == [Id::Body(2)] && shown(&app) == "nested_boxes");
+        assert!(app.tool == Tool::Align && app.looking.is_some());
     }
 
     #[test]

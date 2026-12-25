@@ -38,12 +38,16 @@ pub struct Settings {
     pub middle_rotates: bool,
     /// Scrolling up moves closer.
     pub scroll_reversed: bool,
+    /// One file at a time, and Ctrl + arrows go through its folder. Otherwise every file has a tab.
+    pub library: bool,
     /// Look for the edges and the holes of an STL file.
     pub stl_edges: bool,
     /// Go to another view at once, instead of gliding there.
     pub snap: bool,
     /// Never more pictures a second than this, or 60.
     pub most_frames: Option<u32>,
+    /// How many pictures a second there are, in a corner of the view.
+    pub show_frames: bool,
     /// Leave out what moves the section when it is dragged, and what turns it.
     pub no_arrow: bool,
     pub no_rings: bool,
@@ -89,9 +93,11 @@ impl Settings {
             display: changed(self.display, start.display, saved.display),
             middle_rotates: changed(self.middle_rotates, start.middle_rotates, saved.middle_rotates),
             scroll_reversed: changed(self.scroll_reversed, start.scroll_reversed, saved.scroll_reversed),
+            library: changed(self.library, start.library, saved.library),
             stl_edges: changed(self.stl_edges, start.stl_edges, saved.stl_edges),
             snap: changed(self.snap, start.snap, saved.snap),
             most_frames: changed(self.most_frames, start.most_frames, saved.most_frames),
+            show_frames: changed(self.show_frames, start.show_frames, saved.show_frames),
             no_arrow: changed(self.no_arrow, start.no_arrow, saved.no_arrow),
             no_rings: changed(self.no_rings, start.no_rings, saved.no_rings),
             copy_background: changed(self.copy_background, start.copy_background, saved.copy_background),

@@ -11,6 +11,7 @@ use skimview_core::measure::{self, Basis, Filter, Item, Kind, Spot};
 use skimview_core::model::{FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,6 +29,7 @@ fn main() {
         misbehave(Path::new(&args.next().unwrap()).file_stem().unwrap().to_str().unwrap());
     }
     let folder = std::env::temp_dir().join(format!("skimview-kernel-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder); // Windows gives out numbers again, and a run that failed left its files
     std::fs::create_dir_all(&folder).unwrap();
     pretend(&folder);
     two_at_once(&folder);
@@ -36,6 +38,7 @@ fn main() {
     outlines(&folder);
     cuts(&folder);
     awkward_shapes(&folder);
+    words(&folder);
     damaged_and_missing(&folder);
     changed_while_reading(&folder);
     preview(&folder);
@@ -606,6 +609,93 @@ fn awkward_shapes(folder: &Path) {
         let middle = measure::point(&spline, &scene, Item::Spot(Id::Edge(0, edge), Spot::Middle)).unwrap().unwrap();
         assert!(middle.0.distance(dvec3(-5., -10., 0.)) < 1e-6 && middle.1 == Basis::Fitted, "{middle:?}");
     }
+}
+
+/// What a file says about itself and its parts, besides the header. Most of these lines are as real programs write them.
+fn words(folder: &Path) {
+    let kernel = common::kernel();
+    let stated = |name: &str, changes: &[(&str, &str)], extra: &str| {
+        let mut text = std::fs::read_to_string(generated(name)).unwrap().replace("\r\n", "\n");
+        for (old, new) in changes {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text = text.replace(old, new);
+        }
+        let file = folder.join("words.step");
+        std::fs::write(&file, text.replace("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"))).unwrap();
+        let model = open_with(&kernel, &Cache::new(folder.join("words"), LIMIT), &file, false, &mut |_| true).unwrap();
+        let rows = model.structure.file.stated.iter().map(|s| (s.of.clone(), format!("{}: {}", s.name, s.value), s.bodies.clone())).collect::<BTreeSet<_>>();
+        (model, rows)
+    };
+    let row = |of: &str, says: &str, bodies: &[u32]| (of.to_string(), says.to_string(), bodies.to_vec());
+
+    let (model, rows) = stated("block.step", &[("'Unknown');", "'the boss');"), ("#6 = PRODUCT_DEFINITION_FORMATION('','',#7);", "#6 = PRODUCT_DEFINITION_FORMATION('D','after the fall',#7);")], "\
+#900=APPROVAL_STATUS('not_yet_approved');
+#901=APPROVAL(#900,' ');
+#902=CC_DESIGN_APPROVAL(#901,(#5,#904));
+#903=SECURITY_CLASSIFICATION_LEVEL('confidential');
+#904=SECURITY_CLASSIFICATION(' ','so that nobody copies it',#903);
+#905=CC_DESIGN_SECURITY_CLASSIFICATION(#904,(#6));
+#906=DATE_TIME_ROLE('creation_date');
+#907=COORDINATED_UNIVERSAL_TIME_OFFSET(0,0,.EXACT.);
+#908=LOCAL_TIME(14,5,0.,#907);
+#909=DATE_AND_TIME(#910,#908);
+#910=CALENDAR_DATE(2008,30,1);
+#911=CC_DESIGN_DATE_AND_TIME_ASSIGNMENT(#909,#906,(#5));
+#912=DATE_TIME_ROLE('classification_date');
+#913=DATE_AND_TIME(#914,#908);
+#914=CALENDAR_DATE(0,1,1);
+#915=CC_DESIGN_DATE_AND_TIME_ASSIGNMENT(#913,#912,(#904));
+#916=PERSON('1','Doe','Jo',$,$,$);
+#917=ORGANIZATION('','Works','');
+#918=PERSON_AND_ORGANIZATION(#916,#917);
+#919=PERSON_AND_ORGANIZATION_ROLE('creator');
+#920=CC_DESIGN_PERSON_AND_ORGANIZATION_ASSIGNMENT(#918,#919,(#5,#6));
+#921=PERSON(' ',' ',' ',$,$,$);
+#922=ORGANIZATION(' ',' ',' ');
+#923=PERSON_AND_ORGANIZATION(#921,#922);
+#924=PERSON_AND_ORGANIZATION_ROLE('design_owner');
+#925=CC_DESIGN_PERSON_AND_ORGANIZATION_ASSIGNMENT(#923,#924,(#7));
+#926=APPROVAL_ROLE('approver');
+#927=APPROVAL_PERSON_ORGANIZATION(#917,#901,#926);
+#928=APPROVAL_DATE_TIME(#910,#901);
+#929=DOCUMENT_TYPE('');
+#930=DOCUMENT('ISO 10303','a standard','a standard',#929);
+#931=PROPERTY_DEFINITION('geometric validation property','',#5);
+#932=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(6000.),#933);
+#933=DERIVED_UNIT((#934));
+#934=DERIVED_UNIT_ELEMENT(#346,3.);
+#935=CARTESIAN_POINT('centre point',(1.,2.5,3.));
+#936=REPRESENTATION('',(#932,#935),#345);
+#937=PROPERTY_DEFINITION_REPRESENTATION(#931,#936);
+#938=CAMERA_MODEL_D3('Isometric',#11,#939);
+#939=VIEW_VOLUME(.PARALLEL.,#12,0.,1.,.F.,1.,.F.,.T.,#940);
+#940=PLANAR_BOX('',1.,1.,#11);
+#941=DATUM('','',#4,.F.,'A');
+#942=PRODUCT('ANSI B4.2','','',(#8));
+#943=PRODUCT_DEFINITION_FORMATION('ANSI B4.2:1978','',#942);
+#944=PRODUCT_RELATED_PRODUCT_CATEGORY('document','',(#942));
+");
+    let wanted = [
+        "approval date: 2008-01-30", "approval: not_yet_approved", "approver: Works", "authorization: the boss", "category: part", "creation date: 2008-01-30 14:05",
+        "creator: Jo Doe, Works", "dimensions, tolerances and datums: 1, which are not read", "document: ANSI B4.2:1978", "document: ISO 10303, a standard",
+        "geometric validation property, centre point: 1, 2.5, 3", "geometric validation property, volume measure: 6000 mm^3", "modeling accuracy: 1e-07 mm",
+        "revision description: after the fall", "revision: D", "saved view: Isometric", "security classification purpose: so that nobody copies it", "security classification: confidential",
+    ];
+    assert_eq!(rows, wanted.iter().map(|says| row("", says, &[])).collect());
+    let file = &model.structure.file;
+    assert_eq!([file.security(), file.approval(), file.revision(), file.design_date(), file.accuracy()], ["confidential", "not yet approved", "D", "2008-01-30 14:05", "1e-07 mm"]);
+
+    // In an assembly, it says which part it is about: its bodies, or its name if it is an assembly itself.
+    let formations = [(6, "1"), (32, "2"), (63, "3"), (412, "4")].map(|(id, revision)| {
+        let line = |revision: &str| format!("#{id} = PRODUCT_DEFINITION_FORMATION('{revision}','',#{});", id + 1);
+        (line(""), line(revision))
+    });
+    let changes: Vec<_> = formations.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+    let (model, rows) = stated("nested_assembly_colors.step", &changes, "");
+    let body = |name: &str| (0..).zip(&model.structure.bodies).find(|(_, b)| b.part_id == name).unwrap().0;
+    let revisions: BTreeSet<_> = rows.into_iter().filter(|r| r.1.starts_with("revision")).collect();
+    assert_eq!(revisions, [row("", "revision: 1", &[]), row("bracket with pins", "revision: 2", &[]), row("", "revision: 3", &[body("bracket")]), row("", "revision: 4", &[body("pin")])].into());
+    assert_eq!(model.structure.file.revision(), "1");
 }
 
 /// The same file, but with splines that have the same u and v as the planes, so that the curves on them still fit.

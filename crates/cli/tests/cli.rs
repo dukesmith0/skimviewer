@@ -92,7 +92,7 @@ fn only_a_file_that_is_there_is_opened_and_only_with_the_app() {
     let alone = folder.join("skimview.exe");
     std::fs::hard_link(env!("CARGO_BIN_EXE_skimview"), &alone).unwrap();
     for (file, message) in [(folder.join("none.step"), "cannot open "), (fixture("block"), "skimviewer.exe is not beside this program")] {
-        let out = Command::new(&alone).arg("open").arg(&file).output().unwrap();
+        let out = Command::new(&alone).arg("open").args([fixture("block"), file]).output().unwrap();
         assert_eq!((out.status.code(), out.stdout.len()), (Some(1), 0));
         assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
     }

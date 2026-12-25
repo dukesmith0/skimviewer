@@ -410,7 +410,15 @@ std::vector<char> structure_json(const Model& model) {
     {"organization", f.organization}, {"system", f.system}, {"preprocessor", f.preprocessor}, {"date", f.date}, {"unit", f.unit}};
   const char* comma = "";
   for (const auto& [key, value] : fields) out += comma + quoted(key) + ":" + quoted(value), comma = ",";
-  out += "},\"missing_parts\":" + std::to_string(model.missing_parts) + ",\"unplaced_parts\":" + std::to_string(model.unplaced_parts) +
+  out += ",\"stated\":[";
+  comma = "";
+  for (const Stated& s : f.stated) {
+    out += std::string(comma) + "{\"of\":" + quoted(s.of) + ",\"name\":" + quoted(s.name) + ",\"value\":" + quoted(s.value) + ",\"bodies\":[";
+    for (size_t i = 0; i < s.bodies.size(); i++) out += (i ? "," : "") + std::to_string(s.bodies[i]);
+    out += "]}";
+    comma = ",";
+  }
+  out += "]},\"missing_parts\":" + std::to_string(model.missing_parts) + ",\"unplaced_parts\":" + std::to_string(model.unplaced_parts) +
          ",\"lost_faces\":" + std::to_string(model.lost_faces);
 
   const auto color = [](const std::optional<Color>& c) { return c ? std::to_string(rgba8(*c)) : std::string("0"); };

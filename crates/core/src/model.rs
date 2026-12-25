@@ -126,6 +126,11 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// In bytes, without those of other bodies in the same file.
+    pub fn size(&self) -> usize {
+        [&self.faces, &self.edges, &self.positions, &self.normals, &self.edge_points, &self.indices, &self.face_edges].map(Range::len).iter().sum()
+    }
+
     /// Checks every count, index and number, because the bytes come from another process or from disk.
     pub fn parse(bytes: Bytes, at: Range<usize>) -> Result<Self, &'static str> {
         Self::read(bytes, at, None)
@@ -271,6 +276,17 @@ impl Geometry {
     }
 }
 
+/// Something the file says in words, such as who approved a part.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Stated {
+    /// The part or assembly, if it has no bodies of its own. Empty for the whole file.
+    pub of: String,
+    pub name: String,
+    pub value: String,
+    /// Of the part, in `Structure::bodies`.
+    pub bodies: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FileInfo {
@@ -283,6 +299,64 @@ pub struct FileInfo {
     pub preprocessor: String,
     pub date: String,
     pub unit: String,
+    pub stated: Vec<Stated>,
+}
+
+impl FileInfo {
+    /// The STEP standard that the file follows, such as "AP214". Empty if its schema does not say.
+    pub fn protocol(&self) -> String {
+        let schema = self.schema.to_ascii_uppercase();
+        // The name comes first, because the number of an AP242 file is 442, and of a newer AP203 file 403.
+        let number = match schema.trim_start() {
+            name if name.starts_with("CONFIG_CONTROL_DESIGN") => Some("203"),
+            name if name.starts_with("AUTOMOTIVE_DESIGN") => Some("214"),
+            name if name.starts_with("AP2") => name.get(2..5),
+            _ => schema.split_once("10303").and_then(|(_, rest)| rest.split_whitespace().next()),
+        };
+        let number = number.filter(|n| n.len() == 3 && n.starts_with('2') && n.bytes().all(|b| b.is_ascii_digit()));
+        number.map_or(String::new(), |n| format!("AP{n}"))
+    }
+
+    pub fn security(&self) -> String {
+        self.said("security classification", true)
+    }
+
+    pub fn approval(&self) -> String {
+        self.said("approval", true).replace('_', " ")
+    }
+
+    pub fn revision(&self) -> String {
+        self.said("revision", false)
+    }
+
+    pub fn design_date(&self) -> String {
+        self.said("creation date", false)
+    }
+
+    pub fn accuracy(&self) -> String {
+        self.said("modeling accuracy", false)
+    }
+
+    /// What the file says about itself as a whole, and about its parts: only if there is nothing about the whole, or always,
+    /// so that a secret part does not go unnoticed.
+    fn said(&self, name: &str, always: bool) -> String {
+        const MOST: usize = 3;
+        let mut values: Vec<&str> = Vec::new();
+        for whole in [true, false] {
+            if !whole && !always && !values.is_empty() {
+                break;
+            }
+            for s in self.stated.iter().filter(|s| s.name == name && (s.of.is_empty() && s.bodies.is_empty()) == whole) {
+                // Some programs write "None" for a revision.
+                if !s.value.eq_ignore_ascii_case("none") && !values.contains(&s.value.as_str()) {
+                    values.push(&s.value);
+                }
+            }
+        }
+        let more = values.len().saturating_sub(MOST);
+        values.truncate(MOST);
+        if more > 0 { format!("{} and {more} more", values.join(", ")) } else { values.join(", ") }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -563,6 +637,42 @@ impl std::str::FromStr for Id {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The first six are from real files.
+    #[test]
+    fn the_schema_says_which_step_standard_it_is() {
+        for (schema, protocol) in [
+            ("CONFIG_CONTROL_DESIGN", "AP203"),
+            ("AP203_CONFIGURATION_CONTROLLED_3D_DESIGN_OF_MECHANICAL_PARTS_AND_ASSEMBLIES_MIM_LF { 1 0 10303 403 2 1 2}", "AP203"),
+            ("AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }", "AP214"),
+            ("AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }", "AP214"),
+            ("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }", "AP242"),
+            ("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 4 1 4}", "AP242"),
+            ("Automotive_design", "AP214"),
+            ("SOMETHING_ELSE { 1 0 10303 204 1 1 1 }", "AP204"),
+            ("SOMETHING_ELSE { 1 0 10303 442 1 1 1 }", ""),
+            ("SOMETHING_ELSE", ""),
+            ("AP2", ""),
+            ("AP2ä4", ""),
+            ("", ""),
+        ] {
+            assert_eq!(FileInfo { schema: schema.into(), ..Default::default() }.protocol(), protocol, "{schema}");
+        }
+    }
+
+    #[test]
+    fn what_the_file_says_about_the_whole_and_about_its_parts() {
+        let file = |all: &[(&str, &str, &[u32])]| FileInfo {
+            stated: all.iter().flat_map(|(of, value, bodies)| ["approval", "revision"].map(|name| Stated { of: of.to_string(), name: name.into(), value: value.to_string(), bodies: bodies.to_vec() })).collect(),
+            ..Default::default()
+        };
+        let both = |all: &[(&str, &str, &[u32])]| (file(all).approval(), file(all).revision());
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(both(&[]), pair("", ""));
+        assert_eq!(both(&[("", "B", &[0]), ("", "A", &[]), ("arm", "C", &[]), ("", "A", &[1])]), pair("A, B, C", "A"));
+        assert_eq!(both(&[("", "None", &[]), ("", "1", &[0]), ("", "2", &[1]), ("", "3", &[2]), ("", "4", &[3]), ("", "5", &[4])]), pair("1, 2, 3 and 2 more", "1, 2, 3 and 2 more"));
+        assert_eq!(both(&[("", "not_yet_approved", &[])]).0, "not yet approved");
+    }
 
     /// Two faces, one edge, one triangle each.
     pub fn block() -> Vec<u8> {

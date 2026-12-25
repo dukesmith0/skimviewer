@@ -2,7 +2,7 @@
 
 use crate::camera::{Camera, corners, extent};
 use crate::model::{Face, Geometry, Id, Instance, Model, Structure};
-use crate::section::{self, Section};
+use crate::section::{self, Look, Section};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{DMat3, DVec2, DVec3, IVec2, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,8 @@ pub struct Palette {
     pub background: [f32; 3],
     /// What is selected.
     pub accent: [f32; 3],
+    /// Cut faces that are to stand out.
+    pub cut: [f32; 3],
     pub grid: [f32; 3],
     pub edge: [f32; 3],
 }
@@ -88,7 +90,7 @@ pub struct Palette {
 /// Of pictures that nobody's theme may change, so that they can be repeated.
 impl Default for Palette {
     fn default() -> Self {
-        Self { background: linear(BACKGROUND), accent: [1., 0.36, 0.], grid: linear([0xD3, 0xD7, 0xDA]), edge: [0.004, 0.005, 0.007] }
+        Self { background: linear(BACKGROUND), accent: [1., 0.36, 0.], cut: linear([0xE0, 0x7A, 0x2F]), grid: linear([0xD3, 0xD7, 0xDA]), edge: [0.004, 0.005, 0.007] }
     }
 }
 
@@ -120,6 +122,11 @@ pub struct Pick {
 impl View {
     pub fn aspect(&self) -> f64 {
         f64::from(self.width) / f64::from(self.height)
+    }
+
+    /// Or nothing but their cuts.
+    fn shows_bodies(&self) -> bool {
+        self.section.is_none_or(|s| !s.look.only)
     }
 }
 
@@ -179,6 +186,8 @@ struct Frame {
     accent: [f32; 4],
     grid: [f32; 4],
     edge: [f32; 4],
+    /// Of all cuts. Without alpha, each has that of its body.
+    paint: [f32; 4],
     outlined: u32,
     flat_faces: u32,
     unused: [u32; 2],
@@ -403,6 +412,13 @@ impl Scene {
     pub fn place(&mut self, structure: &Structure) {
         self.instances = structure.instances();
         self.outline.clear();
+        self.prepared = None;
+    }
+
+    /// Gives its memory on the graphics card back. The next picture brings everything there again.
+    pub fn rest(&mut self) {
+        self.device = None;
+        self.loaded.fill_with(|| None);
         self.prepared = None;
     }
 
@@ -1143,6 +1159,7 @@ impl Renderer {
         let [r, g, b] = view.palette.background;
         let transparent = view.style == Style::Transparent;
         let cuts = prepared.cuts.as_ref().filter(|_| view.section.is_some());
+        let bodies = view.shows_bodies();
         let color = [Some(targets.color.view.clone())];
         let sight = Sight::new(view, (0, 0), view.width, view.height);
         // SAFETY: all objects bound here belong to this device and live until the end of the call.
@@ -1155,7 +1172,7 @@ impl Renderer {
                 self.floor(prepared, scene, view, &color);
             }
 
-            if !transparent || !scene.show.highlighted.is_empty() {
+            if bodies && (!transparent || !scene.show.highlighted.is_empty()) {
                 self.set_frame(prepared, scene, view, u32::from(transparent));
                 c.OMSetRenderTargets(Some(&color), &targets.depth);
                 c.OMSetDepthStencilState(&self.depth_write, 0);
@@ -1163,7 +1180,7 @@ impl Renderer {
                 self.surfaces(scene, prepared, prepared.kept(view), &sight, &self.surface_ps);
             }
             self.caps(scene, prepared, view, &sight, (&color, &targets.depth), &self.cap_ps);
-            if let (Some(cuts), Some(Section { ghost: true, .. })) = (cuts, view.section) {
+            if let (true, Some(cuts), Some(Section { look: Look { ghost: true, .. }, .. })) = (bodies, cuts, view.section) {
                 // Its surfaces hide so little that their order does not matter, so it needs no layers.
                 self.set_frame_of(prepared, scene, view, 0, true);
                 c.OMSetRenderTargets(Some(&color), &targets.depth);
@@ -1172,7 +1189,7 @@ impl Renderer {
                 let away = Sight { section: view.section.map(|s| (s, -1.)), ..sight };
                 self.surfaces(scene, prepared, &cuts.sides[1], &away, &self.ghost_ps);
             }
-            if let (true, Some([sum, hidden])) = (transparent, &targets.layers) {
+            if let (true, Some([sum, hidden])) = (bodies && transparent, &targets.layers) {
                 c.ClearRenderTargetView(&sum.view, &[0.; 4]);
                 c.ClearRenderTargetView(&hidden.view, &[1.; 4]);
                 c.OMSetRenderTargets(Some(&[Some(sum.view.clone()), Some(hidden.view.clone())]), &targets.depth);
@@ -1191,7 +1208,7 @@ impl Renderer {
                 c.Draw(3, 0);
                 c.PSSetShaderResources(0, Some(&[None, None]));
             }
-            if view.edges || !scene.show.highlighted.is_empty() || matches!(view.hovered, Some(Id::Edge(..))) {
+            if bodies && (view.edges || !scene.show.highlighted.is_empty() || matches!(view.hovered, Some(Id::Edge(..)))) {
                 self.set_frame(prepared, scene, view, u32::from(!view.edges));
                 c.OMSetRenderTargets(Some(&color), &targets.depth);
                 c.OMSetDepthStencilState(&self.depth_read, 0);
@@ -1252,7 +1269,9 @@ impl Renderer {
             c.OMSetRenderTargets(Some(&color), &depth);
             c.OMSetDepthStencilState(&self.depth_write, 0);
             c.OMSetBlendState(None, None, u32::MAX);
-            self.surfaces(scene, prepared, &near, &sight, &self.id_ps);
+            if view.shows_bodies() {
+                self.surfaces(scene, prepared, &near, &sight, &self.id_ps);
+            }
             self.caps(scene, prepared, view, &sight, (&color, &depth), &self.cap_id_ps);
             c.OMSetRenderTargets(None, None);
         }
@@ -1400,6 +1419,7 @@ impl Renderer {
             accent: solid(view.palette.accent),
             grid: solid(view.palette.grid),
             edge: solid(view.palette.edge),
+            paint: if view.section.is_some_and(|s| s.look.contrast) { solid(view.palette.cut) } else { [0.; 4] },
             outlined: view.outline.into(),
             flat_faces: scene.mesh.into(),
             unused: [0; 2],
@@ -1468,7 +1488,7 @@ impl Renderer {
     unsafe fn caps(&self, scene: &Scene, prepared: &Prepared, view: &View, sight: &Sight, (color, depth): (&[Option<ID3D11RenderTargetView>], &ID3D11DepthStencilView), pixel_shader: &ID3D11PixelShader) {
         let (Some(cuts), Some(section)) = (&prepared.cuts, view.section) else { return };
         // From behind, the body itself is in front of its cut.
-        if view.style == Style::Solid && section.normal().dot(view.camera.axes.z_axis) < 0. {
+        if view.style == Style::Solid && !section.look.only && section.normal().dot(view.camera.axes.z_axis) < 0. {
             return;
         }
         let c = &self.context;

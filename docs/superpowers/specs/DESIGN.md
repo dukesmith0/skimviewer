@@ -44,7 +44,7 @@ The targets stand beside what was measured, in the first table of `docs/BENCHMAR
 
 PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux, auto-update.
 
-`.obj` and `.3mf` files are planned for later (the owner, 2026-12-24). The README names them as planned.
+What may come after it is at the end of section 11.
 
 ## 2. Architecture
 
@@ -186,8 +186,8 @@ From an audit that the owner asked for on 2026-12-24. All of it is built, except
 
 | File | |
 |---|---|
-| Open… `Ctrl+O`, Open recent | With "Clear this list" at the end of the recent files. Drag and drop also opens a file |
-| Previous file `Ctrl+←`, Next file `Ctrl+→` | Entries for keys that nobody would discover. With Ctrl, so that no file changes by accident (the owner, 2026-12-24) |
+| Open… `Ctrl+O`, Open recent | One or more files. With "Clear this list" at the end of the recent files. Drag and drop also opens files |
+| Previous tab `Ctrl+←`, Next tab `Ctrl+→`, Close tab `Ctrl+W`. In library mode: Previous file, Next file | Entries for keys that nobody would discover. With Ctrl, so that no file changes by accident (the owner, 2026-12-24) |
 | Reload `F5` | While someone works on a part, they save it again and again. When the file on disk has changed, a note offers to reload. The camera, the section and the unit of an STL stay |
 | Export: STL…, this body as STL…, PNG… | One submenu |
 | Copy picture `Ctrl+Shift+C` | Pasting into a mail or a chat is what most exported pictures are for. Works at any time, also with text selected, in a field or behind a dialog (the owner, 2026-12-24) |
@@ -195,10 +195,12 @@ From an audit that the owner asked for on 2026-12-24. All of it is built, except
 
 | Preferences | Only what stays the same from file to file |
 |---|---|
+| Files: Tabs or Library | Tabs. See "The window" below (the owner, 2026-12-24) |
 | Theme: System, Light, Dark | |
 | Mouse buttons, scroll direction | |
 | Changing the view: Glide or Snap | Glide: the camera moves to the other view, faster and then slower, in 0.35 s. For the cube, Shift + arrows, Home, Fit and "Look straight at the cut" |
 | Frames a second, at most: 60 | From 10 to 240 (the owner, 2026-12-24) |
+| Show them in the view | Off (the owner, 2026-12-24). At the top left of the 3D view: those of the last movement, because nothing is drawn while nothing changes |
 | Copy picture: Only the model, or With the background | A PNG as large as the 3D view. Only the model: nothing behind it, and transparent there. With the background: also its color and the floor grid (the owner, 2026-12-24) |
 | Find edges and holes in STL files | Off. Only here, because it is about speed and not about looks |
 | Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | Step 7. The same switches as in the installer, see section 10 |
@@ -213,16 +215,27 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 | Licenses | **Required.** OCCT and LibRaw are LGPL, so people must be able to find the notices |
 | About SkimViewer | Logo and version. The project's address is text to copy, because the app never goes online |
 
-**Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), Print (Copy picture and Export PNG do it), Check for updates (no network, ever), Tabs (two windows side by side do it), and Close file (Esc or the next file does it).
+**Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), Print (Copy picture and Export PNG do it), and Check for updates (no network, ever).
 
 **Idea, not planned:** a search field above the body list. `RC_Buggy` has 211 bodies.
 
 ### The window
 
+**Tabs** (the owner, 2026-12-24, instead of going through a folder with the keys). Every file has one, below the menu, as in a PDF reader.
+- Open several files at once: in the Open window, by drag and drop, in Explorer, or with `skimview open a.step b.stl`. They come into the window that is there. Starting the app without a file opens another window, to compare two models side by side
+- Drag a tab to move it. Its X, the middle mouse button or `Ctrl+W` closes it. Esc closes it too, and the window after the last one
+- Each tab keeps its camera, section, selection, hidden bodies and measurement
+- A file that is open already is shown, and not opened twice
+
+**Library mode** (the owner, 2026-12-24) is a preference for those who go through a folder. One file at a time and no tabs. `Ctrl+← →` goes to the previous and next file of the folder, in Explorer's order, and stops at its ends. Every file from Explorer gets a window of its own. Of several files at once, only the first is opened, and a note says so.
+- Changing to it with more than one tab open asks first: it closes the others and keeps the one that is shown
+- It counts from the next start of the app on, and at once in the window where it was changed
+
 **Left sidebar (collapsible).** The file, its metadata and the body tree scroll together. What is selected is below them, always in view and as high as it needs to be, up to 45 % of the window. All facts are tables with every other row shaded; what is too long ends with "…" and shows all of it under the mouse (the owner, 2026-12-24).
-- Body tree: show, hide, isolate, select, expand all and collapse all
+- Body tree: show, hide, isolate, select, expand all and collapse all. A double-click zooms in on the body (the owner, 2026-12-24)
+- Long names in the tree and long values in a table scroll sideways, each in its own place, with Shift + wheel or the bar below (the owner, 2026-12-24). Everything else stays where it is
 - A click on a row of a table selects its value, and `Ctrl+C` copies it. Dragging selects a part of it
-- File: name, size, schema, author, organisation, source system, date, native units
+- File: name, size, STEP version (AP203, AP214, AP242), schema, author, organisation, source system, date, native units. If the file states them: security classification, approval, revision, design date and modeling accuracy (the owner, 2026-12-24). Security and approval also list what is stated for single parts
 - Part: product names, IDs, descriptions, colors, layers, materials, custom properties
 - Selection: area, length, radius
 - STL shows only what it has: triangle count, size, envelope, and whether it is watertight, once its holes were looked for
@@ -241,7 +254,7 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 
 What Views, Section and Display open is in a box of its own below the three buttons, all in the same place (the owner, 2026-12-24). The button of Section only opens and closes its box. "Section view" in there turns the cut on and off, so the box can be closed while the cut stays (the owner, 2026-12-24).
 
-**Frames a second** are shown at the top left of the 3D view: those of the last movement, because nothing is drawn while nothing changes. After copying a picture, a note at the bottom right says so for 1.5 seconds (the owner, 2026-12-24).
+After copying a picture, a note at the bottom right says so for 1.5 seconds (the owner, 2026-12-24).
 
 **Edges and holes of STL files** are not looked for by default (the owner, 2026-12-24). An option turns that on, `--stl-edges` in the CLI and `stl_edges` over MCP. `inspect` always looks for holes, because "closed" is part of its answer.
 
@@ -328,7 +341,7 @@ skimview section FILE NX,NY,NZ,OFFSET [--body ID]         # outlines, area and s
 skimview check   FILE [ID] [ID] --value diameter [--min N] [--max N] [--density KG/M3]
 skimview diff    OLD NEW
 skimview export  FILE -o out.stl [--body ID] [--quality coarse|fine]
-skimview open    FILE                                    # in the app's window, and returns at once
+skimview open    FILE...                                 # in the app's window, each in a tab, and returns at once
 skimview mcp
 ```
 
@@ -387,6 +400,7 @@ A command and its tool call the same function (`crates/cli/src/desk.rs`) and ret
 - Says "cannot be determined", with the reason, instead of guessing. That matters most for STL files with holes
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group. `expand` lists one group.
+- `--expand metadata` lists everything the file says in words, in its own words: the header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers and custom properties (the owner, 2026-12-24). Each row says whether it is about the file, an assembly or which bodies, and is there once however many parts share it. Empty entries and dates in the year 0, which some programs write, are left out. Dimensions, tolerances and datums are only counted (see Future ideas)
 
 **Volume, surface area and center of mass** are part of `inspect`, for the whole file and for each body.
 
@@ -491,6 +505,17 @@ The finished steps are in `docs/HANDOFF.md`, and their plans in `docs/superpower
 
 **After Step 7. Comparison with other programs**, asked for by the owner, who wants our own work finished first. F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture and by the picture itself, Ottogeo by right answers, tokens and time.
 Done when: `docs/BENCHMARKS.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
+
+### Future ideas
+
+The comparison is the last planned step. Everything here comes after it, in no fixed order, and only when the owner says so (2026-12-24).
+
+- **Read and change metadata** in the app, the CLI and over MCP. Plan: `docs/superpowers/plans/2026-12-24-future-metadata.md`, with three questions for the owner
+- **Choose the accent color** by hex, RGB or a color picker. Plan: `docs/superpowers/plans/2026-12-24-future-accent-color.md`
+- **Linux and macOS.** Reading, measuring and the kernel are ordinary Rust and C++. Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
+- **PMI:** the tolerances, datums and notes that belong to the geometry of a STEP file, in the app, the CLI and over MCP. Notes on how Ottogeo reads them are in `docs/OTTOGEO-REPORT.md`
+- **`.obj` and `.3mf` files**
+- **winget, a signed installer, public repositories:** see the questions in section 10
 
 ## 12. Testing
 
@@ -605,10 +630,13 @@ What is not said above. The first table is the owner's, the others were decided 
 
 | Decision | Why |
 |---|---|
+| One file is read at a time: the one on the screen, and then the others, as long as the tabs together have less than 256 MB of geometry | Whoever goes through a folder finds the next file ready, and 100 large files do not fill the memory |
+| Tabs in the background keep up to 512 MB of geometry. Beyond that, the ones that nobody has looked at for longest are read again when somebody goes back. Their place on the graphics card is given back at once | A file from the cache is there in a fifth of a second. The camera, the section and the hidden bodies stay in any case |
+| A second start hands its files to the open window through a named pipe | It is a part of Windows for programs on one computer, and no network. Only the same person can write to it, and only from this computer |
 | Only parallel projection, no perspective | Straight views and sizes can be compared. Common in CAD |
 | A size box shows only the sizes that can be seen in the view | From the front, the depth has no length on screen |
 | Labels that do not fit are left out and counted, never drawn over each other | An AI would read the wrong one |
-| In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the window | The keys were given, not the details |
+| In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the tab, and the last one with the window | The keys were given, not the details |
 | Dragging turns the model around the point under the mouse. In a gap, around a point as deep as the nearest part, up to a quarter of the view away. Far from everything, around the middle | Turning around the middle of the model from a gap between two parts felt wrong (the owner, 2026-12-24) |
 | At most 60 pictures a second, unless the settings say otherwise. What has been loaded is shown without waiting | A mouse can ask a thousand times a second, and a fast screen would keep the graphics card fully busy |
 | What a click would take lights up under the mouse: tinted faces, thick edges, and a ring around a corner, a center or an exact point while measuring | The owner measured faces instead of edges by accident. A new picture is only drawn when something else is under the mouse. An STL file is one body, which would always be lit, so there only the ring shows. Where finding it takes 10 ms or more, it waits until the mouse rests, so that it never stutters |
@@ -632,6 +660,9 @@ What is not said above. The first table is the owner's, the others were decided 
 
 | Decision | Why |
 |---|---|
+| The size of what is measured is also written on the model: the length of an edge, both sides of a rectangular face, Ø of a round one and R of an arc. Only for one item, and the table in the corner stays. The lines keep the place on the model that they got with the click, and do not turn with the camera | The owner asked for it, with pictures from another program (2026-12-24). Cones, rings and faces of any other outline have no size that one line could show |
+| A face counts as a rectangle if straight edges go all the way around it. Holes in it do not matter, round corners do | The two numbers would be wrong by the corners |
+| Two halves of a hole count as one, and get Ø instead of R | Many programs write a hole as two half cylinders |
 | Measuring snaps to corners, centers, middles, edges and faces. Shift+click takes any point on a face, shown as "about" | A point on a triangle is not exact, and the number should not look as if it were |
 | Only the smallest distance between trimmed shapes comes from the kernel. Everything else is worked out from the tables in the cache | Those answers are there at once |
 | A spline within 0.0001 mm of a plane, cylinder, cone, sphere, ring, line or circle is measured as that shape, and marked "recognized" | Many programs write every surface as a spline |
@@ -652,6 +683,7 @@ What is not said above. The first table is the owner's, the others were decided 
 
 | Decision | Why |
 |---|---|
+| "Only the cut" shows the cut faces and their lines and nothing else, from both sides. "Contrast" gives all cut faces one orange that no other part of the picture has | The owner asked for both (2026-12-24). What is not drawn cannot be clicked either |
 | The side that a section's normal points to is cut away | `--section 0,0,1,25` removes everything above z = 25 |
 | A new section goes through the middle, across the axis that points most toward the viewer. X, Y and Z do the same for one axis | One sees the cut at once, and not its back |
 | The lines on a cut belong to the part: their distance in mm comes from the size of the model, or of the body if that is small. They disappear where they would run into each other | They used to swim over the part when the camera moved, and later to change their distance while zooming. The owner saw both |

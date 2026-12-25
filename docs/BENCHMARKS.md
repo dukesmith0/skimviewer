@@ -184,6 +184,17 @@ Words in the tables:
 
 Newest first. An idea that lost is here too, so that nobody tries it again.
 
+## Step 6d: tabs (2026-12-24)
+
+Same laptop and files as in the next section. Release build.
+
+| | |
+|---|---|
+| To the next tab, until its picture is there, 2560 x 1500 | 18 ms between a large assembly and a single part, 20 ms between an STL with 0.95 million triangles and a medium one. The slowest of 40 took 21 and 27 ms. Most of it is bringing the model back to the graphics card |
+| Nine files handed to the open window, each by a start of its own as Explorer does it | 0.10 to 0.17 s for all nine |
+| Memory with one file, and with ten tabs (the six files of the owner's list and four small parts) | 100 to 103 MB, and 152 to 257 MB in ten runs. How much of it Windows has back already differs. All ten were ready: showing each took 0 to 31 ms of processor time |
+| Start with a large assembly that was opened before | 163 ms, slowest 171 ms. As before the tabs |
+
 ## Step 6c: smoother drawing (2026-12-24)
 
 The owner asked for it: large sections and STL files lagged. The files are `RC_Buggy_2_front_suspension.stp`, `3dbenchy.stl` (0.2 million triangles) and `nasa_moon_tycho.stl` (0.95 million), on a laptop without a graphics card of its own (Radeon 780M) and a screen of 2560 x 1600 at 165 Hz.

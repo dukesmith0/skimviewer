@@ -28,6 +28,12 @@ def pids():
     return {row[1] for row in rows if row[0].lower().startswith("skimview")}
 
 
+def windows():
+    """The processes of this very app, not of another copy that somebody uses."""
+    ask = f"Get-Process skimviewer -ErrorAction SilentlyContinue | Where-Object Path -eq '{OURS[1]}' | ForEach-Object Id"
+    return subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True).stdout.split()
+
+
 def watch(work):
     """Looks at every process of ours, again and again, while the work runs."""
     seen, found, done = set(), [], threading.Event()
@@ -72,12 +78,20 @@ def load_and_render():
         server.wait(10)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         # Whoever reads the command's output must not have to wait until the window is closed.
-        opened = subprocess.run([OURS[0], "open", model, "--json"], capture_output=True, check=True, timeout=5, env=os.environ | {"SKIMVIEW_CACHE": str(Path(folder) / "cache")})
-        app = str(json.loads(opened.stdout)["process"])
+        environment = os.environ | {"SKIMVIEW_CACHE": str(Path(folder) / "cache")}
+        if windows():
+            sys.exit("the release build is open already. Close its window first")
+        subprocess.run([OURS[0], "open", model], capture_output=True, check=True, timeout=5, env=environment)
         time.sleep(8)  # time to load everything
-        if app not in pids():
-            sys.exit("the app has ended")
-        subprocess.run(["taskkill", "/F", "/PID", app], check=True, capture_output=True)
+        one = windows()
+        # The second time, the window that is there takes the file, over a named pipe and not over a network.
+        subprocess.run([OURS[0], "open", model.with_name("block.step"), model.with_name("cone.step")], capture_output=True, check=True, timeout=5, env=environment)
+        time.sleep(3)
+        both = windows()
+        for app in both:
+            subprocess.run(["taskkill", "/F", "/PID", app], check=True, capture_output=True)
+        if len(one) != 1 or both != one:
+            sys.exit(f"there should be one window for all files, not {one} and then {both}")
 
 
 failed = False

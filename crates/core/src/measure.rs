@@ -9,10 +9,10 @@ use crate::reply::{ranges, rounded, short};
 use crate::section::Section;
 use crate::shot;
 use crate::stl;
-use glam::{DAffine3, DVec3};
+use glam::{DAffine3, DVec2, DVec3};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
 use std::fmt::{Display, Formatter};
 use std::path::Path;
 use std::str::FromStr;
@@ -290,6 +290,129 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
         }
     }
     Ok(out)
+}
+
+/// A size of one item and where it is, to be drawn there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub ends: [DVec3; 2],
+    /// Out of the item, for a line beside it. 0 for one that is on it.
+    pub aside: DVec3,
+    pub value: Value,
+}
+
+/// The length of an edge, both sides of a rectangular face, and the diameter or radius of what is round. Nothing for the
+/// others. The viewer's directions decide which side or end is the best to see, so keep them for as long as it is shown.
+pub fn on_model(model: &Model, scene: &Scene, id: Id, [toward, up]: [DVec3; 2]) -> Result<Vec<Size>, String> {
+    let part = placed(model, scene, id)?;
+    let g = part.geometry;
+    let points = |e: &Edge| g.edge_points()[e.first_point as usize..][..e.point_count as usize].iter().map(|p| part.point((g.origin() + DVec3::from(p.map(f64::from))).to_array())).collect::<Vec<_>>();
+    let size = |name, ends: [DVec3; 2], amount, aside, basis| Size { ends, aside, value: Value { name, amount, kind: Kind::Length, basis } };
+    let same = |a: f64, b: f64| (a - b).abs() <= a.abs() * 1e-6;
+    // Many programs write a hole as two halves. All arcs around the same center belong together.
+    let rim = |circle: &Edge| {
+        let (center, limit) = (DVec3::from(circle.center), circle.radius * 1e-6);
+        let arcs = g.edges().iter().filter(|e| EDGE_KINDS[e.kind as usize] == "circle" && same(circle.radius, e.radius) && center.distance(e.center.into()) <= limit);
+        arcs.filter(|e| DVec3::from(e.axis).cross(circle.axis.into()).length() < PARALLEL).flat_map(points).collect::<Vec<_>>()
+    };
+    // Across if all of the points go round the axis, else from the middle of the item's own to the center.
+    let round = |center: DVec3, axis: DVec3, radius: f64, all: Vec<DVec3>, own: Vec<DVec3>, basis| {
+        let u = Some(axis.cross(toward)).filter(|u| u.length() > 0.1).unwrap_or(up.cross(axis)).try_normalize().unwrap_or(axis.any_orthonormal_vector());
+        let v = axis.cross(u);
+        let widest = |points: Vec<DVec3>| {
+            let mut angles: Vec<f64> = points.iter().map(|&p| (p - center).dot(v).atan2((p - center).dot(u))).collect();
+            angles.sort_by(f64::total_cmp);
+            let last = angles.last()? - TAU;
+            let gaps = std::iter::once(last).chain(angles.iter().copied()).zip(angles.iter().copied()).map(|(from, to)| (to - from, to));
+            gaps.max_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        if widest(all).is_some_and(|gap| gap.0 < FRAC_PI_3) {
+            return size("diameter", [center - u * radius, center + u * radius], 2. * radius, DVec3::ZERO, basis);
+        }
+        let middle = widest(own).map_or(0., |(gap, end)| end + (TAU - gap) / 2.);
+        size("radius", [center + (u * middle.cos() + v * middle.sin()) * radius, center], radius, DVec3::ZERO, basis)
+    };
+    let basis = part.basis(id);
+    Ok(match id {
+        Id::Body(_) => Vec::new(),
+        Id::Edge(_, i) | Id::Cut(_, i) => {
+            let edge = &g.edges()[i as usize];
+            let length = |ends| size("length", ends, edge.length * part.scale, DVec3::ZERO, if basis == Basis::Sampled { basis } else { Basis::Exact });
+            match EDGE_KINDS[edge.kind as usize] {
+                "circle" => vec![round(part.point(edge.center), part.direction(edge.axis), edge.radius * part.scale, rim(edge), points(edge), basis)],
+                "line" => vec![length([part.point(edge.start), part.point(edge.end)])],
+                _ => points(edge).get(edge.point_count as usize / 2).map(|&p| length([p, p])).into_iter().collect(),
+            }
+        }
+        Id::Face(_, i) | Id::CutFace(_, i) => {
+            let face = &g.faces()[i as usize];
+            readable(id, face)?;
+            let around = |face: &Face| g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(|&e| &g.edges()[e as usize]).collect::<Vec<_>>();
+            let edges = around(face);
+            let own: Vec<DVec3> = edges.iter().flat_map(|e| points(e)).collect();
+            let (origin, axis, radius) = (part.point(face.origin), part.direction(face.axis), face.radius * part.scale);
+            match FACE_KINDS[face.kind as usize] {
+                "plane" => {
+                    let circles = edges.iter().filter(|e| EDGE_KINDS[e.kind as usize] == "circle");
+                    if let Some(circle) = circles.max_by(|a, b| a.radius.total_cmp(&b.radius)) {
+                        let (center, radius) = (part.point(circle.center), circle.radius * part.scale);
+                        let disc = round(center, axis, radius, rim(circle), Vec::new(), basis.max(Basis::of(circle.flags)));
+                        if disc.value.name == "diameter" && own.iter().all(|p| p.distance(center) <= radius * (1. + 1e-4)) {
+                            return Ok(vec![disc]);
+                        }
+                    }
+                    let lines: Vec<_> = edges.iter().filter(|e| EDGE_KINDS[e.kind as usize] == "line").map(|e| [part.point(e.start), part.point(e.end)]).collect();
+                    let basis = edges.iter().map(|e| Basis::of(e.flags)).fold(basis, Basis::max);
+                    let better = |p: DVec3| p.dot(toward) - p.dot(up) / 10.; // near the viewer, and rather below than above
+                    let sides = rectangle(&lines, &own, axis, better).into_iter().flatten().zip(["length", "width"]);
+                    sides.map(|((ends, aside), name)| size(name, ends, ends[0].distance(ends[1]), aside, basis)).collect()
+                }
+                "cylinder" => {
+                    let along = own.iter().map(|p| (*p - origin).dot(axis));
+                    let near = if axis.dot(toward) < 0. { along.reduce(f64::min) } else { along.reduce(f64::max) }.unwrap_or(0.);
+                    let twin = |other: &&Face| {
+                        let from = DVec3::from(other.origin) - DVec3::from(face.origin);
+                        other.kind == face.kind && same(face.radius, other.radius) && from.cross(face.axis.into()).length() <= face.radius * 1e-6 && DVec3::from(other.axis).cross(face.axis.into()).length() < PARALLEL
+                    };
+                    let all = g.faces().iter().filter(twin).flat_map(around).flat_map(points).collect();
+                    vec![round(origin + axis * near, axis, radius, all, own, basis)]
+                }
+                "sphere" if face.area > TAU * face.radius.powi(2) * 0.99 => {
+                    let side = up.cross(toward).normalize_or(DVec3::X) * radius;
+                    vec![size("diameter", [origin - side, origin + side], 2. * radius, DVec3::ZERO, basis)]
+                }
+                "sphere" => {
+                    let out = (own.iter().map(|p| *p - origin).sum::<DVec3>()).normalize_or(toward);
+                    vec![size("radius", [origin + out * radius, origin], radius, DVec3::ZERO, basis)]
+                }
+                _ => Vec::new(),
+            }
+        }
+    })
+}
+
+/// Its longer and its shorter side, and the direction out of it there. Holes do not matter, rounded corners do.
+fn rectangle(lines: &[[DVec3; 2]], points: &[DVec3], normal: DVec3, better: impl Fn(DVec3) -> f64) -> Option<[([DVec3; 2], DVec3); 2]> {
+    let length = |l: &&[DVec3; 2]| l[0].distance(l[1]);
+    let [from, to] = *lines.iter().max_by(|a, b| length(a).total_cmp(&length(b)))?;
+    let u = (to - from).try_normalize()?;
+    let v = normal.cross(u);
+    let flat = |p: DVec3| DVec2::new((p - from).dot(u), (p - from).dot(v));
+    let (low, high) = points.iter().map(|&p| flat(p)).fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(low, high), p| (low.min(p), high.max(p)));
+    let (size, near) = (high - low, (high - low).max_element() * 1e-6);
+    // Straight edges must be there from corner to corner.
+    let whole = |side: usize, at: f64| {
+        let on = lines.iter().map(|l| l.map(flat)).filter(|l| l.iter().all(|p| (p[side] - at).abs() <= near));
+        (on.map(|[a, b]| a.distance(b)).sum::<f64>() - size[1 - side]).abs() <= near * 10.
+    };
+    if !(size.min_element() > near && [0, 1].iter().all(|&side| whole(side, low[side]) && whole(side, high[side]))) {
+        return None;
+    }
+    let corner = |x: f64, y: f64| from + u * x + v * y;
+    let pick = |sides: [([DVec3; 2], DVec3); 2]| if better(sides[0].0[0] + sides[0].0[1]) >= better(sides[1].0[0] + sides[1].0[1]) { sides[0] } else { sides[1] };
+    let across = pick([([corner(low.x, low.y), corner(high.x, low.y)], -v), ([corner(low.x, high.y), corner(high.x, high.y)], v)]);
+    let upward = pick([([corner(low.x, low.y), corner(low.x, high.y)], -u), ([corner(high.x, low.y), corner(high.x, high.y)], u)]);
+    Some(if size.x >= size.y { [across, upward] } else { [upward, across] })
 }
 
 /// The plane that a flat face lies in, or one through the axis of a round face, which then looks toward the viewer.

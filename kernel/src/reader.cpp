@@ -15,19 +15,49 @@
 #include <STEPConstruct_Styles.hxx>
 #include <STEPConstruct_UnitContext.hxx>
 #include <STEPControl_Reader.hxx>
+#include <StepBasic_Approval.hxx>
+#include <StepBasic_ApprovalAssignment.hxx>
+#include <StepBasic_ApprovalDateTime.hxx>
+#include <StepBasic_ApprovalPersonOrganization.hxx>
+#include <StepBasic_ApprovalRole.hxx>
+#include <StepBasic_ApprovalStatus.hxx>
+#include <StepBasic_CalendarDate.hxx>
+#include <StepBasic_DateAndTime.hxx>
+#include <StepBasic_DateAndTimeAssignment.hxx>
+#include <StepBasic_DateAssignment.hxx>
+#include <StepBasic_DateRole.hxx>
+#include <StepBasic_DateTimeRole.hxx>
+#include <StepBasic_DateTimeSelect.hxx>
 #include <StepBasic_DerivedUnit.hxx>
 #include <StepBasic_DerivedUnitElement.hxx>
+#include <StepBasic_Document.hxx>
+#include <StepBasic_LocalTime.hxx>
 #include <StepBasic_MeasureWithUnit.hxx>
 #include <StepBasic_NamedUnit.hxx>
+#include <StepBasic_Organization.hxx>
+#include <StepBasic_OrganizationAssignment.hxx>
+#include <StepBasic_OrganizationRole.hxx>
+#include <StepBasic_Person.hxx>
+#include <StepBasic_PersonAndOrganization.hxx>
+#include <StepBasic_PersonAndOrganizationAssignment.hxx>
+#include <StepBasic_PersonAndOrganizationRole.hxx>
+#include <StepBasic_PersonOrganizationSelect.hxx>
 #include <StepBasic_Product.hxx>
 #include <StepBasic_ProductDefinition.hxx>
 #include <StepBasic_ProductDefinitionFormation.hxx>
 #include <StepBasic_ProductDefinitionRelationship.hxx>
+#include <StepBasic_ProductRelatedProductCategory.hxx>
+#include <StepBasic_SecurityClassification.hxx>
+#include <StepBasic_SecurityClassificationAssignment.hxx>
+#include <StepBasic_SecurityClassificationLevel.hxx>
 #include <StepBasic_SiUnit.hxx>
 #include <StepBasic_Unit.hxx>
 #include <StepData_Factors.hxx>
 #include <StepData_StepModel.hxx>
+#include <StepDimTol_Datum.hxx>
+#include <StepDimTol_GeometricTolerance.hxx>
 #include <StepGeom_Axis2Placement3d.hxx>
+#include <StepGeom_CartesianPoint.hxx>
 #include <StepGeom_CartesianTransformationOperator3d.hxx>
 #include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
 #include <StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext.hxx>
@@ -43,6 +73,8 @@
 #include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
+#include <StepShape_DimensionalLocation.hxx>
+#include <StepShape_DimensionalSize.hxx>
 #include <StepShape_EdgeLoop.hxx>
 #include <StepShape_Face.hxx>
 #include <StepShape_FaceBound.hxx>
@@ -52,6 +84,7 @@
 #include <StepShape_ShapeDefinitionRepresentation.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
 #include <StepToGeom.hxx>
+#include <StepVisual_CameraModel.hxx>
 #include <StepVisual_Colour.hxx>
 #include <StepVisual_OverRidingStyledItem.hxx>
 #include <StepVisual_PresentationLayerAssignment.hxx>
@@ -78,6 +111,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 namespace {
@@ -101,9 +135,14 @@ template <class T> occ::handle<T> as(const occ::handle<Standard_Transient>& e) {
   return occ::down_cast<T>(e);
 }
 
+template <class... T> bool is_any(const occ::handle<Standard_Transient>& e) {
+  return (e->IsKind(STANDARD_TYPE(T)) || ...);
+}
+
 struct Units {
   StepData_Factors factors;
   double precision = 1e-4;
+  bool stated = false; // the precision
 };
 
 struct Placed {
@@ -130,6 +169,7 @@ public:
       walk({root, product_name(root), {}, {}, true}, -1, {}, {}, 0);
     if (out_.bodies.empty()) // no product structure at all: take whatever shapes the file has
       loose_shapes();
+    read_stated();
     count_lost_faces();
     return std::move(out_);
   }
@@ -142,8 +182,15 @@ private:
     std::vector<occ::handle<StepShape_ContextDependentShapeRepresentation>> placements;
     for (int i = 1; i <= model_->NbEntities(); i++) {
       const auto entity = model_->Value(i);
-      if (auto pd = as<StepBasic_ProductDefinition>(entity)) {
+      if (entity->IsKind(STANDARD_TYPE(StepRepr_RepresentationItem))) { // geometry: nearly everything in a file
+        if (!as<StepVisual_CameraModel>(entity).IsNull()) words_.push_back(entity);
+      } else if (auto pd = as<StepBasic_ProductDefinition>(entity)) {
         products_.push_back(pd);
+        owner_.try_emplace(pd.get(), pd);
+        if (const auto formation = pd->Formation(); !formation.IsNull()) {
+          owner_.try_emplace(formation.get(), pd);
+          owner_.try_emplace(formation->OfProduct().get(), pd);
+        }
       } else if (auto use = as<StepRepr_NextAssemblyUsageOccurrence>(entity)) {
         if (use->RelatingProductDefinition().IsNull() || use->RelatedProductDefinition().IsNull())
           continue;
@@ -167,6 +214,12 @@ private:
         layers_.push_back(layer);
       } else if (auto property = as<StepRepr_PropertyDefinitionRepresentation>(entity)) {
         read_property(property);
+      } else if (is_any<StepBasic_ApprovalAssignment, StepBasic_ApprovalDateTime, StepBasic_ApprovalPersonOrganization, StepBasic_SecurityClassificationAssignment,
+                        StepBasic_DateAndTimeAssignment, StepBasic_DateAssignment, StepBasic_PersonAndOrganizationAssignment, StepBasic_OrganizationAssignment,
+                        StepBasic_Document, StepBasic_ProductDefinitionFormation, StepBasic_ProductRelatedProductCategory>(entity)) {
+        words_.push_back(entity);
+      } else if (is_any<StepShape_DimensionalSize, StepShape_DimensionalLocation, StepDimTol_GeometricTolerance, StepDimTol_Datum>(entity)) {
+        dimensions_++;
       }
     }
     for (const auto& pd : products_)
@@ -184,7 +237,16 @@ private:
         product = shape->Definition().ProductDefinition();
     if (product.IsNull()) return;
     const std::string name = text(definition->Name());
-    if (name.find("validation property") != std::string::npos) return; // checksums, not attributes
+    if (name.find("validation property") != std::string::npos) { // checksums, not attributes
+      for (int i = 1; i <= link->UsedRepresentation()->NbItems(); i++) {
+        const auto item = link->UsedRepresentation()->ItemsValue(i);
+        std::string value = item_value(item);
+        if (const auto point = as<StepGeom_CartesianPoint>(item); !point.IsNull() && point->NbCoordinates() == 3)
+          value = number(point->CoordinatesValue(1)) + ", " + number(point->CoordinatesValue(2)) + ", " + number(point->CoordinatesValue(3));
+        checksums_.push_back({product, name + ", " + text(item->Name()), value});
+      }
+      return;
+    }
     const bool material = name.find("material") != std::string::npos;
     for (int i = 1; i <= link->UsedRepresentation()->NbItems(); i++) {
       const auto item = link->UsedRepresentation()->ItemsValue(i);
@@ -197,12 +259,13 @@ private:
     }
   }
 
+  static std::string number(double v) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof buffer, "%.12g", v);
+    return buffer;
+  }
+
   static std::string item_value(const occ::handle<StepRepr_RepresentationItem>& item) {
-    const auto number = [](double v) {
-      char buffer[32];
-      std::snprintf(buffer, sizeof buffer, "%.12g", v);
-      return std::string(buffer);
-    };
     if (auto words = as<StepRepr_DescriptiveRepresentationItem>(item)) return text(words->Description());
     if (auto real = as<StepRepr_RealRepresentationItem>(item)) return number(real->Value());
     if (auto integer = as<StepRepr_IntegerRepresentationItem>(item)) return std::to_string(integer->Value());
@@ -264,6 +327,7 @@ private:
         file.organization = joined(name->NbOrganization(), [&](int i) { return name->OrganizationValue(i); });
         file.system = text(name->OriginatingSystem());
         file.preprocessor = text(name->PreprocessorVersion());
+        if (const std::string by = text(name->Authorisation()); !by.empty()) file.stated.push_back({"", "authorization", by, {}});
       } else if (auto schema = as<HeaderSection_FileSchema>(it.Value())) {
         file.schema = joined(schema->NbSchemaIdentifiers(), [&](int i) { return schema->SchemaIdentifiersValue(i); });
       } else if (auto about = as<HeaderSection_FileDescription>(it.Value())) {
@@ -280,6 +344,127 @@ private:
     }
     for (const auto& [unit, count] : votes)
       if (file.unit.empty() || count > votes[file.unit] || (count == votes[file.unit] && unit < file.unit)) file.unit = unit;
+  }
+
+  static std::string day(const occ::handle<StepBasic_Date>& date) {
+    const auto calendar = as<StepBasic_CalendarDate>(date);
+    if (calendar.IsNull() || calendar->YearComponent() <= 0) return ""; // some programs fill in the year 0
+    char buffer[40];
+    std::snprintf(buffer, sizeof buffer, "%04d-%02d-%02d", calendar->YearComponent(), calendar->MonthComponent(), calendar->DayComponent());
+    return buffer;
+  }
+
+  static std::string moment(const occ::handle<StepBasic_DateAndTime>& when) {
+    std::string out = when.IsNull() ? "" : day(when->DateComponent());
+    if (out.empty() || when->TimeComponent().IsNull()) return out;
+    const auto time = when->TimeComponent();
+    char buffer[40];
+    std::snprintf(buffer, sizeof buffer, " %02d:%02d", time->HourComponent(), time->HasMinuteComponent() ? time->MinuteComponent() : 0);
+    return out + buffer;
+  }
+
+  static std::string listed(std::initializer_list<std::string> parts, const char* between = ", ") {
+    std::string out;
+    for (const std::string& part : parts)
+      if (!part.empty()) out += (out.empty() ? "" : between) + part;
+    return out;
+  }
+
+  static std::string who(const occ::handle<StepBasic_Person>& person, const occ::handle<StepBasic_Organization>& organization) {
+    std::string name;
+    if (!person.IsNull()) {
+      name = listed({person->HasFirstName() ? text(person->FirstName()) : "", person->HasLastName() ? text(person->LastName()) : ""}, " ");
+      if (name.empty()) name = text(person->Id());
+    }
+    return listed({name, organization.IsNull() ? "" : text(organization->Name())});
+  }
+
+  static std::string who(const occ::handle<StepBasic_PersonAndOrganization>& both) {
+    return both.IsNull() ? "" : who(both->ThePerson(), both->TheOrganization());
+  }
+
+  // Like "creation date".
+  template <class Role> static std::string role(const occ::handle<Role>& role, const char* otherwise) {
+    std::string name;
+    if constexpr (std::is_same_v<Role, StepBasic_ApprovalRole>) name = role.IsNull() ? "" : text(role->Role());
+    else name = role.IsNull() ? "" : text(role->Name());
+    std::replace(name.begin(), name.end(), '_', ' ');
+    return name.empty() ? otherwise : name;
+  }
+
+  // What the file says in words about itself and its parts, besides the header and the attributes. Only what is filled in.
+  void read_stated() {
+    const Entity whole = roots_.size() == 1 ? roots_[0].get() : nullptr;
+    const auto say = [&](const Product& about, const std::string& name, const std::string& value) {
+      if (value.empty()) return;
+      Stated one{"", name, value, {}};
+      if (!about.IsNull() && about.get() != whole) {
+        one.bodies = bodies_of_[about.get()];
+        if (one.bodies.empty()) one.of = product_name(about);
+      }
+      out_.file.stated.push_back(std::move(one));
+    };
+    // About everything that an entity is assigned to.
+    const auto assigned = [&](const occ::handle<Standard_Transient>& entity, const std::string& name, const std::string& value) {
+      bool found = false;
+      for (auto it = graph_.Shareds(entity); it.More(); it.Next())
+        if (const auto owner = owner_.find(it.Value().get()); owner != owner_.end()) say(owner->second, name, value), found = true;
+      if (!found) say({}, name, value);
+    };
+
+    for (const auto& product : products_) {
+      if (const auto formation = product->Formation(); !formation.IsNull()) {
+        say(product, "revision", text(formation->Id()));
+        say(product, "revision description", text(formation->Description()));
+      }
+      if (const auto representation = representation_of_.find(product.get()); representation != representation_of_.end())
+        if (const Units& u = units(representation->second); u.stated) {
+          char buffer[32];
+          std::snprintf(buffer, sizeof buffer, "%.6g mm", u.precision);
+          say(product, "modeling accuracy", buffer);
+        }
+    }
+    for (const auto& entity : words_) {
+      if (const auto a = as<StepBasic_ApprovalAssignment>(entity)) {
+        const auto approval = a->AssignedApproval();
+        if (approval.IsNull()) continue;
+        assigned(entity, "approval", approval->Status().IsNull() ? "" : text(approval->Status()->Name()));
+        assigned(entity, "approval level", text(approval->Level()));
+      } else if (const auto on = as<StepBasic_ApprovalDateTime>(entity)) {
+        const auto both = on->DateTime().DateAndTime();
+        say({}, "approval date", both.IsNull() ? day(on->DateTime().Date()) : moment(both));
+      } else if (const auto by = as<StepBasic_ApprovalPersonOrganization>(entity)) {
+        const auto someone = by->PersonOrganization();
+        const auto both = someone.PersonAndOrganization();
+        say({}, role(by->Role(), "approver"), both.IsNull() ? who(someone.Person(), someone.Organization()) : who(both));
+      } else if (const auto s = as<StepBasic_SecurityClassificationAssignment>(entity)) {
+        const auto security = s->AssignedSecurityClassification();
+        if (security.IsNull()) continue;
+        assigned(entity, "security classification", security->SecurityLevel().IsNull() ? "" : text(security->SecurityLevel()->Name()));
+        assigned(entity, "security classification name", text(security->Name()));
+        assigned(entity, "security classification purpose", text(security->Purpose()));
+      } else if (const auto d = as<StepBasic_DateAndTimeAssignment>(entity)) {
+        assigned(entity, role(d->Role(), "date"), moment(d->AssignedDateAndTime()));
+      } else if (const auto o = as<StepBasic_DateAssignment>(entity)) {
+        assigned(entity, role(o->Role(), "date"), day(o->AssignedDate()));
+      } else if (const auto p = as<StepBasic_PersonAndOrganizationAssignment>(entity)) {
+        assigned(entity, role(p->Role(), "person"), who(p->AssignedPersonAndOrganization()));
+      } else if (const auto g = as<StepBasic_OrganizationAssignment>(entity)) {
+        assigned(entity, role(g->Role(), "organization"), who({}, g->AssignedOrganization()));
+      } else if (const auto document = as<StepBasic_Document>(entity)) {
+        const std::string name = text(document->Name()), more = document->HasDescription() ? text(document->Description()) : "";
+        say({}, "document", listed({text(document->Id()), name, more == name ? "" : more}));
+      } else if (const auto version = as<StepBasic_ProductDefinitionFormation>(entity)) {
+        if (!owner_.contains(entity.get())) say({}, "document", text(version->Id())); // of nothing that is in the file: a standard
+      } else if (const auto category = as<StepBasic_ProductRelatedProductCategory>(entity)) {
+        for (int i = 1; i <= category->NbProducts(); i++)
+          if (const auto owner = owner_.find(category->ProductsValue(i).get()); owner != owner_.end()) say(owner->second, "category", text(category->Name()));
+      } else if (const auto view = as<StepVisual_CameraModel>(entity)) {
+        say({}, "saved view", text(view->Name()));
+      }
+    }
+    for (const auto& [product, name, value] : checksums_) say(product, name, value);
+    if (dimensions_) say({}, "dimensions, tolerances and datums", std::to_string(dimensions_) + ", which are not read");
   }
 
   Placed* find_use(const occ::handle<StepRepr_ProductDefinitionShape>& shape) {
@@ -352,7 +537,7 @@ private:
       result.factors.InitializeFactors(unit.LengthFactor(), unit.PlaneAngleFactor(), unit.SolidAngleFactor());
     }
     if (!uncertainty.IsNull()) unit.ComputeTolerance(uncertainty);
-    if (unit.HasUncertainty()) result.precision = unit.Uncertainty() * unit.LengthFactor();
+    if (unit.HasUncertainty()) result.precision = unit.Uncertainty() * unit.LengthFactor(), result.stated = true;
     return result;
   }
 
@@ -553,6 +738,7 @@ private:
       auto [entry, added] = body_of_.try_emplace(key, int(out_.bodies.size()));
       if (added) {
         out_.bodies.push_back(make_body(found[i], part, part_color, precision));
+        bodies_of_[use.child.get()].push_back(entry->second);
         describe(out_.bodies.back(), use.child, shape, found[i]);
       }
       const Body& body = out_.bodies[entry->second];
@@ -686,6 +872,11 @@ private:
     std::vector<std::pair<std::string, std::string>> properties;
   };
   std::unordered_map<Entity, Details> details_;
+  std::vector<occ::handle<Standard_Transient>> words_; // for read_stated
+  std::vector<std::tuple<Product, std::string, std::string>> checksums_;
+  size_t dimensions_ = 0;
+  std::unordered_map<Entity, Product> owner_; // of a product and its version
+  std::unordered_map<Entity, std::vector<int>> bodies_of_;
   std::vector<occ::handle<StepVisual_PresentationLayerAssignment>> layers_;
   std::unordered_map<const TopoDS_TShape*, std::vector<std::string>> layers_of_;
   std::vector<Product> products_, roots_;

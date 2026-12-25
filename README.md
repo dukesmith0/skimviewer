@@ -11,7 +11,9 @@
 
 - **Opens** `.step`, `.stp` and `.stl`, shows parts while the rest still loads, and opens them in a fifth of a second the next time
 - **Measures** on the exact geometry: lengths, radii, areas, distances, angles. Every number says how far to trust it
-- **Cuts** along any plane, with every part filled and hatched
+- **Writes sizes on the model:** the length of an edge, both sides of a rectangular face, the diameter of a hole
+- **Cuts** along any plane, with every part filled and hatched, or shows only the cut
+- **Keeps many files open** in tabs, each with its own view. Or goes through a folder one file at a time: Preferences, Library
 - **Says what it cannot show.** Faces that fail to convert are counted and listed, never left out quietly
 - **Shows small pictures of models in Explorer,** if you switch that on
 - **Exports** STL and PNG
@@ -32,14 +34,16 @@ There is no release yet. Until then, [build it yourself](#build-it-yourself). It
 | `Wheel` | Zoom in and out where the pointer is |
 | `Click` | Select a face, an edge or a body |
 | `Click again` | Select the body it belongs to |
+| `Double click` | In the list of bodies: zoom in on it |
 | `Ctrl + click` | Select more, or less |
 | `Shift + click` | While measuring: exactly this point |
 | `Right click` | Hide, isolate and fit |
 
 | Keyboard | |
 |---|---|
-| `Ctrl+O` | Open a file |
-| `Ctrl+← →` | Previous and next file in the folder |
+| `Ctrl+O` | Open one or more files, each in a tab |
+| `Ctrl+← →` | Previous and next tab, or file of the folder in library mode |
+| `Ctrl+W` | Close the tab |
 | `F5` | Reload the file, and keep looking at the same place |
 | `Ctrl+C` | Copy the value or the text that is selected |
 | `Ctrl+Shift+C` | Copy the picture, at any time |
@@ -51,14 +55,14 @@ There is no release yet. Until then, [build it yourself](#build-it-yourself). It
 | `Ctrl+Plus, Ctrl+Minus` | Larger and smaller text and buttons |
 | `Ctrl+0` | Normal size of text and buttons |
 | `F1` | This list |
-| `Esc` | Put the tool away, or close the window |
+| `Esc` | Put the tool away, or close the tab, and the window after the last one |
 
-Preferences can let the middle button rotate instead of the left one, turn the direction of the wheel around, and allow more than 60 frames a second.
+Preferences can let the middle button rotate instead of the left one, turn the direction of the wheel around, allow more than 60 frames a second, and show how many there are.
 
 ## Command line
 
 ```
-skimview open    bracket.step
+skimview open    bracket.step plate.stl
 skimview inspect bracket.step
 skimview measure bracket.step b1.f3 b1.f8
 skimview render  bracket.step -o bracket.png --view iso
@@ -71,10 +75,15 @@ skimview export  bracket.step -o bracket.stl
 
 `skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow and writes nothing. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
 
-## Planned
+An installer comes next.
 
-- An installer
+## Future ideas
+
 - `.obj` and `.3mf` files. They do not open yet
+- Linux and macOS. Only Windows works today
+- Changing metadata, such as the author or a part's material
+- Your own accent color
+- Tolerances, datums and notes in STEP files (PMI)
 
 ## Build it yourself
 

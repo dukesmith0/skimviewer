@@ -20,6 +20,7 @@ pub enum Icon {
     /// Opens a menu above.
     Up,
     Close,
+    Plus,
 }
 
 /// Around a middle, from one angle to another. 0 is to the right, and a quarter turn is down.
@@ -70,6 +71,7 @@ fn lines(icon: Icon) -> Vec<Vec<[f32; 2]>> {
         Icon::Expand => vec![vec![[4.5, 6.], [8., 2.5], [11.5, 6.]], vec![[4.5, 10.], [8., 13.5], [11.5, 10.]]],
         Icon::Collapse => vec![vec![[4.5, 2.5], [8., 6.], [11.5, 2.5]], vec![[4.5, 13.5], [8., 10.], [11.5, 13.5]]],
         Icon::Close => vec![vec![[4.5, 4.5], [11.5, 11.5]], vec![[4.5, 11.5], [11.5, 4.5]]],
+        Icon::Plus => vec![vec![[8., 3.5], [8., 12.5]], vec![[3.5, 8.], [12.5, 8.]]],
         Icon::Up => vec![vec![[4.5, 9.8], [8., 6.3], [11.5, 9.8]]],
         Icon::Sidebar => vec![vec![[2., 3.], [14., 3.], [14., 13.], [2., 13.], [2., 3.]], vec![[6., 3.], [6., 13.]]],
     }
@@ -96,7 +98,7 @@ pub fn atom(icon: Icon) -> Atom<'static> {
 pub fn button(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Response {
     let size = match icon {
         Icon::Up => vec2(20., 28.),
-        Icon::Expand | Icon::Collapse | Icon::Close => vec2(22., 22.), // in a line of text
+        Icon::Expand | Icon::Collapse | Icon::Close | Icon::Plus => vec2(22., 22.), // in a line of text
         _ => vec2(30., 28.),
     };
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -171,7 +173,7 @@ pub mod tests {
 
     #[test]
     fn every_icon_stays_inside_its_square() {
-        for icon in [Icon::Pointer, Icon::Hand, Icon::Dashed, Icon::Ruler, Icon::Cube, Icon::CutCube, Icon::Eye, Icon::Sidebar, Icon::Expand, Icon::Collapse, Icon::Up, Icon::Close] {
+        for icon in [Icon::Pointer, Icon::Hand, Icon::Dashed, Icon::Ruler, Icon::Cube, Icon::CutCube, Icon::Eye, Icon::Sidebar, Icon::Expand, Icon::Collapse, Icon::Up, Icon::Close, Icon::Plus] {
             let points = lines(icon).concat();
             assert!(points.len() > 2 && points.iter().flatten().all(|v| (0.6..=15.4).contains(v)), "{icon:?}: {points:?}");
         }

@@ -3,7 +3,7 @@
 use crate::cache::Cache;
 use crate::camera::Camera;
 use crate::load::{self, Kernel};
-use crate::render::{Image, Renderer, Scene, Style, View};
+use crate::render::{Image, Palette, Renderer, Scene, Style, View};
 use std::time::Duration;
 
 /// Then the file keeps its icon.
@@ -22,7 +22,7 @@ pub fn picture(kernel: &dyn Fn() -> Result<Kernel, String>, cache: &Cache, bytes
     // Without the graphics card, because starting its driver takes 80 ms and drawing without it only 10 to 40.
     let mut renderer = Renderer::new(true).map_err(|e| e.to_string())?;
     let mut on = |background| {
-        let view = View { camera, width: size, height: size, style: Style::Solid, edges: true, background: [background; 3], scale: 1., floor: None, section: None };
+        let view = View { camera, width: size, height: size, style: Style::Solid, edges: true, palette: Palette { background: [background; 3], ..Default::default() }, scale: 1., floor: None, section: None };
         renderer.draw(&mut scene, &view).and_then(|_| renderer.image()).map_err(|e| e.to_string())
     };
     // What shows more of a white background than of a black one is that much transparent.

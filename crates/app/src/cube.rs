@@ -1,6 +1,7 @@
 //! The cube that shows which way the model is turned. A click on a face, edge or corner looks from there.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use crate::theme;
+use egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{DMat3, DVec2, DVec3};
 use skimview_core::camera::{Camera, Up};
 
@@ -62,27 +63,26 @@ fn from_screen(rect: Rect, p: Pos2) -> DVec2 {
 }
 
 fn draw(ui: &Ui, rect: Rect, axes: DMat3, pointed: Option<[i8; 3]>) {
-    let visuals = ui.visuals();
+    let theme = theme::now(ui);
+    // The brighter of the two is on top, as in the light of the picture.
+    let [dim, bright] = if theme.dark { [theme.control, theme.border] } else { [theme.border, theme.control] };
     let to_screen = |p: DVec2| rect.center() + vec2(p.x as f32, -p.y as f32) * rect.width() / 2.;
     for piece in pieces(axes) {
         let corners = piece.corners.map(to_screen).to_vec();
         let side = piece.from.iter().map(|v| v.abs()).sum::<i8>();
         let fill = if pointed == Some(piece.from) {
-            visuals.selection.bg_fill
+            theme.selected()
         } else {
-            // The same light as in the picture: brighter toward the top.
-            let light = 0.8 + 0.2 * f32::from(piece.from[2].max(0)) - 0.05 * f32::from(side - 1);
-            let gray = (92. * light) as u8;
-            Color32::from_rgb(gray, gray + 2, gray + 7)
+            dim.lerp_to_gamma(bright, 0.4 + 0.6 * f32::from(piece.from[2].max(0)) - 0.12 * f32::from(side - 1))
         };
-        ui.painter().add(Shape::convex_polygon(corners, fill, Stroke::new(0.5, Color32::from_gray(50))));
+        ui.painter().add(Shape::convex_polygon(corners, fill, Stroke::new(0.5, theme.text_muted)));
     }
     for (name, n) in FACES {
         let facing = vector(n).dot(axes.z_axis);
         if facing > 0.35 {
             let middle = to_screen((axes.transpose() * vector(n)).truncate() / 3f64.sqrt());
             let size = 8. + 4. * facing as f32;
-            ui.painter().text(pos2(middle.x, middle.y), Align2::CENTER_CENTER, name, FontId::proportional(size), visuals.strong_text_color());
+            ui.painter().text(pos2(middle.x, middle.y), Align2::CENTER_CENTER, name, FontId::proportional(size), theme.text);
         }
     }
 }

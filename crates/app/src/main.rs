@@ -3,7 +3,10 @@
 
 mod app;
 mod cube;
+mod dialogs;
+mod icons;
 mod settings;
+mod theme;
 mod ui;
 mod window;
 
@@ -14,7 +17,10 @@ use skimview_core::PRODUCT;
 use skimview_core::model::Id;
 use skimview_core::render::{Renderer, View, png};
 use skimview_core::{shot, stl, writable};
+use std::ffi::OsString;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,8 +31,9 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Theme, Window, WindowId};
+use winit::window::{Icon, Theme, Window, WindowId};
 
 /// From other threads.
 type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
@@ -63,6 +70,8 @@ struct Open {
     drawn: Option<View>,
     title: String,
     wide_fonts: bool,
+    /// The theme that the title bar was given.
+    dark: Option<bool>,
 }
 
 fn main() {
@@ -95,8 +104,11 @@ fn handle(window: &Window) -> HWND {
 impl Main {
     fn create(&mut self, events: &ActiveEventLoop) -> Open {
         let settings = &self.app.settings;
-        let mut look = Window::default_attributes().with_title(PRODUCT).with_theme(Some(Theme::Dark)).with_min_inner_size(LogicalSize::new(480, 320));
+        let mut look = Window::default_attributes().with_title(PRODUCT).with_min_inner_size(LogicalSize::new(480, 320));
         if let Some(screen) = events.primary_monitor() {
+            // Each size of the icon is drawn on its own. Asking for the right one keeps Windows from shrinking another.
+            let icon = |points: f64| Icon::from_resource(1, Some(LogicalSize::new(points, points).to_physical(screen.scale_factor()))).ok();
+            look = look.with_window_icon(icon(16.)).with_taskbar_icon(icon(32.));
             let size = screen.size();
             look = look.with_inner_size(PhysicalSize::new(size.width * 3 / 4, size.height * 3 / 4));
         }
@@ -114,11 +126,14 @@ impl Main {
         let ctx = egui::Context::default();
         ctx.set_fonts(ui::fonts(false).unwrap_or_else(|e| fail(e)));
         ui::style(&ctx);
-        let input = egui_winit::State::new(ctx, ViewportId::ROOT, &window, Some(window.scale_factor() as f32), Some(Theme::Dark), Some(8192));
+        theme::choose(&ctx, settings.dark);
+        let input = egui_winit::State::new(ctx, ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), Some(8192));
         let renderer = self.renderer.take().map(|r| r.join().expect("creating a device does not panic")).unwrap_or_else(|| Renderer::new(false));
         let size = window.inner_size();
         let screen = renderer.and_then(|r| Screen::new(r, handle(&window), size.into())).unwrap_or_else(|e| fail(e));
-        Open { window, screen: Some(screen), input, drawn: None, title: String::new(), wide_fonts: false }
+        let open = Open { window, screen: Some(screen), input, drawn: None, title: String::new(), wide_fonts: false, dark: settings.dark };
+        open.title_bar();
+        open
     }
 
     fn frame(&mut self, events: &ActiveEventLoop) {
@@ -138,10 +153,17 @@ impl Main {
         let output = ctx.run_ui(input, |ui| ask = ui::show(ui, app, &mut screen.renderer).or(ask));
         open.input.handle_platform_output(&open.window, output.platform_output);
 
+        if open.dark != app.settings.dark {
+            open.dark = app.settings.dark;
+            theme::choose(&ctx, open.dark);
+            open.title_bar();
+            open.window.request_redraw();
+        }
         app.follow();
         let view = app.view();
         let panels = ctx.tessellate(output.shapes, output.pixels_per_point);
         screen.painter.update(output.textures_delta);
+        screen.painter.behind = app.theme.viewport;
         let mut drawn = Ok(());
         let picture = match &mut app.document {
             Some(document) if !document.too_large => {
@@ -184,8 +206,21 @@ impl Main {
         match ask {
             Some(Ask::Exit) => events.exit(),
             Some(Ask::ChooseFile) => self.choose_file(),
+            Some(Ask::ShowInExplorer) => self.show_in_explorer(),
             Some(what) => self.choose_target(what),
             None => {}
+        }
+    }
+
+    fn show_in_explorer(&mut self) {
+        let Some(path) = self.app.document.as_ref().and_then(|d| std::path::absolute(&d.path).ok()) else { return };
+        let explorer = PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("explorer.exe");
+        // Not as a normal argument, because Explorer wants the quotes after the comma. A name in Windows cannot contain any.
+        let mut what = OsString::from("/select,\"");
+        what.push(path);
+        what.push("\"");
+        if let Err(error) = Command::new(explorer).raw_arg(what).spawn() {
+            self.app.error = Some(format!("Explorer does not start: {error}"));
         }
     }
 
@@ -228,6 +263,10 @@ impl Main {
 }
 
 impl Open {
+    fn title_bar(&self) {
+        self.window.set_theme(self.dark.map(|dark| if dark { Theme::Dark } else { Theme::Light }));
+    }
+
     /// Shows the name of the file. After the picture, so that benchmarks/app.py knows when that is there.
     fn name(&mut self, app: &App) {
         let Some(document) = &app.document else { return };
@@ -282,6 +321,9 @@ impl ApplicationHandler<Happened> for Main {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(open) = &mut self.open else { return };
+        if matches!(event, WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. }) {
+            self.app.look_for_changes();
+        }
         match &event {
             WindowEvent::CloseRequested => return events.exit(),
             WindowEvent::RedrawRequested => return self.frame(events),
@@ -290,6 +332,8 @@ impl ApplicationHandler<Happened> for Main {
                 open.window.request_redraw();
                 return;
             }
+            // winit does not remember what `set_theme` was given, and goes back to the theme of Windows whenever a setting changes there.
+            WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true) if open.dark.is_some() => open.title_bar(),
             _ => {}
         }
         if open.input.on_window_event(&open.window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
@@ -307,5 +351,30 @@ impl ApplicationHandler<Happened> for Main {
             settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
         }
         settings.save(&self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
+    use windows::core::PCWSTR;
+
+    /// Every size as it was drawn, because the small ones are not just smaller.
+    #[test]
+    fn the_program_has_all_sizes_of_its_icon() {
+        // SAFETY: looks into this program, which stays loaded. The numbers stand for names, as Windows wants it.
+        let inside: Vec<&[u8]> = (1..=9)
+            .map(|number| unsafe {
+                let found = FindResourceW(None, PCWSTR(number as *const u16), PCWSTR(3 as *const u16)); // 3 is one image of an icon
+                let bytes = LockResource(LoadResource(None, found).unwrap());
+                std::slice::from_raw_parts(bytes.cast(), SizeofResource(None, found) as usize)
+            })
+            .collect();
+        let icon = include_bytes!("../../../assets/skimviewer-icons/windows/skimviewer.ico");
+        let number = |at: usize| u32::from_le_bytes(icon[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(icon[4], 9);
+        for entry in (0..9).map(|i| 6 + 16 * i) {
+            assert!(inside.contains(&&icon[number(entry + 12)..][..number(entry + 8)]), "{} pixels", icon[entry]);
+        }
     }
 }

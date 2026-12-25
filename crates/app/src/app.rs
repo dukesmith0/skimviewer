@@ -1,6 +1,8 @@
 //! What is open and how it is shown. Nothing here draws, so the fast tests cover it.
 
+use crate::dialogs::Dialog;
 use crate::settings::{Display, Settings};
+use crate::theme::{self, Theme};
 use glam::{DMat3, DVec2, DVec3};
 use skimview_core::section::Section;
 use skimview_core::annotate::{millimeters, number};
@@ -16,13 +18,24 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::SystemTime;
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::HSTRING;
 
 pub const EXTENSIONS: [&str; 3] = ["step", "stp", stl::EXTENSION];
 
+/// Size and time of a file. Different ones mean that somebody has saved it again.
+type Stamp = (u64, SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.len(), about.modified().ok()?))
+}
+
 /// From the thread that reads a file.
 enum Message {
+    /// Before reading, so that nothing that is saved meanwhile is missed.
+    Stamp(Option<Stamp>),
     Event(Event),
     Done(Result<Model, String>),
 }
@@ -33,6 +46,7 @@ pub struct Loading {
     messages: Receiver<Message>,
     /// Its first part has arrived and is shown.
     arrived: bool,
+    stamp: Option<Stamp>,
 }
 
 pub struct Document {
@@ -47,6 +61,11 @@ pub struct Document {
     pub failed_faces: usize,
     /// Everything has arrived. If not, and nothing is loading any more, some of it is missing.
     pub complete: bool,
+    stamp: Option<Stamp>,
+    /// Somebody has saved the file again.
+    pub changed: bool,
+    /// It took the place of an earlier version of the same file, and with it the camera.
+    again: bool,
     /// The graphics card has no room for it. Trying again for every picture would only freeze the window.
     pub too_large: bool,
     /// Goes up when bodies arrive, or are shown or hidden.
@@ -89,7 +108,7 @@ impl Document {
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let (extent, envelope, size) = (Memo(RefCell::default()), Memo(RefCell::default()), Memo(RefCell::default()));
         let complete = model.check_complete().is_ok();
-        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, too_large: false, revision: 0, extent, envelope, size, model, scene };
+        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, stamp: None, changed: false, again: false, too_large: false, revision: 0, extent, envelope, size, model, scene };
         this.count_failed();
         this
     }
@@ -216,6 +235,8 @@ pub struct App {
     /// Pixels per point.
     pub scale: f32,
     pub display: Display,
+    /// The one on the screen.
+    pub theme: &'static Theme,
     pub tool: Tool,
     pub measurement: Measurement,
     pub section: Option<Section>,
@@ -231,6 +252,15 @@ pub struct App {
     pub settings: Settings,
     /// In bytes. Only known while the preferences are open.
     pub cache_size: Option<u64>,
+    /// The files before and after this one. Only known while the menu is open.
+    pub beside: Option<[Option<PathBuf>; 2]>,
+    pub dialog: Option<Dialog>,
+    /// The keyboard was on a field or a button in the last picture.
+    pub focused: bool,
+    /// The lines of the licenses. Only there while they are shown.
+    pub notices: Option<Vec<String>>,
+    /// The answer to whether the file has changed.
+    looking: Option<Receiver<bool>>,
     /// A file that is being written, and how that went.
     saving: Option<(PathBuf, Receiver<Result<(), String>>)>,
     /// Makes the window call `receive`, from any thread.
@@ -251,6 +281,7 @@ impl App {
             place: [0, 0, 1, 1],
             scale: 1.,
             display: settings.display,
+            theme: &theme::DARK,
             tool: Tool::Select,
             measurement: Measurement::default(),
             section: None,
@@ -262,6 +293,11 @@ impl App {
             sidebar: true,
             settings,
             cache_size: None,
+            beside: None,
+            dialog: None,
+            focused: false,
+            notices: None,
+            looking: None,
             saving: None,
             wake,
         }
@@ -273,9 +309,31 @@ impl App {
         self.start(path, move |on| load::open(&file, true, on));
     }
 
+    /// Reads the file again. What was looked at stays in view.
+    pub fn reload(&mut self) {
+        if let Some(path) = self.last.clone() {
+            self.open(path);
+        }
+    }
+
+    /// Has somebody saved the file again? On another thread, because a network drive that is gone takes half a minute to
+    /// say so.
+    pub fn look_for_changes(&mut self) {
+        let Some((path, Some(before))) = self.document.as_ref().map(|d| (d.path.clone(), d.stamp)) else { return };
+        if self.looking.is_some() {
+            return;
+        }
+        let ((sender, answer), wake) = (channel(), self.wake.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(stamp(&path).is_some_and(|now| now != before));
+            wake();
+        });
+        self.looking = Some(answer);
+    }
+
     /// Of an STL file, if that is wanted and has not happened yet.
     pub fn find_edges(&mut self) {
-        let Some(document) = self.document.as_ref().filter(|d| self.display.stl_edges && d.complete && d.model.structure.mesh && d.model.summary.defects.is_none()) else { return };
+        let Some(document) = self.document.as_ref().filter(|d| self.settings.stl_edges && d.complete && d.model.structure.mesh && d.model.summary.defects.is_none()) else { return };
         if self.loading.is_some() {
             return; // another file is on its way, or this has started already
         }
@@ -290,8 +348,9 @@ impl App {
 
     fn start(&mut self, path: PathBuf, read: impl FnOnce(&mut dyn FnMut(Event) -> bool) -> Result<Model, String> + Send + 'static) {
         let (sender, messages) = channel();
-        let wake = self.wake.clone();
+        let (wake, file) = (self.wake.clone(), path.clone());
         std::thread::spawn(move || {
+            let _ = sender.send(Message::Stamp(stamp(&file)));
             let result = read(&mut |event| {
                 let news = !matches!(event, Event::Waiting);
                 let wanted = sender.send(Message::Event(event)).is_ok();
@@ -309,7 +368,7 @@ impl App {
         self.error = None;
         self.new_texts = true;
         self.last = Some(path.clone());
-        self.loading = Some(Loading { path, messages, arrived: false });
+        self.loading = Some(Loading { path, messages, arrived: false, stamp: None });
     }
 
     pub fn saving(&self) -> bool {
@@ -358,16 +417,21 @@ impl App {
                 }
             }
         }
+        if let Some(changed) = self.looking.as_ref().and_then(|answer| answer.try_recv().ok()) {
+            self.looking = None;
+            self.document.iter_mut().for_each(|d| d.changed = changed);
+        }
         let Some(loading) = &self.loading else { return };
         let messages: Vec<Message> = loading.messages.try_iter().collect();
         for message in messages {
             let Some(loading) = &mut self.loading else { return };
-            let (path, arrived) = (loading.path.clone(), loading.arrived);
+            let (path, arrived, stamp) = (loading.path.clone(), loading.arrived, loading.stamp);
             match message {
+                Message::Stamp(stamp) => loading.stamp = stamp,
                 Message::Event(Event::Waiting) => {}
                 Message::Event(Event::Structure(structure)) => {
                     loading.arrived = true;
-                    self.show(path, Model::new(structure));
+                    self.show(path, Model::new(structure), stamp);
                 }
                 Message::Event(Event::Body(geometry)) => {
                     if let Some(document) = &mut self.document {
@@ -389,7 +453,7 @@ impl App {
                             let items = std::mem::take(&mut self.measurement.items);
                             self.measure(items); // some of it may have been missing
                         }
-                        _ => self.show(path, model),
+                        _ => self.show(path, model, stamp),
                     }
                     self.find_edges();
                 }
@@ -405,16 +469,30 @@ impl App {
         }
     }
 
-    fn show(&mut self, path: PathBuf, model: Model) {
+    fn show(&mut self, path: PathBuf, mut model: Model, stamp: Option<Stamp>) {
         self.settings.opened(&path);
+        let section = self.section;
         self.cut(None);
-        self.document = Some(Document::new(path, model));
+        let before = self.document.take().filter(|d| d.path == path);
+        if let Some(before) = &before {
+            // Somebody said what the numbers in this STL file mean, and that is still so. A STEP file says it itself.
+            if model.structure.mesh {
+                let _ = model.structure.set_units(Some(&before.model.structure.file.unit).filter(|u| !u.is_empty()).map(String::as_str));
+            }
+        } else {
+            self.camera = home(self.display.up);
+            self.touched = false;
+        }
+        let again = before.is_some();
+        self.document = Some(Document { stamp, again, ..Document::new(path, model) });
         self.selection.clear();
         self.measurement = Measurement::default();
         self.reveal = None;
-        self.camera = home(self.display.up);
-        self.touched = false;
+        self.looking = None;
         self.fitted = None;
+        if again {
+            self.cut(section);
+        }
         self.new_texts = true;
         self.refresh();
     }
@@ -707,7 +785,7 @@ impl App {
     pub fn follow(&mut self) {
         let Some(document) = &self.document else { return };
         // Moving around before there is anything to see would leave the camera far too close.
-        self.touched &= document.model.geometry.iter().any(Option::is_some);
+        self.touched &= document.again || document.model.geometry.iter().any(Option::is_some);
         let now = Some((document.revision, self.place, self.scale, self.camera.axes));
         if !self.touched && self.fitted != now {
             self.fitted = now;
@@ -732,8 +810,8 @@ impl App {
     pub fn view(&self) -> View {
         let [_, _, width, height] = self.place;
         let floor = self.document.as_ref().filter(|_| self.display.floor).and_then(|d| floor(d.extent()?, self.display.up));
-        let edges = self.display.edges && (self.display.stl_edges || self.document.as_ref().is_none_or(|d| !d.model.structure.mesh));
-        View { camera: self.camera, width, height, style: self.display.style, edges, background: BACKGROUND, scale: self.scale, floor, section: self.section }
+        let edges = self.display.edges && (self.settings.stl_edges || self.document.as_ref().is_none_or(|d| !d.model.structure.mesh));
+        View { camera: self.camera, width, height, style: self.display.style, edges, palette: self.theme.palette(), scale: self.scale, floor, section: self.section }
     }
 
     pub fn length(&self, mm: f64) -> String {
@@ -758,8 +836,6 @@ impl App {
     }
 }
 
-/// How bright each color is, as light and not as stored.
-pub const BACKGROUND: [f32; 3] = [0.105, 0.112, 0.125];
 
 /// What the bar at the bottom needs, in points.
 const BAR: f64 = 54.;
@@ -899,7 +975,7 @@ pub mod tests {
         let mut app = opened_mesh("block", 1.);
         let edges = |a: &App| a.document.as_ref().unwrap().scene.geometry(0).unwrap().edges().len();
         assert!(app.loading.is_none() && edges(&app) == 0 && !app.view().edges);
-        app.display.stl_edges = true;
+        app.settings.stl_edges = true;
         app.find_edges();
         assert_eq!(app.progress().as_deref(), Some("Looking for edges and holes"));
         app.set_units("cm"); // must not be lost
@@ -911,7 +987,7 @@ pub mod tests {
         assert_eq!((model.structure.file.unit.as_str(), model.summary.defects.as_ref().map(|d| d.closed())), ("cm", Some(true)));
         app.find_edges();
         assert!(app.loading.is_none(), "once is enough");
-        app.display.stl_edges = false;
+        app.settings.stl_edges = false;
         assert!(!app.view().edges);
 
         // The next file, with the option on from the start.
@@ -924,7 +1000,7 @@ pub mod tests {
 
     fn app_with_edges() -> App {
         let mut app = app();
-        app.display.stl_edges = true;
+        app.settings.stl_edges = true;
         app
     }
 
@@ -948,6 +1024,63 @@ pub mod tests {
         until(&mut app, |a| a.progress().is_none());
         assert!(app.error.as_ref().unwrap().contains("cannot write"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Somebody works on a part, and saves it again and again.
+    #[test]
+    fn a_file_that_was_saved_again_is_noticed_and_keeps_the_view() {
+        let folder = std::env::temp_dir().join(format!("skimview reload {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("part.stl");
+        let save = |scale: f64| std::fs::write(&file, stl::write(&opened_mesh("block", scale).document.unwrap().model, None).unwrap()).unwrap();
+        let size = |a: &App| a.document.as_ref().unwrap().size().map(|(low, high, _)| (high - low).round().to_array()).unwrap();
+        let looks = |app: &mut App| {
+            app.look_for_changes();
+            until(app, |a| a.looking.is_none());
+            app.document.as_ref().unwrap().changed
+        };
+        save(1.);
+        let mut app = app();
+        app.open(file.clone());
+        until(&mut app, |a| a.document.is_some() && a.loading.is_none());
+        assert!(!looks(&mut app), "nothing has happened yet");
+        app.set_units("cm");
+        app.follow();
+        app.cut(app.new_section());
+        app.camera.orbit(30., 10., DVec3::ZERO, Up::Z);
+        app.touched = true;
+        app.select(vec![Id::Body(0)]);
+        let (camera, section) = (app.camera, app.section);
+
+        save(2.);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        assert!(looks(&mut app));
+        assert_eq!(size(&app), [100., 200., 300.], "only when asked");
+        app.reload();
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!((size(&app), app.camera, app.section), ([200., 400., 600.], camera, section));
+        assert!(app.touched && app.selection.is_empty() && !looks(&mut app));
+
+        // A file that is gone cannot be opened again, and what is there stays.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!looks(&mut app));
+        app.reload();
+        until(&mut app, |a| a.loading.is_none());
+        assert!(app.error.take().is_some() && size(&app) == [200., 400., 600.]);
+
+        // Body by body, the camera must not move either. Another file starts from the beginning.
+        let block = model("block");
+        for (name, stays) in [("a", false), ("a", true), ("b", false)] {
+            let sender = opening(&mut app, name);
+            sender.send(Ok(Event::Structure(block.structure.clone()))).unwrap();
+            until(&mut app, |a| a.loading.as_ref().unwrap().arrived);
+            assert_eq!(app.camera.axes == camera.axes, stays, "{name}");
+            (app.camera, app.touched) = (camera, true);
+            sender.send(Ok(Event::Body(block.geometry[0].clone().unwrap()))).unwrap();
+            sender.send(Err(Ok(block.clone()))).unwrap();
+            until(&mut app, |a| a.loading.is_none());
+            app.camera = camera;
+        }
     }
 
     #[test]

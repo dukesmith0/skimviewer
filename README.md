@@ -23,6 +23,35 @@
 
 There is no release yet. Until then, [build it yourself](#build-it-yourself). It is made for Windows 10 (22H2) and 11, 64 bit, and was tested on Windows 11.
 
+## Mouse and keyboard
+
+| Mouse | |
+|---|---|
+| `Left drag` | Rotate |
+| `Middle drag, Shift + drag` | Pan |
+| `Wheel` | Zoom in and out where the pointer is |
+| `Click` | Select a face, an edge or a body |
+| `Ctrl + click` | Select more, or less |
+| `Shift + click` | While measuring: exactly this point |
+| `Right click` | Hide, isolate and fit |
+
+| Keyboard | |
+|---|---|
+| `Ctrl+O` | Open a file |
+| `← →` | Previous and next file in the folder |
+| `F5` | Reload the file, and keep looking at the same place |
+| `Ctrl+C` | Copy the picture, or the text that is selected |
+| `4` | Home view |
+| `F` | Fit everything into the view |
+| `M` | Measure |
+| `Shift+T` | Solid or transparent |
+| `Ctrl+Plus, Ctrl+Minus` | Larger and smaller text and buttons |
+| `Ctrl+0` | Normal size of text and buttons |
+| `F1` | This list |
+| `Esc` | Put the tool away, or close the window |
+
+Preferences can let the middle button rotate instead of the left one, and turn the direction of the wheel around.
+
 ## Command line
 
 ```

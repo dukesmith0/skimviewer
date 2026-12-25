@@ -159,6 +159,9 @@ mod tests {
             "render a.step -o a.png --section 0,0,0,5",
             "render a.step -o a.png --section 0,0,1,nan",
             "render a.step -o a.png --section z,5",
+            "render a.step -o a.png --background +12345",
+            "render a.step -o a.png --background FFF",
+            "render a.step -o a.png --background red",
             "measure a.step",
             "measure a.step b1.v3",
             "measure a.step b1 b2 b3",
@@ -170,7 +173,7 @@ mod tests {
             let error = Cli::try_parse_from(["skimview"].into_iter().chain(bad.split(' '))).err().expect(bad);
             assert_eq!(error.exit_code(), 2, "{bad}");
         }
-        for good in ["render a.step -o a.png --camera -30,20 --hide b3,b4 --section -1,0,0,-5", "render a.step -o a.png --camera 1,2,3,4,5,6", "measure a.stl -3,0,0 b1 --units mm"] {
+        for good in ["render a.step -o a.png --camera -30,20 --hide b3,b4 --section -1,0,0,-5", "render a.step -o a.png --camera 1,2,3,4,5,6 --background #10a0FF", "measure a.stl -3,0,0 b1 --units mm"] {
             assert!(Cli::try_parse_from(["skimview"].into_iter().chain(good.split(' '))).is_ok(), "{good}");
         }
     }

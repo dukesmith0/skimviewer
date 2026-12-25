@@ -209,6 +209,16 @@ pub struct Render {
     #[arg(long)]
     #[serde(default)]
     pub stl_edges: bool,
+    /// The color behind the model, such as FFFFFF. The default is E9EBED
+    #[arg(long, value_name = "RRGGBB", value_parser = |text: &str| hex(text).map(|_| text.to_string()))]
+    pub background: Option<String>,
+}
+
+pub fn hex(text: &str) -> Result<[u8; 3], String> {
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    let number = Some(digits).filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|d| u32::from_str_radix(d, 16).ok());
+    let [_, r, g, b] = number.ok_or("The background is a color of six digits, such as FFFFFF")?.to_be_bytes();
+    Ok([r, g, b])
 }
 
 /// Two or six of them.

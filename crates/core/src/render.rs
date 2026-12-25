@@ -22,8 +22,10 @@ type Result<T> = windows::core::Result<T>;
 
 /// Four samples per pixel: the most that every Direct3D 11 device supports for all formats used here.
 const SAMPLES: u32 = 4;
-/// Parts without a color in the file.
-const PLAIN: u32 = 0xffc4_beb8;
+/// Parts without a color in the file. Clear in front of the light and the dark background.
+const PLAIN: u32 = 0xffa4_9f9a;
+/// More lines around the selected faces than this would keep the graphics card busy, because it looks for each one.
+const MOST_OUTLINES: usize = 500;
 
 macro_rules! shader {
     ($name:literal) => {
@@ -59,12 +61,35 @@ pub struct View {
     pub height: u32,
     pub style: Style,
     pub edges: bool,
-    /// Linear red, green and blue.
-    pub background: [f32; 3],
+    pub palette: Palette,
     /// Pixels per point: 1 for images, more on high-resolution screens.
     pub scale: f32,
     pub floor: Option<Floor>,
     pub section: Option<Section>,
+}
+
+/// The colors of what is not part of the model, as linear red, green and blue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub background: [f32; 3],
+    /// What is selected.
+    pub accent: [f32; 3],
+    pub grid: [f32; 3],
+    pub edge: [f32; 3],
+}
+
+/// Of pictures that nobody's theme may change, so that they can be repeated.
+impl Default for Palette {
+    fn default() -> Self {
+        Self { background: linear(BACKGROUND), accent: [1., 0.36, 0.], grid: linear([0xD3, 0xD7, 0xDA]), edge: [0.004, 0.005, 0.007] }
+    }
+}
+
+/// Red, green and blue as they are written in files and on the screen.
+pub const BACKGROUND: [u8; 3] = [0xE9, 0xEB, 0xED];
+
+pub fn linear(color: [u8; 3]) -> [f32; 3] {
+    color.map(|c| f32::from(c) / 255.).map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
 }
 
 /// A grid of lines under the model.
@@ -148,6 +173,9 @@ struct Frame {
     floor: [[f32; 4]; 2],
     /// Normal and offset of the section, relative to the scene's center.
     cut: [f32; 4],
+    accent: [f32; 4],
+    grid: [f32; 4],
+    edge: [f32; 4],
 }
 
 /// Covers one body's cut.
@@ -771,6 +799,17 @@ impl Renderer {
                 Id::Cut(..) => 0,
             };
         }
+        // So that a selected face can also be told by the lines around it, and not only by its color.
+        let around = |id: &Id| {
+            let &Id::Face(b, f) = id else { return None };
+            let g = scene.geometry(b)?;
+            let face = g.faces().get(f as usize)?;
+            Some(g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().map(move |e| [b, e | 1 << 30]))
+        };
+        for outline in scene.show.highlighted.iter().filter_map(around).flatten().take(MOST_OUTLINES) {
+            state[outline[0] as usize] |= 4;
+            highlights.push(outline);
+        }
         let mut data = vec![GpuInstance::zeroed(); scene.instances.len()];
         for (i, (instance, out)) in scene.instances.iter().zip(&mut data).enumerate() {
             let (Some(body), Some(geometry)) = (&scene.loaded[instance.body], &scene.geometry[instance.body]) else { continue };
@@ -942,7 +981,7 @@ impl Renderer {
         let prepared = scene.prepared.as_ref().expect("prepared above");
         let targets = self.targets.as_ref().expect("made above");
         let c = &self.context;
-        let [r, g, b] = view.background;
+        let [r, g, b] = view.palette.background;
         let transparent = view.style == Style::Transparent;
         let color = [Some(targets.color.view.clone())];
         // SAFETY: all objects bound here belong to this device and live until the end of the call.
@@ -988,7 +1027,7 @@ impl Renderer {
                 c.Draw(3, 0);
                 c.PSSetShaderResources(0, Some(&[None, None]));
             }
-            if view.edges || scene.show.highlighted.iter().any(|id| matches!(id, Id::Edge(..))) {
+            if view.edges || !scene.show.highlighted.is_empty() {
                 self.set_frame(prepared, scene, view, u32::from(!view.edges));
                 c.OMSetRenderTargets(Some(&color), &targets.depth);
                 c.OMSetDepthStencilState(&self.depth_read, 0);
@@ -1109,6 +1148,7 @@ impl Renderer {
     /// `ghost` is what the section cuts away.
     unsafe fn set_frame_of(&self, prepared: &Prepared, scene: &Scene, view: &View, pass: u32, ghost: bool) {
         let side = if ghost { -1. } else { 1. };
+        let solid = |[r, g, b]: [f32; 3]| [r, g, b, 1.];
         let camera = &view.camera;
         let pixels_per_mm = f64::from(view.height) / camera.height;
         let (near, far) = camera.depths(prepared.balls.iter().copied(), view.aspect());
@@ -1130,6 +1170,9 @@ impl Renderer {
                 let (normal, offset) = prepared.cut(&s);
                 (normal * side).extend(offset * side).as_vec4().to_array()
             }),
+            accent: solid(view.palette.accent),
+            grid: solid(view.palette.grid),
+            edge: solid(view.palette.edge),
             floor: view.floor.map_or([[0.; 4]; 2], |f| floor_lines(&f, view).map(|line| line.map(|v| v as f32))),
         };
         // SAFETY: the buffer is exactly one `Frame` long.

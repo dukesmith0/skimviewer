@@ -186,6 +186,7 @@ fn mistakes_are_explained_and_do_not_end_the_conversation() {
         (json!({"file": "block.skim", "camera": [1, 91]}), "-90 to 90"),
         (json!({"file": "block.skim", "zoom": -1}), "from 0.01"),
         (json!({"file": "block.skim", "style": "wood"}), "solid or transparent"),
+        (json!({"file": "block.skim", "background": "white"}), "a color of six digits"),
         (json!({"file": "block.skim", "section": [0, 0, 0, 5]}), "cannot all be 0"),
         (json!({"file": "block.skim", "section": [0, 0, 1, -15]}), "from -15 to 15 mm"),
     ] {
@@ -318,7 +319,7 @@ fn the_command_line_gives_the_same_answers() {
         (json!({"file": "block.skim", "item": "b1.e1", "value": "length", "min": 1}), vec!["check", "block.skim", "b1.e1", "--value", "length", "--min", "1"]),
         (json!({"file": "nested_boxes.skim", "plane": [0, 0, 1, 0], "limit": 2}), vec!["section", "nested_boxes.skim", "0,0,1,0", "--limit", "2"]),
         (json!({"old": "block.skim", "new": "inch_block.skim"}), vec!["diff", "block.skim", "inch_block.skim"]),
-        (json!({"file": "block.skim", "camera": [-30, 20], "size": [64, 48], "labels": "faces"}), vec!["render", "block.skim", "--camera", "-30,20", "--size", "64x48", "--labels", "faces", "-o", picture]),
+        (json!({"file": "block.skim", "camera": [-30, 20], "size": [64, 48], "labels": "faces", "background": "#10A0FF"}), vec!["render", "block.skim", "--camera", "-30,20", "--size", "64x48", "--labels", "faces", "--background", "10a0ff", "-o", picture]),
     ];
     let run = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_skimview")).args(words).arg("--json").current_dir(fixtures()).env("SKIMVIEW_SOFTWARE", "1").output().unwrap();
     let answers: Vec<_> = std::thread::scope(|all| {

@@ -181,30 +181,30 @@ Quiet and minimal, light and dark.
 
 ### Menus
 
-From an audit that the owner asked for on 2026-12-24. "New" is built in Step 6c, and the switches for Windows in Step 7. An icon at the end of the bar hides the sidebar.
+From an audit that the owner asked for on 2026-12-24. All of it is built, except the switches for Windows, which come in Step 7. An icon at the end of the bar hides the sidebar.
 
 | File | |
 |---|---|
-| Open… `Ctrl+O`, Open recent | With "Clear this list" at the end of the recent files (new). Drag and drop also opens a file |
-| Previous file `←`, Next file `→` | New as entries. The keys exist, but nobody can discover them |
-| Reload `F5` | New. While someone works on a part, they save it again and again. When the file on disk changes, a note offers to reload, and the camera stays |
-| Export: STL…, this body as STL…, PNG… | One submenu (new) |
-| Copy picture `Ctrl+C` | New. Pasting into a mail or a chat is what most exported pictures are for |
-| Show in Explorer, Exit | The first one is new |
+| Open… `Ctrl+O`, Open recent | With "Clear this list" at the end of the recent files. Drag and drop also opens a file |
+| Previous file `←`, Next file `→` | Entries for keys that nobody would discover |
+| Reload `F5` | While someone works on a part, they save it again and again. When the file on disk has changed, a note offers to reload. The camera, the section and the unit of an STL stay |
+| Export: STL…, this body as STL…, PNG… | One submenu |
+| Copy picture `Ctrl+C` | Pasting into a mail or a chat is what most exported pictures are for |
+| Show in Explorer, Exit | |
 
 | Preferences | Only what stays the same from file to file |
 |---|---|
-| Theme: System, Light, Dark | New |
+| Theme: System, Light, Dark | |
 | Mouse buttons, scroll direction | |
 | Find edges and holes in STL files | Off. Only here, because it is about speed and not about looks |
 | Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | Step 7. The same switches as in the installer, see section 10 |
 | Cache: size, clear | |
 
-The copy of the Display menu leaves Preferences. "Always start like this" and "Forget that" move into Display, below what they refer to.
+What is in Display is not repeated in Preferences. "Always start like this" and "Start with the defaults" are at the end of Display, below what they refer to.
 
-| Help (new) | |
+| Help | |
 |---|---|
-| Mouse and keyboard `F1` | Ten keys and four mouse actions exist, and only some tooltips tell about them |
+| Mouse and keyboard `F1` | The same list as in the README. A test compares the two |
 | Connect an AI assistant… | One sentence to give to the assistant, with a Copy button: "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai" |
 | Licenses | **Required.** OCCT and LibRaw are LGPL, so people must be able to find the notices |
 | About SkimViewer | Logo and version. The project's address is text to copy, because the app never goes online |
@@ -223,12 +223,12 @@ The copy of the Display menu leaves Preferences. "Always start like this" and "F
 - STL shows only what it has: triangle count, size, envelope, and whether it is watertight, once its holes were looked for
 
 **Bottom bar:**
-- Pointer, with an up-arrow menu: Select (drag to rotate), Pan (Shift + drag), Zoom to box, Settings
+- Pointer, with an up-arrow menu: Select (drag to rotate), Pan (Shift + drag), Zoom to box
 - Measure
 - in/mm switch, one click, updates every number on screen
-- The tools are icons, not words: a pointer, a hand for Pan, a dashed box for Zoom to box, and a ruler for Measure. All are drawn as lines in one style, in the color of the text, and the button shows the tool that is active. The name and the key appear under the mouse. Views, Section and Display at the top right become icons in the same style: a cube, a cube with a cut, and an eye (the owner, 2026-12-24, built in Step 6c)
+- The tools are icons, not words: a pointer, a hand for Pan, a dashed box for Zoom to box, and a ruler for Measure. All are drawn as lines in one style, in the color of the text, and the button shows the tool that is active. The name and the key appear under the mouse. Views, Section and Display at the top right are icons in the same style: a cube, a cube with a cut, and an eye (the owner, 2026-12-24)
 
-**Keys:** Left and Right open the previous and next model in the same folder. Esc cancels the current tool, then closes the window. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
+**Keys:** the list is in the README and in the Help menu. Buttons, menus and the visible rows of the tree can be reached with Tab, and a thick line in the accent color shows where the keyboard is. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
 **Views:** Home (`4`), Fit (`F`), clickable cube with faces, edges and corners, "Keep cube" toggle.
 
@@ -238,7 +238,7 @@ The copy of the Display menu leaves Preferences. "Always start like this" and "F
 
 ### Icons and themes
 
-Decided by the owner on 2026-12-24. Built in Step 6c.
+Decided by the owner on 2026-12-24.
 
 **Icons.** The files are in `assets/skimviewer-icons`, with a README.md to read first. `index.html` and `preview/` are only for browsing: never ship them.
 
@@ -475,13 +475,9 @@ For development, conda-forge has a prebuilt Windows `occt` 8.0.2 package (`novtk
 
 The finished steps are in `docs/HANDOFF.md`, and their plans in `docs/superpowers/plans`.
 
-**Step 6c. Icons, light and dark themes, menus**, as described in section 5. Last, a review with the skill `ui-ux-pro-max:ui-ux-pro-max`.
-
-- Fast tests: contrast of every text token against panel and control in both themes, and a check that no color literals exist outside the theme file
-- Visual tests: screenshot both themes with the sidebar open, a face selected, a measurement showing and a section active. Use a dark part, a white part and a teal part. Look at every image
-- With the installer (Step 7): build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
-
 **Step 7. Installer, file types, README, GitHub release build**, as described in section 10. The release stays a draft.
+
+- Build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
 
 **After Step 7. Comparison with other programs**, asked for by the owner, who wants our own work finished first. F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture and by the picture itself, Ottogeo by right answers, tokens and time.
 Done when: `docs/BENCHMARKS.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
@@ -604,6 +600,12 @@ What is not said above. The first table is the owner's, the others were decided 
 | Labels that do not fit are left out and counted, never drawn over each other | An AI would read the wrong one |
 | In the app, Shift+T changes between solid and transparent. Esc first leaves a tool, then closes the window | The keys were given, not the details |
 | Nothing lights up under the mouse before a click | It would need a new picture for every mouse move. Can be added |
+| Parts without a color are `#9A9FA4` | A neutral grey that shows clearly on both viewports. For the owner to look at |
+| What is selected also gets thicker lines around it, at most 500 of them | It must not depend on color alone. The graphics card looks for each line, so more would keep it busy |
+| Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved in another program has to come back first. Nothing runs while the window is idle, and a slow network drive does not stop it |
+| Reference pictures of the tests keep a white background | They were compared with other programs' pictures. The new default has a test of its own |
+| Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of all text and buttons, not of the model | egui brings it along, and it helps whoever finds 13 point text too small. It is not remembered |
+| Screen readers are not supported | It needs another library (`accesskit_winit`). Names and roles are there already |
 | Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture |
 
 ### Measuring

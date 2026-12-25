@@ -8,13 +8,13 @@ use common::{mesh, model, placed, without_face};
 use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
-use skimview_core::render::{self, CAP, Colors, Floor, Image, Renderer, Scene, Show, Style, View};
+use skimview_core::render::{self, CAP, Colors, Floor, Image, Palette, Renderer, Scene, Show, Style, View};
 use skimview_core::section::Section;
 use skimview_core::shot::{Labels, Shot, sheet, take};
 use std::path::{Path, PathBuf};
 
 fn shot(view: &str) -> Shot {
-    Shot { camera: Camera::named(view).unwrap(), width: 400, height: 400, ..Default::default() }
+    Shot { camera: Camera::named(view).unwrap(), width: 400, height: 400, background: [255; 3], ..Default::default() }
 }
 
 /// Software drawing, so that the result does not depend on the graphics card.
@@ -40,7 +40,11 @@ fn drawn(model: &Model, view: &View, show: impl FnOnce(&mut Show)) -> Image {
 fn view(name: &str, model: &Model) -> View {
     let mut camera = Camera::named(name).unwrap();
     camera.fit(Scene::of(model).points(&[]), 1.);
-    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, background: [1.; 3], scale: 1., floor: None, section: None }
+    View { camera, width: 400, height: 400, style: Style::Solid, edges: true, palette: white(), scale: 1., floor: None, section: None }
+}
+
+fn white() -> Palette {
+    Palette { background: [1.; 3], ..Default::default() }
 }
 
 /// Any shade of it: a face turned away from the light is much darker.
@@ -178,6 +182,56 @@ fn a_scene_can_move_to_another_graphics_device() {
         renderer.image().unwrap()
     });
     assert_eq!(a.rgba, b.rgba);
+}
+
+#[test]
+fn colors_come_from_the_palette() {
+    let corner = |image: &Image| [image.rgba[0], image.rgba[1], image.rgba[2]];
+    let at = |background| Shot { background, ..shot("iso") };
+    for color in [render::BACKGROUND, [0x14, 0x15, 0x17], [255, 0, 7]] {
+        assert_eq!(corner(&picture("block", &at(color)).0), color);
+    }
+    assert_eq!(corner(&picture("block", &Shot { width: 400, height: 400, ..Default::default() }).0), render::BACKGROUND);
+    let teal = |image: &Image| pixels(image).filter(|(_, _, [r, g, b])| *g > 80 && g.abs_diff(*b) < 20 && g.saturating_sub(*r) > 60).count();
+    let block = model("block");
+    let palette = Palette { accent: render::linear([0x3C, 0xC8, 0xC4]), ..white() };
+    let [before, after] = [vec![], vec![Id::Body(0)]].map(|ids| drawn(&block, &View { palette, ..view("iso", &block) }, |show| show.highlighted = ids));
+    assert!(teal(&before) == 0 && teal(&after) > 1000, "{} and {}", teal(&before), teal(&after));
+}
+
+/// Not everybody can tell the colors apart.
+#[test]
+fn a_selection_also_has_thicker_lines() {
+    let block = model("block");
+    let palette = Palette { accent: render::linear([0x9A, 0x9F, 0xA4]), ..white() }; // the color of the block itself
+    let dark = |ids: Vec<Id>| pixels(&drawn(&block, &View { palette, ..view("iso", &block) }, |show| show.highlighted = ids)).filter(|p| p.2.iter().all(|c| *c < 40)).count();
+    let none = dark(vec![]);
+    let faces: Vec<usize> = (0..6).map(|f| dark(vec![Id::Face(0, f)])).collect();
+    assert!(faces.iter().filter(|f| **f as f64 > 1.3 * none as f64).count() >= 3, "{faces:?} instead of {none}");
+    assert!(dark(vec![Id::Body(0)]) as f64 > 1.8 * none as f64, "{} instead of {none}", dark(vec![Id::Body(0)]));
+}
+
+/// Lines are a little longer than their edges, so that corners are closed. The depth has to go on in the same way, or
+/// the face beside the line hides a part of it.
+#[test]
+fn lines_have_no_gaps() {
+    let block = model("block");
+    let edges: Vec<(DVec3, DVec3)> = Scene::of(&block).geometry(0).unwrap().edges().iter().map(|e| (e.start.into(), e.end.into())).collect();
+    for (azimuth, elevation) in [(-45., 35.), (30., 20.), (30., 60.)] {
+        let mut view = View { width: 800, height: 800, scale: 2., ..view("iso", &block) };
+        view.camera.axes = Camera::angles(azimuth, elevation).axes;
+        let image = drawn(&block, &view, |show| show.highlighted = vec![Id::Body(0)]);
+        let dark = |p: DVec3| {
+            let at = view.camera.pixel(p, 800, 800);
+            image.rgba[(at.y as usize * 800 + at.x as usize) * 4..][..3].iter().all(|c| *c < 60)
+        };
+        // Those that meet at the corner nearest to the viewer. The block hides half of a line at its outline.
+        let toward = |p: &DVec3| p.dot(view.camera.axes.z_axis);
+        let nearest = edges.iter().flat_map(|e| [e.0, e.1]).max_by(|a, b| toward(a).total_cmp(&toward(b))).unwrap();
+        let there: Vec<_> = edges.iter().filter(|e| [e.0, e.1].iter().any(|p| p.distance(nearest) < 1e-6)).collect();
+        let shown: Vec<usize> = there.iter().map(|&&(a, b)| (0..=200).filter(|i| dark(a.lerp(b, f64::from(*i) / 200.))).count()).collect();
+        assert_eq!(shown, [201; 3], "from {azimuth}, {elevation}");
+    }
 }
 
 #[test]

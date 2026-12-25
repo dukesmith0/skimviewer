@@ -15,6 +15,7 @@ cbuffer Frame : register(b0) {
     float2 unused;
     float4 floor_lines[2];         // cell at the top left pixel, cells per pixel right and down, cells until it has faded
     float4 cut;                    // what is above this plane is cut away: its normal, and its distance from the scene's center
+    float4 accent, grid, edge;     // colors
 };
 
 struct Instance {
@@ -28,7 +29,7 @@ struct Instance {
 };
 
 StructuredBuffer<Instance> instances : register(t0);
-StructuredBuffer<uint2> highlights : register(t1);   // instance ID, and face or (top bit set) edge
+StructuredBuffer<uint2> highlights : register(t1);   // instance ID, and face, or edge (top bit), or edge of such a face (second bit)
 StructuredBuffer<uint> face_colors : register(t2);   // 0: use the instance's color
 StructuredBuffer<float3> edge_points : register(t3);
 StructuredBuffer<uint2> segments : register(t4);     // first of its two points, and edge
@@ -40,7 +41,6 @@ struct Cap {                       // a rectangle that covers a body's cut
 };
 StructuredBuffer<Cap> caps : register(t0);
 
-static const float3 highlight_color = float3(1.0, 0.36, 0.0);
 static const float outside = 2;                      // a place that is never drawn
 
 float3 to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow(abs(c + 0.055) / 1.055, 2.4); }
@@ -77,7 +77,7 @@ Surface surface_vs(float3 position : POSITION, float3 normal : NORMAL, uint face
     uint own = (i.state & 8) ? 0 : face_colors[i.first_face + face];
     float4 color = unpack(own ? own : i.color);
     bool highlighted = (i.state & 1) || ((i.state & 2) && listed(i.id, face));
-    o.color = highlighted ? float4(highlight_color, 1) : float4(to_linear(color.rgb), color.a);
+    o.color = highlighted ? accent : float4(to_linear(color.rgb), color.a);
     o.id = uint2(i.id, face) + 1;
     if ((pass_kind == 1 && !highlighted) || (pass_kind == 2 && highlighted)) o.position = float4(outside, outside, outside, 1);
     return o;
@@ -135,7 +135,7 @@ float4 floor_ps(float4 at : SV_Position) : SV_Target {
     float2 cells_per_pixel = max(float2(length(floor_lines[0].yz), length(floor_lines[1].yz)), 1e-9);
     float2 near_line = saturate(1.2 - abs(frac(cell + 0.5) - 0.5) / cells_per_pixel) * saturate(1.5 - 4 * cells_per_pixel);
     float fade = floor_lines[0].w > 0 ? saturate(1 - length(cell) / floor_lines[0].w) : 0;
-    return float4(0.3, 0.32, 0.36, 0.5 * max(near_line.x, near_line.y) * fade);
+    return float4(grid.rgb, max(near_line.x, near_line.y) * fade);
 }
 
 // What is inside a body: the line of sight from there into the kept half crosses its surface an odd number of times.
@@ -167,7 +167,7 @@ CapPoint cap_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     uint corner = corners[v];
     CapPoint o;
     o.position = mul(clip, float4(c.corner + c.across * (corner & 1) + c.up * (corner >> 1), 1));
-    o.color = c.highlighted ? highlight_color : to_linear(unpack(c.color).rgb);
+    o.color = c.highlighted ? accent.rgb : to_linear(unpack(c.color).rgb);
     o.id = c.id;
     return o;
 }
@@ -206,16 +206,23 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     along = size > 1e-6 ? along / size : float2(1, 0);
     float2 across = float2(-along.y, along.x);
     float4 at = (corner & 1) ? b : a;
-    bool highlighted = (i.state & 4) && listed(i.id, segment.y | 0x80000000);
+    bool chosen = (i.state & 4) && listed(i.id, segment.y | 0x80000000);
+    bool outline = (i.state & 1) || ((i.state & 4) && listed(i.id, segment.y | 0x40000000));
+    bool highlighted = chosen || outline;
     float width = highlighted ? edge_width * 2.5 : edge_width;
-    at.xy += (across * ((corner & 2) ? 1 : -1) + along * ((corner & 1) ? 1 : -1)) * width / pixels;
+    float end = (corner & 1) ? 1 : -1;
+    at.xy += (across * ((corner & 2) ? 1 : -1) + along * end) * width / pixels;
+    // The longer end goes on into the depth, or its own face would hide it. But not as far as an edge that is seen
+    // almost end-on, because that would reach through what is in front.
+    float most = 30 * edge_bias * width / edge_width;
+    at.z += end * clamp((b.z - a.z) * width / max(size, 1e-6), -most, most);
     at.z = max(at.z - edge_bias * (highlighted ? 2 : 1), 0);
     Line o;
     o.position = at;
     o.kept = kept((corner & 1) ? to : from);
     // Edges of parts only a few pixels across would cover them completely.
     float fade = saturate((i.size * pixels_per_mm - 8) / 40);
-    o.color = highlighted ? float4(highlight_color, 1) : float4(0.004, 0.005, 0.007, edge_strength * fade);
+    o.color = chosen ? accent : float4(edge.rgb, (outline ? 1 : edge_strength) * fade);
     if (o.color.a <= 0 || (pass_kind == 1 && !highlighted)) o.position = float4(outside, outside, outside, 1);
     return o;
 }

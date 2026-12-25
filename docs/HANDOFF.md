@@ -8,8 +8,8 @@ Where the work is and what comes next, for a session with no other context. `CLA
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer\skimviewer`. It was one level higher until 2026-12-24. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
-| `main` | Steps 0 to 6b, the audit's fixes and `skimview open`, all checks passed. Pushed |
-| Prepared | The branch `steps-6b-6c-7`, one commit, only on this PC: first code for the theme colors, the installer and the license list. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its documents are out of date |
+| `main` | Steps 0 to 6c, all checks passed. Pushed |
+| Prepared | The branch `steps-6b-6c-7`, one commit, only on this PC: first code for the installer and the license list. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its documents are out of date |
 | GitHub | https://github.com/dukesmith0/skimviewer. Both repositories are private. Only the owner makes them public |
 | Running in the background | Nothing |
 
@@ -28,15 +28,15 @@ Where the work is and what comes next, for a session with no other context. `CLA
 | 6a. Analysis in the CLI and MCP | done. An AI got all 20 questions right for each tool, in all 21 sessions |
 | 6b. Explorer thumbnails | done. Switched on with `just thumbnails on`, later by the installer |
 | Audit, two repositories, `skimview open` | done |
-| **6c. Icons, light and dark themes, menus** | **next** |
-| 7. Installer, file types, README, draft release | |
+| 6c. Icons, light and dark themes, menus | done |
+| **7. Installer, file types, README, draft release** | **next** |
 | Comparison with F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files | last of all, as the owner decided |
 
 All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed values, and every picture was looked at.
 
 ## Next action
 
-**Step 6c** on a new branch `step-6c-looks`, by its plan `docs/superpowers/plans/2026-12-24-step-6c-icons-and-themes.md` and section 5 of `DESIGN.md`.
+**Step 7** on a new branch `step-7-release`, by its plan `docs/superpowers/plans/2026-12-24-step-7-release.md` and section 10 of `DESIGN.md`.
 
 ## Needed for what comes
 
@@ -48,6 +48,8 @@ All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed va
 
 - The connection to Codex with somebody signed in, and to Claude Desktop
 - Our thumbnails for real `.stl` files in Explorer. PowerToys comes first on this PC until SkimViewer can be the default program (Step 7). With a made-up ending they work through Windows
+- "Copy picture" pasted into another program. A test sees the picture leave the app, but not arrive, because it would replace what the owner has on the clipboard
+- The real window at another scale than this screen's 200 %. The pictures of the tests are at 100, 125, 150 and 200 %
 - Thumbnails of files on OneDrive that are not on the PC yet. Windows may download them, as it may for images
 
 ## Ideas, not built
@@ -57,4 +59,4 @@ All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed va
 
 ## Needed from the owner
 
-Nothing now. Section 10 of `DESIGN.md` lists what only the owner can decide, with a suggestion for each.
+Nothing that stops the work. To look at when there is time: the grey `#9A9FA4` of parts without a color, and whether screen readers should be supported, which needs another library (`accesskit_winit`). Section 10 of `DESIGN.md` lists what only the owner can decide, with a suggestion for each.

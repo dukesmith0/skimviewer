@@ -1,7 +1,7 @@
 //! Puts the picture of the model and egui's panels on the screen.
 
 use egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex, textures::TexturesDelta};
-use egui::{ColorImage, TextureId};
+use egui::{Color32, ColorImage, TextureId};
 use skimview_core::render::{PANEL_SHADERS, Renderer, made};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -31,6 +31,8 @@ pub struct Painter {
     textures: HashMap<TextureId, (ColorImage, Option<ID3D11ShaderResourceView>)>,
     /// Not needed any more after the next picture.
     freed: Vec<TextureId>,
+    /// What shines through where no panel and no picture covers a whole pixel.
+    pub behind: Color32,
 }
 
 impl Screen {
@@ -142,6 +144,7 @@ impl Painter {
                 sampler: made(|o| d.CreateSamplerState(&sampler, Some(o)))?,
                 textures: HashMap::new(),
                 freed: Vec::new(),
+                behind: Color32::TRANSPARENT,
             })
         }
     }
@@ -200,7 +203,7 @@ impl Painter {
         // from the buffers made just above them.
         unsafe {
             let view = made(|o| renderer.device.CreateRenderTargetView(target, None, Some(o)))?;
-            c.ClearRenderTargetView(&view, &[0.1, 0.1, 0.11, 1.]);
+            c.ClearRenderTargetView(&view, &self.behind.to_normalized_gamma_f32());
             if let Some((picture, left, top)) = model {
                 c.CopySubresourceRegion(target, 0, left, top, 0, picture, 0, None);
             }

@@ -2,7 +2,7 @@
 //! both call these, so that they give the same answers.
 
 use crate::folders::Folders;
-use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, Render};
+use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, Render, hex};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::check::{self, Limit};
@@ -13,7 +13,7 @@ use skimview_core::load::Kernel;
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
-use skimview_core::render::{Image, Renderer, Scene, Style};
+use skimview_core::render::{BACKGROUND, Image, Renderer, Scene, Style};
 use skimview_core::reply::{ranges, several, shorten};
 use skimview_core::section::{Section, closed};
 use skimview_core::shot::{self, Labels, Shot};
@@ -372,6 +372,7 @@ fn shot(ask: &Render) -> Result<Shot, String> {
         envelope: ask.envelope,
         section: section.transpose()?,
         stl_edges: ask.stl_edges,
+        background: ask.background.as_deref().map_or(Ok(BACKGROUND), hex)?,
         title: "",
     })
 }

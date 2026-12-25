@@ -60,10 +60,19 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **A plane exactly on a face flickers.** Moving it by a millionth of the model's size into the part that stays fixes that
 - **-0 is a trap.** `atan2` turns by 180° for -0, and equal points get different hashes. Adding 0 removes it
 - **A better order for the graphics card's vertex cache can be slower.** meshoptimizer halved the vertex work for `nasa_moon_tycho`, and the picture took 20 % longer, because of its step against overdraw. Measured by a research agent on one STL
+- **A line that is made longer on the screen must also go on into the depth.** Edges are drawn a little too long, so that corners close. The depth stayed as it was, and the face beside a line hid 5 to 36 % of it. Nobody saw the thin gaps until the lines around a selection became thicker (`lines_have_no_gaps` in `visual.rs`)
 
 ## App window (egui 0.38.1)
 
 - **A floating `Area` takes every click in its box, also where it shows nothing.** It starts 600 points wide and only shrinks to its contents if they are left-aligned. Our right-aligned buttons left an invisible strip that reached the middle of the model. Give each panel an area of its own (`view_buttons` in `ui.rs`)
+- **In a menu, switches that are off are invisible.** egui takes the borders away there, and the empty box has the color of the menu. `theme::switches` gives them back
+- **egui shows a button with the focus like one that is held down.** With the same look for both, nobody sees where the keyboard is
+- **On Esc, egui drops the focus before the app sees the key.** `egui_wants_keyboard_input` then says no, and Esc in a number field closed our whole window. Remember the answer of the frame before
+- **One frame after a dialog closes, clicks still go to the dialog.** A test that clicks at once photographs the wrong thing, and does not fail
+- **The end of a panel can lie in the middle of a pixel** (at 150 %, 270 points are 405 pixels, plus the line). What the window was cleared with shines through there: black, so a dark line in the light theme. Clear with the color of the viewport
+- **`(PI * t).sin()` is slightly negative at t = 1, and `powf` of that is NaN.** One icon with such a point made 21 tests of the app fail. `max(0.)` first
+- **winit forgets the theme given to `set_theme` when the settings of Windows change.** Set it again after `ThemeChanged` and when the window gets the focus
+- **`Icon::from_resource` without a size gives the large icon, and Windows shrinks it.** Ask for 16 and 32 points times the scale
 
 ## STL
 

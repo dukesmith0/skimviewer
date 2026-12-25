@@ -3,7 +3,7 @@
 use crate::annotate::{self, Anchor, Pen, Place};
 use crate::camera::{Camera, corners, extent};
 use crate::model::{FACE_FAILED, Id, Model};
-use crate::render::{self, Ids, Image, Renderer, Scene, Show, Style, View};
+use crate::render::{self, BACKGROUND, Ids, Image, Palette, Renderer, Scene, Show, Style, View, linear};
 use crate::reply::{ranges, rounded};
 use crate::section::Section;
 use crate::stl;
@@ -36,6 +36,8 @@ pub struct Shot {
     pub section: Option<Section>,
     /// Draw the edges of an STL file, if they were looked for.
     pub stl_edges: bool,
+    /// Red, green and blue.
+    pub background: [u8; 3],
     /// Written in the corner.
     pub title: &'static str,
 }
@@ -73,6 +75,7 @@ impl Default for Shot {
             envelope: false,
             section: None,
             stl_edges: false,
+            background: BACKGROUND,
             title: "",
         }
     }
@@ -190,7 +193,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     }
     camera.height /= shot.zoom;
     let (camera, settings) = repeatable(camera);
-    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, background: [1.; 3], scale: 1., floor: None, section: shot.section };
+    let view = View { camera, width: shot.width, height: shot.height, style: shot.style, edges: shot.stl_edges || !model.structure.mesh, palette: Palette { background: linear(shot.background), ..Default::default() }, scale: 1., floor: None, section: shot.section };
     let large = shot.width * shot.height > 4096 * 4096; // gigabytes, on the graphics card
     let failed = |e| if large { format!("{}. Try a smaller picture", graphics(e)) } else { graphics(e) };
     renderer.draw(scene, &view).map_err(failed)?;

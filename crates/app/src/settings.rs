@@ -15,8 +15,6 @@ pub struct Display {
     pub style: Style,
     pub colors: Colors,
     pub edges: bool,
-    /// Look for the edges and the holes of an STL file.
-    pub stl_edges: bool,
     pub floor: bool,
     pub up: Up,
     pub inches: bool,
@@ -25,7 +23,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { style: Style::Solid, colors: Colors::Standard, edges: true, stl_edges: false, floor: false, up: Up::Z, inches: false, keep_cube: false }
+        Self { style: Style::Solid, colors: Colors::Standard, edges: true, floor: false, up: Up::Z, inches: false, keep_cube: false }
     }
 }
 
@@ -38,10 +36,17 @@ pub struct Settings {
     pub middle_rotates: bool,
     /// Scrolling up moves closer.
     pub scroll_reversed: bool,
+    /// Look for the edges and the holes of an STL file.
+    pub stl_edges: bool,
+    /// The dark or the light theme, or whichever Windows has.
+    pub dark: Option<bool>,
     pub recent: Vec<PathBuf>,
     /// In this window, the last one at the end.
     #[serde(skip)]
     opened: Vec<PathBuf>,
+    /// The list was cleared here, before those.
+    #[serde(skip)]
+    cleared: bool,
     /// Left, top, width and height in pixels, when not maximized.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -68,10 +73,15 @@ impl Settings {
             display: changed(self.display, start.display, saved.display),
             middle_rotates: changed(self.middle_rotates, start.middle_rotates, saved.middle_rotates),
             scroll_reversed: changed(self.scroll_reversed, start.scroll_reversed, saved.scroll_reversed),
+            stl_edges: changed(self.stl_edges, start.stl_edges, saved.stl_edges),
+            dark: changed(self.dark, start.dark, saved.dark),
             window: self.window,
             maximized: self.maximized,
             ..saved
         };
+        if self.cleared {
+            all.recent.clear();
+        }
         self.opened.iter().for_each(|path| all.opened(path));
         all
     }
@@ -90,6 +100,12 @@ impl Settings {
         if written.is_err() {
             let _ = std::fs::remove_file(new); // the next start just remembers less
         }
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+        self.opened.clear();
+        self.cleared = true;
     }
 
     pub fn opened(&mut self, path: &Path) {
@@ -121,15 +137,19 @@ mod tests {
         let start = Settings { recent: (0..10).map(file).collect(), scroll_reversed: true, ..Default::default() };
         let [mut first, mut second] = [start.clone(), start.clone()];
         first.opened(&file(20));
-        first.middle_rotates = true;
+        (first.middle_rotates, first.dark) = (true, Some(false));
         second.opened(&file(30));
         second.opened(&file(3));
         (second.scroll_reversed, second.maximized) = (false, true);
         let saved = second.after(&start, first.after(&start, start.clone()));
-        assert!(saved.middle_rotates && !saved.scroll_reversed && saved.maximized);
+        assert!(saved.middle_rotates && saved.dark == Some(false) && !saved.scroll_reversed && saved.maximized);
         assert_eq!((saved.recent[..4].to_vec(), saved.recent.len()), (vec![file(3), file(30), file(20), file(0)], MOST_RECENT));
         // Nothing was changed here, so nothing is taken back.
         assert_eq!(start.after(&start, saved.clone()).recent, saved.recent);
+        // Clearing the list also clears what other windows saved, but not what is opened later.
+        second.clear_recent();
+        second.opened(&file(40));
+        assert_eq!(second.after(&start, saved).recent, [file(40)]);
     }
 
     #[test]

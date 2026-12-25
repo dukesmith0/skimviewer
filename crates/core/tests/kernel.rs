@@ -266,7 +266,7 @@ fn cuts(folder: &Path) {
     let pi = std::f64::consts::PI;
     let cache = Cache::new(folder.join("cuts"), LIMIT);
     let open = |name: &str| open_with(&common::kernel(), &cache, &generated(name), false, &mut |_| true).unwrap();
-    let cut = |model: &Model, normal: [f64; 3], offset: f64| cut::report(&|| Ok((common::kernel(), model.exact.clone().unwrap())), model, &Scene::of(model), &Section::new(normal, offset).unwrap(), None, 0..9, &|| true).unwrap();
+    let cut = |model: &Model, normal: [f64; 3], offset: f64| cut::report(&|| Ok((common::kernel(), model.exact.clone().unwrap())), model, &Scene::of(model), &[], &Section::new(normal, offset).unwrap(), None, 0..9, &|| true).unwrap();
     let near = |got: &serde_json::Value, want: f64| assert!((got.as_f64().unwrap() / want - 1.).abs() < 1e-6, "{got} instead of {want}");
 
     let cylinder = open("cylinder.step");
@@ -565,6 +565,19 @@ fn damaged_and_missing(folder: &Path) {
         let error = open(&kernel, folder, &file).err().unwrap_or_else(|| panic!("{}: accepted", file.display()));
         assert!(!error.contains("crashed"), "{}: {error}", file.display());
     }
+    // The exact shape in the cache, after a full disk or a bad one.
+    let cache = Cache::new(folder.join("damaged"), LIMIT);
+    let file = write("exact.step", &whole);
+    let read = || open_with(&kernel, &cache, &file, false, &mut |_| true).unwrap().exact.unwrap();
+    let good = std::fs::read(read()).unwrap();
+    for length in [0, 1, good.len() / 3, good.len() / 2, good.len() - 100, good.len() - 1] {
+        std::fs::write(read(), &good[..length]).unwrap();
+        let error = load::mass(&kernel, &read(), &mut || true).err().unwrap_or_else(|| panic!("{length} of {} bytes: accepted", good.len()));
+        assert!(error.contains("Open the file again") && !error.contains("crashed"), "{length} bytes: {error}");
+        assert!(load::mass(&kernel, &read(), &mut || true).is_ok(), "{length} bytes: it was not made again");
+    }
+    // Only what is from the cache is deleted.
+    assert!(load::mass(&kernel, &file, &mut || true).is_err() && file.is_file());
 }
 
 /// A program saves a new version just after we started. What we show is then not what the key says.
@@ -657,6 +670,10 @@ fn quickly(folder: &Path) {
     let began = Instant::now();
     assert!(slow().contains("took too long"));
     assert!(began.elapsed() < Duration::from_millis(400), "tried again, for {:?}", began.elapsed());
+    // Perhaps the computer was only busy.
+    let note = std::fs::read_dir(cache.dir()).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "slow")).unwrap();
+    std::fs::File::options().write(true).open(note).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600)).unwrap();
+    assert_eq!(slow(), "stopped", "not tried again after two hours");
     assert_eq!(cache.clear(), 0);
     assert_eq!(files(), 0, "emptying the cache takes the note along");
     assert_eq!(children(), Vec::<u32>::new(), "the kernel is still running");

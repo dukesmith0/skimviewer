@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::model;
+use common::{cubes, model};
 use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
@@ -162,6 +162,34 @@ fn only_a_closed_mesh_has_a_volume() {
         bytes
     };
     refused(&twice, "more than two triangles");
+}
+
+/// A piece that faces inward is a hollow if it lies inside of another. Anywhere else it is a mistake.
+#[test]
+fn pieces_that_face_inward() {
+    let (none, all): (&[usize], &[usize]) = (&[], &std::array::from_fn::<_, 12, _>(|i| i));
+    let solid = |each: &[(f32, f32, &[usize])]| masses(&cubes(each)).remove(0).solid;
+    for turned in [none, all] {
+        let both = solid(&[(0., 10., turned), (30., 10., turned)]).unwrap();
+        assert!((both.volume - 2000.).abs() < 1e-6 && both.center.distance(dvec3(15., 0., 0.)) < 1e-6, "{both:?}");
+    }
+    for [outside, inside] in [[none, all], [all, none]] {
+        let hollow = solid(&[(1., 10., outside), (2., 6., inside)]).unwrap();
+        assert!((hollow.volume - (1000. - 216.)).abs() < 1e-6 && (hollow.center.x - (1000. - 2. * 216.) / 784.).abs() < 1e-6, "{hollow:?}");
+    }
+    for second in [(30., 10.), (4., 6.)] {
+        let why = solid(&[(0., 10., none), (second.0, second.1, all)]).unwrap_err();
+        assert!(why.contains("inside out"), "{second:?}: {why}");
+    }
+    let mut slotted = cubes(&[(0., 10., none), (-2., 2., all), (2., 2., all)]);
+    slotted.find_edges().unwrap();
+    assert_eq!(summary(&slotted)["mesh"]["hollows"], 2, "somebody who reads the volume has to know about them");
+    // Two sides of nothing face neither way, whatever the rounding says.
+    let mut flat = cubes(&[(0.1, 0.3, none)]);
+    let sheet = [[0.1, 0.2, 0.3], [0.7, 0.2, 0.9], [0.4, 0.8, 0.1]];
+    let corners = [flat.geometry[0].as_ref().unwrap().positions(), &sheet, &[sheet[0], sheet[2], sheet[1]]].concat();
+    flat.geometry[0] = Some(stl::Mesh { corners, text: false, unreadable: 0 }.body().unwrap());
+    assert!((masses(&flat)[0].solid.clone().unwrap().volume / 0.027 - 1.).abs() < 1e-5);
 }
 
 /// A unit makes the body larger, and an assembly can turn it.

@@ -1,6 +1,6 @@
 use glam::DAffine3;
 use skimview_core::load::Kernel;
-use skimview_core::model::{FACE_FAILED, Geometry, Model, Node, aligned};
+use skimview_core::model::{FACE_FAILED, Face, Geometry, Header, Model, Node, aligned};
 use skimview_core::stl;
 use std::path::Path;
 
@@ -16,6 +16,24 @@ pub fn mesh(name: &str, without: usize) -> Model {
     let mut mesh = stl::read(&stl::write(&model(name), None).unwrap()).unwrap();
     mesh.corners.drain(..without * 3);
     let mut model = Model::new(mesh.structure(name));
+    model.geometry[0] = Some(mesh.body().unwrap());
+    model
+}
+
+/// An STL file with cubes. For each one where it is along x, how long its sides are, and which of its 12 triangles are
+/// turned around. The first two lie at its low end in x, the next two at the high one.
+#[allow(dead_code)] // not every test program uses it
+pub fn cubes(each: &[(f32, f32, &[usize])]) -> Model {
+    let sides = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let mut mesh = stl::Mesh { corners: vec![], text: false, unreadable: 0 };
+    for (x, side, turned) in each {
+        let point = |i: usize| [4, 2, 1].map(|bit| if i & bit == 0 { -side / 2. } else { side / 2. });
+        for (i, [a, b, c]) in sides.iter().flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]]).enumerate() {
+            let triangle = if turned.contains(&i) { [a, c, b] } else { [a, b, c] };
+            mesh.corners.extend(triangle.map(point).map(|[along, y, z]| [x + along, y, z]));
+        }
+    }
+    let mut model = Model::new(mesh.structure("cubes"));
     model.geometry[0] = Some(mesh.body().unwrap());
     model
 }
@@ -50,16 +68,24 @@ pub fn without_face(name: &str, face: usize) -> Model {
 /// The first body of a saved model, with one face that could not be converted: it is marked, and has no triangles.
 #[allow(dead_code)] // not every test program uses it
 pub fn failed_face(name: &str, face: usize) -> Model {
+    altered(name, |header, faces, _, indices| {
+        let lost = faces[face];
+        indices.drain(lost.first_index as usize..(lost.first_index + lost.index_count) as usize);
+        header.indices -= lost.index_count;
+        (faces[face].index_count, faces[face].flags) = (0, lost.flags | FACE_FAILED);
+        faces[face + 1..].iter_mut().for_each(|f| f.first_index -= lost.index_count);
+    })
+}
+
+/// The first body of a saved model with other faces, points or triangles.
+#[allow(dead_code)] // not every test program uses it
+pub fn altered(name: &str, change: impl FnOnce(&mut Header, &mut [Face], &mut [[f32; 3]], &mut Vec<u32>)) -> Model {
     use bytemuck::{bytes_of, cast_slice};
     let mut model = model(name);
     let g = model.geometry[0].as_ref().unwrap();
-    let (mut header, mut faces, mut indices) = (g.header, g.faces().to_vec(), g.indices().to_vec());
-    let lost = faces[face];
-    indices.drain(lost.first_index as usize..(lost.first_index + lost.index_count) as usize);
-    header.indices -= lost.index_count;
-    (faces[face].index_count, faces[face].flags) = (0, lost.flags | FACE_FAILED);
-    faces[face + 1..].iter_mut().for_each(|f| f.first_index -= lost.index_count);
-    let parts = [bytes_of(&header), cast_slice(&faces), cast_slice(g.edges()), cast_slice(g.positions()), cast_slice(g.normals()), cast_slice(g.edge_points()), cast_slice(&indices), cast_slice(g.face_edges())];
+    let (mut header, mut faces, mut positions, mut indices) = (g.header, g.faces().to_vec(), g.positions().to_vec(), g.indices().to_vec());
+    change(&mut header, &mut faces, &mut positions, &mut indices);
+    let parts = [bytes_of(&header), cast_slice(&faces), cast_slice(g.edges()), cast_slice(&positions), cast_slice(g.normals()), cast_slice(g.edge_points()), cast_slice(&indices), cast_slice(g.face_edges())];
     let block = parts.concat();
     model.geometry[0] = Some(Geometry::parse(aligned(block.len(), |to| { to.copy_from_slice(&block); Ok(()) }).unwrap(), 0..block.len()).unwrap());
     model

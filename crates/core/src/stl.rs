@@ -4,6 +4,7 @@ use crate::model::{Edge, FACE_APPROXIMATE, FINE, Face, FileInfo, Geometry, Heade
 use bytemuck::{Zeroable, bytes_of, cast_slice};
 use glam::{DVec3, Vec3};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 
 /// The triangles as they are in the file.
@@ -29,6 +30,12 @@ pub struct Defects {
     pub collapsed: usize,
     /// Sides whose two triangles do not agree on which way is out.
     pub turned_edges: usize,
+    /// Pieces that face inward, inside the box of one that faces outward. Only if the mesh is closed and its triangles agree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hollows: Option<usize>,
+    /// Pieces that face inward anywhere else, which must be a mistake.
+    #[serde(skip)]
+    pub inside_out: usize,
 }
 
 /// The ending of the files, without the dot.
@@ -257,6 +264,13 @@ pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
 
 type Line = [[f32; 3]; 2];
 
+/// Triangles that hang together. The volume is six times too large, and below 0 if they face inward.
+struct Piece {
+    volume: f64,
+    low: DVec3,
+    high: DVec3,
+}
+
 /// What is wrong with these triangles, and their sharp edges.
 pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
     let (numbers, count) = points(corners)?;
@@ -322,6 +336,28 @@ pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
     }
     if edges.len() > MANY_EDGES && edges.len() > different / 4 {
         edges.clear();
+    }
+    if found.closed() && found.turned_edges == 0 {
+        let mut pieces: HashMap<u32, Piece> = HashMap::new();
+        for (n, triangle) in numbers.as_chunks::<3>().0.iter().zip(corners.as_chunks::<3>().0) {
+            let points = triangle.map(|p| DVec3::from(p.map(f64::from)));
+            let piece = pieces.entry(root(n[0], None)).or_insert(Piece { volume: 0., low: points[0], high: points[0] });
+            let [a, b, c] = points.map(|p| p - DVec3::from(corners[0].map(f64::from)));
+            piece.volume += a.dot(b.cross(c));
+            (piece.low, piece.high) = points.iter().fold((piece.low, piece.high), |(l, h), p| (l.min(*p), h.max(*p)));
+        }
+        let mut pieces: Vec<Piece> = pieces.into_values().collect();
+        let whole: f64 = pieces.iter().map(|p| p.volume).sum();
+        // All the wrong way round is still a good mesh.
+        pieces.iter_mut().for_each(|p| p.volume *= if whole < 0. { -1. } else { 1. });
+        pieces.sort_by(|a, b| b.volume.total_cmp(&a.volume));
+        // Less than this is lost in the rounding, and does not matter to the sum.
+        let least = 1e-6 * pieces.iter().map(|p| p.volume.abs()).sum::<f64>();
+        // shortcut: only looks into the 1000 largest pieces. A tree of boxes, if a real file ever has more with hollows
+        let around: Vec<&Piece> = pieces.iter().take(1000).take_while(|p| p.volume > least).collect();
+        let hollow = |p: &&Piece| around.iter().any(|a| p.low.cmpge(a.low).all() && p.high.cmple(a.high).all());
+        let (hollows, others): (Vec<_>, Vec<_>) = pieces.iter().filter(|p| p.volume < -least).partition(hollow);
+        (found.hollows, found.inside_out) = (Some(hollows.len()), others.len());
     }
     Ok((found, edges))
 }
@@ -507,7 +543,7 @@ mod tests {
     }
 
     fn defects(triangles: &[[[f32; 3]; 3]]) -> [usize; 5] {
-        let Defects { pieces, open_edges, crowded_edges, collapsed, turned_edges } = checked(&read(&binary("", triangles)).unwrap()).1;
+        let Defects { pieces, open_edges, crowded_edges, collapsed, turned_edges, .. } = checked(&read(&binary("", triangles)).unwrap()).1;
         [pieces, open_edges, crowded_edges, collapsed, turned_edges]
     }
 

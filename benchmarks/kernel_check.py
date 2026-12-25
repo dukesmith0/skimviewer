@@ -334,6 +334,7 @@ class Distances(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout), (2, b""), run)
                 self.assertIn(b"error:", run.stderr)
         self.assertEqual(subprocess.run([KERNEL, "measure", block, "b0", "b0", "1,2"], capture_output=True).returncode, 2)
+        self.assertTrue(broken.exists() and (MODELS / "block.step").exists(), "the kernel never deletes what it reads")
 
     def test_bad_cuts(self):
         """A cut that makes no sense has no lines, and the others are still answered."""

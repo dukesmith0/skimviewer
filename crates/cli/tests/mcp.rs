@@ -320,10 +320,14 @@ fn the_command_line_gives_the_same_answers() {
         (json!({"old": "block.skim", "new": "inch_block.skim"}), vec!["diff", "block.skim", "inch_block.skim"]),
         (json!({"file": "block.skim", "camera": [-30, 20], "size": [64, 48], "labels": "faces"}), vec!["render", "block.skim", "--camera", "-30,20", "--size", "64x48", "--labels", "faces", "-o", picture]),
     ];
-    for (arguments, words) in cases {
-        let result = session.call(words[0], arguments);
+    let run = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_skimview")).args(words).arg("--json").current_dir(fixtures()).env("SKIMVIEW_SOFTWARE", "1").output().unwrap();
+    let answers: Vec<_> = std::thread::scope(|all| {
+        let started: Vec<_> = cases.iter().map(|(_, words)| all.spawn(move || run(words))).collect();
+        let results: Vec<_> = cases.iter().map(|(arguments, words)| session.call(words[0], arguments.clone())).collect();
+        results.into_iter().zip(started.into_iter().map(|one| one.join().unwrap())).collect()
+    });
+    for ((_, words), (result, out)) in cases.iter().zip(answers) {
         let content = result["content"].as_array().unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_skimview")).args(&words).arg("--json").current_dir(fixtures()).env("SKIMVIEW_SOFTWARE", "1").output().unwrap();
         let there = String::from_utf8(out.stdout).unwrap();
         if words[0] != "render" {
             assert_eq!(content[0]["text"].as_str().unwrap(), there.trim_end(), "{words:?}: {}", String::from_utf8_lossy(&out.stderr));

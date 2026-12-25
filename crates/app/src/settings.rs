@@ -39,6 +39,9 @@ pub struct Settings {
     /// Scrolling up moves closer.
     pub scroll_reversed: bool,
     pub recent: Vec<PathBuf>,
+    /// In this window, the last one at the end.
+    #[serde(skip)]
+    opened: Vec<PathBuf>,
     /// Left, top, width and height in pixels, when not maximized.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -55,8 +58,31 @@ impl Settings {
         text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
     }
 
+    /// Another window may have saved since this one started. Of that, only what was changed here is replaced, and where the
+    /// last window was.
+    fn after(&self, start: &Self, saved: Self) -> Self {
+        fn changed<T: PartialEq + Copy>(here: T, start: T, saved: T) -> T {
+            if here == start { saved } else { here }
+        }
+        let mut all = Self {
+            display: changed(self.display, start.display, saved.display),
+            middle_rotates: changed(self.middle_rotates, start.middle_rotates, saved.middle_rotates),
+            scroll_reversed: changed(self.scroll_reversed, start.scroll_reversed, saved.scroll_reversed),
+            window: self.window,
+            maximized: self.maximized,
+            ..saved
+        };
+        self.opened.iter().for_each(|path| all.opened(path));
+        all
+    }
+
+    /// `start` is what `load` gave when this window opened.
+    pub fn save(&self, start: &Self) {
+        self.after(start, Self::load()).write();
+    }
+
     /// Written to another name first, so that a full disk or a crash cannot leave half a file.
-    pub fn save(&self) {
+    fn write(&self) {
         let Some(file) = Self::file() else { return };
         let new = file.with_extension(format!("{}.tmp", std::process::id()));
         let text = serde_json::to_vec_pretty(self).expect("plain data");
@@ -71,6 +97,7 @@ impl Settings {
         if path.to_str().is_none() {
             return; // Windows allows names that no text file can hold
         }
+        self.opened.push(path.clone());
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path);
         self.recent.truncate(MOST_RECENT);
@@ -86,6 +113,23 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"recent": ["C:/a.step"], "maximized": true, "display": {"inches": true}}"#).unwrap();
         assert!(old.maximized && old.recent.len() == 1 && old.display == Display { inches: true, ..Default::default() });
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&old).unwrap()).unwrap(), old);
+    }
+
+    #[test]
+    fn two_windows_keep_what_the_other_one_changed() {
+        let file = |n: i32| PathBuf::from(format!("C:/{n}.step"));
+        let start = Settings { recent: (0..10).map(file).collect(), scroll_reversed: true, ..Default::default() };
+        let [mut first, mut second] = [start.clone(), start.clone()];
+        first.opened(&file(20));
+        first.middle_rotates = true;
+        second.opened(&file(30));
+        second.opened(&file(3));
+        (second.scroll_reversed, second.maximized) = (false, true);
+        let saved = second.after(&start, first.after(&start, start.clone()));
+        assert!(saved.middle_rotates && !saved.scroll_reversed && saved.maximized);
+        assert_eq!((saved.recent[..4].to_vec(), saved.recent.len()), (vec![file(3), file(30), file(20), file(0)], MOST_RECENT));
+        // Nothing was changed here, so nothing is taken back.
+        assert_eq!(start.after(&start, saved.clone()).recent, saved.recent);
     }
 
     #[test]

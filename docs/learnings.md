@@ -47,6 +47,12 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Nothing says which way up a bitmap from `IShellItemImageFactory` is stored.** `GetObject` gives a positive height for both ways. `GetDIBits` with a negative height always gives it from the top down. Check with a picture whose top is known
 - **On Windows 11 a folder that a script opens can become a tab in the window that somebody is using.** Its handle is then the one of that window. Do not photograph or steer Explorer that way
 
+## Triangles
+
+- **The error of a mesh depends on the whole model, not on the part.** The kernel allows 0.05 % of the model's diagonal on each side, so a 4 mm pin in a 600 mm assembly can be 0.6 mm off. `check` had guessed it from the pin and passed a size over the limit
+- **The same face has other triangles in a larger model.** Compare the ends of its edges, which are exact, and not the box around its triangles
+- **An STL piece that faces inward can be meant.** `prusa_motor_holder` has 15 thin slots inside, which make a printed part stiffer. But two cubes with one inside out had the volume 0 and a center at 1e17. The real files showed that refusing both was wrong, and our own cubes did not
+
 ## Drawing and sections
 
 - **The inside of a cut can be found by counting.** Every surface behind the plane flips one stencil bit, without a depth test. An odd count is inside. No geometry has to be calculated while dragging
@@ -94,6 +100,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 
 ## Testing and measuring
 
+- **Tests that start programs should start them side by side.** Two tests started 9 and 10 of them one after the other and took 0.22 and 0.33 s of the 0.2 s limit, on `main` as well. Together they are inside it, with every check still there
 - **OCCT's shapes before the repair can lack half of the faces**, and still count as a body. Ask for `failed_faces()` before showing or timing an early version
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
 - **Python's `subprocess` on Windows does not find a program by a relative path with forward slashes.** "The system cannot find the file" although it is there, twice in one day. `os.path.abspath` first
@@ -101,5 +108,6 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
 - **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, and look for "skipped" in the output
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
+- **Only the program that made a file may delete it.** The kernel was told to delete a damaged cache file that it could not read. A test gives it a STEP file in that place, to see it refused, and `benchmarks/generated/block.step` was gone. Now the kernel only reads, and the cache, which knows its own files, deletes
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
 - **A lock that is taken back at once starves everyone who polls for it.** One timing run kept three agents waiting for 17 minutes, although it released the lock after each file. Whoever arrives has to wait longer than one polling interval before the first try

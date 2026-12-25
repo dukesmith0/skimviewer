@@ -39,10 +39,13 @@ pub fn writable(path: &Path, ending: &str, source: &Path) -> Result<(), String> 
     if folder.is_dir() { Ok(()) } else { cannot(format!("there is no folder {}", folder.display())) }
 }
 
+/// The ending of a file that is not finished.
+const PART: &str = "part";
+
 /// Writes beside the old file and then takes its place, so that a full disk never leaves half a file.
 pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.part", std::process::id()));
+    name.push(format!(".{}.{PART}", std::process::id()));
     let part = path.with_file_name(name);
     std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).map_err(|e| {
         let _ = std::fs::remove_file(&part);

@@ -35,7 +35,7 @@ std::vector<TopoDS_Shape> read(const std::filesystem::path& exact) {
   std::ifstream file(exact, std::ios::binary);
   if (!file) throw std::runtime_error("the exact geometry is no longer there. Open the file again");
   TopoDS_Shape all;
-  if (!attempt([&] { BinTools::Read(all, file); }) || all.IsNull()) throw std::runtime_error("the exact geometry cannot be read. Open the file again");
+  if (!attempt([&] { BinTools::Read(all, file); }) || !file || all.IsNull()) throw std::runtime_error("the exact geometry cannot be read. Open the file again");
   std::vector<TopoDS_Shape> bodies;
   for (TopoDS_Iterator it(all); it.More(); it.Next()) bodies.push_back(it.Value());
   return bodies;

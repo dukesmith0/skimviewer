@@ -6,6 +6,7 @@ use crate::measure::{self, Basis, Item, Kind, Value};
 use crate::model::{Id, Model};
 use crate::render::Scene;
 use crate::shot;
+use glam::DVec3;
 use serde_json::{Value as Json, json};
 use std::path::Path;
 
@@ -134,10 +135,11 @@ fn values(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: &[I
         let size = inspect::corners(model, scene).map(|[low, high]| [0, 1, 2].map(|i| high[i] - low[i]));
         out.extend(size.into_iter().flat_map(|s| ["x_size", "y_size", "z_size"].into_iter().zip(s)).map(|(name, v)| exact(name, v, 1e-6 + 1e-6 * v)));
     } else {
-        // Of a turned body, the triangles are measured. They may be this far beside the surface, on both sides.
-        let largest = items.iter().filter_map(|i| i.id()).filter_map(|id| scene.envelope(id.body())).map(|(low, high, _)| (high - low).length()).fold(0., f64::max);
+        // Of a turned body, the triangles are measured. How far they may be beside the surface depends on the whole model.
+        // shortcut: a face that could only be converted with coarser triangles can be up to 10 times further off
+        let size = inspect::corners(model, scene).map_or(f64::INFINITY, |[low, high]| DVec3::from(low).distance(high.into()));
         let (_, values) = measure::values(file, model, scene, items, wanted)?;
-        out.extend(values.iter().filter(|v| whole.is_none() || v.kind != Kind::Area).map(|v| Found { name: measure::field(v), amount: Ok(v.amount), basis: v.basis, error: error(v, largest, mesh) }));
+        out.extend(values.iter().filter(|v| whole.is_none() || v.kind != Kind::Area).map(|v| Found { name: measure::field(v), amount: Ok(v.amount), basis: v.basis, error: error(v, size, mesh) }));
     }
     if let Some(body) = whole.filter(|_| !matter.masses.is_empty()) {
         let (mass, kg, _) = inspect::weigh(model, scene, matter, body);
@@ -154,7 +156,7 @@ fn values(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: &[I
     Ok(out)
 }
 
-/// How far off a value can be. `size` is that of the largest body it is about.
+/// How far off a value can be. `size` is that of the whole model.
 fn error(value: &Value, size: f64, mesh: bool) -> f64 {
     let amount = value.amount.abs();
     match (value.kind, value.basis) {

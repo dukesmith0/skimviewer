@@ -8,12 +8,12 @@ Written on 2026-12-24 for a session with no other context. Read in this order: `
 |---|---|
 | Folder | `C:\Users\craigs\source\projects\skimviewer` |
 | Branch to open | `step-6c-looks`, in the worktree `.claude/worktrees/step-6` |
-| `main` | Steps 0 to 6b, complete, all checks passed. Pushed |
+| `main` | Steps 0 to 6b and the audit's fixes, complete, all checks passed. Pushed |
 | Prepared | `.claude/worktrees/later`, branch `steps-6b-6c-7`, one commit, not pushed: first code for the theme colors, the installer, the license list and the README. None of it was ever compiled. Take single files with `git checkout steps-6b-6c-7 -- FILE`. Its plans, its thumbnails and its `DESIGN.md` are older than those in `main` |
 | GitHub | https://github.com/dukesmith0/skimviewer, private. Only the owner makes it public |
 | Running in the background | Nothing |
 
-**Current step: the fixes from the audit, then 6c (icons, themes and menus).** Then 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files. The owner decided on 2026-12-24 that our own work comes first.
+**Current step: 6c (icons, themes and menus).** Then 7 (installer, README, draft release). **Last of all, the comparison with other programs** for `docs/benchmarks.md`: F3D, Foxtrot, Papa's Best STL Viewer, and Ottogeo on real files. The owner decided on 2026-12-24 that our own work comes first.
 
 ## The brief, in short
 
@@ -26,18 +26,9 @@ The owner approved `DESIGN.md`, and on 2026-12-24 its changes for speed and anal
 
 ## Next action
 
-**First the audit of 2026-12-24.** An agent went through the whole repository for the owner. Six findings, the first four are wrong answers in the CLI and MCP. Each gets a test that fails first:
+The audit of 2026-12-24 is done: six findings and two small ones, each with a test. What was decided is in `docs/STATUS.md`.
 
-1. `check` of a turned body guesses its error from the body's size. The triangles are as coarse as the whole model allows (`check.rs`, `largest`)
-2. `section` of an STL with turned triangles gives 60, 0 or -100 instead of 100 (`cut.rs`)
-3. The volume of an STL with two parts is 0 if one is inside out (`mass.rs`)
-4. `diff` calls round faces changed when the size of the whole model changes, because it compares the boxes of their triangles (`diff.rs`, `Look`)
-5. A damaged `.brep` in the cache is never built again (`kernel/src/exact.cpp`, `read`)
-6. Two app windows overwrite each other's settings (`settings.rs`)
-
-Two small ones: a stopped process can leave a `.part` file in the cache, and a thumbnail that was too slow because the PC was busy stays away for a day.
-
-**Then Step 6c**, by its plan `docs/superpowers/plans/2026-12-24-step-6c-icons-and-themes.md` and `docs/menus-and-shipping.md`. `crates/app/src/theme.rs` is prepared on the branch `steps-6b-6c-7` and was never compiled.
+**Step 6c**, by its plan `docs/superpowers/plans/2026-12-24-step-6c-icons-and-themes.md` and `docs/menus-and-shipping.md`. `crates/app/src/theme.rs` is prepared on the branch `steps-6b-6c-7` and was never compiled.
 
 **Settled in Step 5, in case somebody asks:** pictures without a section are the same to the byte as before. 8 bodies in `KR600` really are open: 5 have gaps of up to 96 mm although no face failed, and 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and one only sees it in a section, because `b12` is open and its cut is not filled.
 

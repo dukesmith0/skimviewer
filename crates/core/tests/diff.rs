@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{failed_face, mesh, model, nodes, without_face};
+use common::{altered, failed_face, mesh, model, nodes};
 use glam::{DAffine3, DVec3, dvec3};
 use serde_json::{Value, json};
 use skimview_core::diff::{Side, report};
@@ -91,9 +91,25 @@ fn bodies_find_each_other() {
 
 #[test]
 fn one_changed_face_is_found() {
-    let facts = diff(&model("features"), &without_face("features", 7));
+    let facts = diff(&model("features"), &altered("features", |_, faces, _, _| faces[7].area *= 1.001));
     let entry = &facts["list"][0];
     assert_eq!((&entry["change"], &entry["same_faces"], &entry["faces_only_in_old"], &entry["faces_only_in_new"]), (&json!("changed"), &json!(41), &json!("b1.f8"), &json!("b1.f8")));
+}
+
+/// When the whole model grows, every round face gets other triangles.
+#[test]
+fn other_triangles_are_no_change() {
+    for name in ["cylinder", "torus", "features", "spline_cylinder"] {
+        let coarse = altered(name, |_, _, positions, _| positions.iter_mut().flatten().for_each(|v| *v *= 0.999));
+        let facts = diff(&model(name), &coarse);
+        assert_eq!(facts["same"], true, "{name}: {facts}");
+    }
+}
+
+#[test]
+fn a_face_without_edges_that_was_moved_is_found() {
+    let facts = diff(&model("torus"), &altered("torus", |_, faces, _, _| faces[0].origin[0] += 0.5));
+    assert_eq!(facts["list"][0]["change"], "changed", "{facts}");
 }
 
 #[test]

@@ -60,7 +60,7 @@ fn faces_and_sizes() {
 fn failures_say_what_is_wrong_and_exit_with_1() {
     let block = fixture("block");
     let block = block.to_str().unwrap();
-    for (args, message) in [
+    let cases = [
         (vec!["inspect", "no such file.skim"], "cannot open no such file.skim"),
         (vec!["render", block, "-o", "no/such/folder/a.png"], "there is no folder"),
         (vec!["render", block, "-o", ".", "--size", "16x16"], "ends in .png"),
@@ -70,12 +70,17 @@ fn failures_say_what_is_wrong_and_exit_with_1() {
         (vec!["inspect", block, "--expand", "bodies", "--from", "2"], "There are only 1"),
         (vec!["render", block, "-o", "never-written.png", "--size", "9000x16"], "from 16 to 8192"),
         (vec!["render", block, "-o", "never-written.png", "--hide", "b2"], "No body b2. This file has only b1."),
-    ] {
-        let out = run(&args);
-        assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert!(text(&out.stderr).contains(message), "{args:?}: {}", text(&out.stderr));
-        assert!(out.stdout.is_empty());
-    }
+    ];
+    std::thread::scope(|all| {
+        for (args, message) in cases {
+            all.spawn(move || {
+                let out = run(&args);
+                assert_eq!(out.status.code(), Some(1), "{args:?}");
+                assert!(text(&out.stderr).contains(message), "{args:?}: {}", text(&out.stderr));
+                assert!(out.stdout.is_empty());
+            });
+        }
+    });
     assert!(!PathBuf::from("never-written.png").exists());
 }
 

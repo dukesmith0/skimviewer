@@ -79,6 +79,7 @@ impl Mass {
             Ok(d) if d.open_edges > 0 => Err("its surface has holes".into()),
             Ok(d) if d.crowded_edges > 0 => Err("some of its edges belong to more than two triangles".into()),
             Ok(d) if d.turned_edges > 0 => Err("its triangles do not agree on which side is out".into()),
+            Ok(d) if d.inside_out > 0 => Err("some of its pieces are inside out".into()),
             Ok(_) if volume == 0. => Err("its surface encloses nothing".into()),
             // All the wrong way round is still a closed surface.
             Ok(_) => Ok(Solid { volume: volume.abs(), center: g.origin() + about + moment / volume }),

@@ -2,6 +2,7 @@
 //!
 //! Layout: header, (offset, length) per body, structure JSON, summary JSON, body blocks aligned to 8 bytes.
 
+use crate::PART;
 use crate::model::{Bytes, Geometry, Model, Structure, Summary};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -136,7 +137,7 @@ impl Cache {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
         entries
             .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| [EXTENSION, EXACT, MASS, SLOW, "tmp"].iter().any(|known| x == *known)))
+            .filter(|e| e.path().extension().is_some_and(|x| [EXTENSION, EXACT, MASS, SLOW, "tmp", PART].iter().any(|known| x == *known)))
             .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())))
             .collect()
     }
@@ -167,7 +168,7 @@ impl Cache {
         models.sort();
         let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
         for (modified, files) in models {
-            let abandoned = modified < hour_ago && files.iter().any(|f| f.1.extension().is_some_and(|x| x == "tmp"));
+            let abandoned = modified < hour_ago && files.iter().any(|f| f.1.extension().is_some_and(|x| x == "tmp" || x == PART));
             if total > self.limit || abandoned {
                 total -= files.iter().filter(|f| fs::remove_file(&f.1).is_ok()).map(|f| f.0).sum::<u64>();
             }
@@ -392,6 +393,23 @@ mod tests {
         }
         cache.load("k").unwrap();
         assert!(fs::metadata(cache.path("k", EXACT)).unwrap().modified().unwrap() > old, "the exact geometry goes first");
+    }
+
+    /// `crate::save` was stopped before it could give the file its name.
+    #[test]
+    fn half_a_file_does_not_stay() {
+        let folder = Folder::new("half");
+        let cache = Cache::new(folder.0.clone(), LIMIT);
+        fs::create_dir_all(&folder.0).unwrap();
+        let [old, new] = ["a", "b"].map(|name| folder.0.join(format!("{name}.mass.123.part")));
+        for file in [&old, &new] {
+            fs::write(file, b"half").unwrap();
+        }
+        let hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        File::options().write(true).open(&old).unwrap().set_modified(hours_ago).unwrap();
+        cache.store("k", &sample()).unwrap();
+        assert_eq!((old.exists(), new.exists()), (false, true), "the new one may still be written");
+        assert_eq!((cache.clear(), new.exists()), (0, false));
     }
 
     #[test]

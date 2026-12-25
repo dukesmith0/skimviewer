@@ -2,10 +2,11 @@
 
 mod common;
 
-use common::{mesh, model, placed, without_face};
+use common::{cubes, mesh, model, placed, without_face};
 use glam::{DAffine3, dvec3};
 use serde_json::{Value, json};
 use skimview_core::cut::report;
+use skimview_core::mass;
 use skimview_core::model::Model;
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
@@ -13,7 +14,8 @@ use std::ops::Range;
 
 fn cut_some(model: &Model, plane: [f64; 4], body: Option<u32>, range: Range<usize>) -> Result<Value, String> {
     let [x, y, z, offset] = plane;
-    report(&|| Err("no kernel here".into()), model, &Scene::of(model), &Section::new([x, y, z], offset).unwrap(), body, range, &|| true)
+    let masses = if model.structure.mesh { mass::of(&|| panic!("triangles need no kernel"), "none.stl".as_ref(), model, &|| true)? } else { vec![] };
+    report(&|| Err("no kernel here".into()), model, &Scene::of(model), &masses, &Section::new([x, y, z], offset).unwrap(), body, range, &|| true)
 }
 
 fn cut(model: &Model, plane: [f64; 4]) -> Value {
@@ -67,4 +69,20 @@ fn what_cannot_be_known_is_said() {
     // An STL has triangles only.
     let block = cut(&mesh("block", 0), [0., 0., 1., 15.]);
     assert_eq!((&block["area"], &block["basis"]), (&json!(200.), &json!("sampled")));
+}
+
+/// Which side of a triangle is out decides whether an outline is around material or around a hole.
+#[test]
+fn a_mesh_with_turned_triangles() {
+    let (none, all): (&[usize], &[usize]) = (&[], &std::array::from_fn::<_, 12, _>(|i| i));
+    let area = |each: &[(f32, f32, &[usize])]| cut(&cubes(each), [0., 0., 1., 1.])["area"].clone();
+    assert_eq!((area(&[(0., 10., none)]), area(&[(0., 10., all)])), (json!(100.), json!(100.)), "all the wrong way round is still a cube");
+    assert_eq!((area(&[(0., 10., none), (30., 10., none)]), area(&[(0., 10., all), (30., 10., all)])), (json!(200.), json!(200.)));
+    for turned in [&[2][..], &[2, 3]] {
+        assert!(area(&[(0., 10., turned)]).as_str().is_some_and(|why| why.contains("do not agree on which side is out")), "{turned:?}: {}", area(&[(0., 10., turned)]));
+    }
+    // A hollow, and a second part that is inside out.
+    assert_eq!((area(&[(0., 10., none), (0., 6., all)]), area(&[(0., 10., all), (0., 6., none)])), (json!(64.), json!(64.)));
+    let beside = area(&[(0., 10., none), (30., 10., all)]);
+    assert!(beside.as_str().is_some_and(|why| why.contains("inside out")), "{beside}");
 }

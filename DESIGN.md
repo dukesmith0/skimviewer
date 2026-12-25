@@ -384,6 +384,7 @@ A command and its tool call the same function (`crates/cli/src/desk.rs`) and ret
 - Mass only with a density from the caller, or a material with a density in the file. The reply says which one was used. Never guess a material
 - A body with failed faces, or one that is not closed, has no volume. The reply says why
 - STL: only if the mesh is closed and all its triangles face the same way, and marked as approximate. Otherwise only the area, with the reason
+- **Nobody tries to repair a mesh or to guess its inside** (the owner, 2026-12-24). Many STL files, such as those of a blue light scan, miss faces. What is inside is then not defined, and finding out would be slow. No gap is filled. The answer is "not available", with the reason, for the volume and for the area of a cut
 
 **`render`** has a full camera: the standard views, any angle, zoom, and `fit`, which fills the picture with one body or face. The reply holds the camera settings, and passing them back gives the same picture. Transparent, hide, isolate and highlight work as in the app.
 

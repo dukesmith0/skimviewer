@@ -15,7 +15,7 @@ use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{Image, Renderer, Scene, Style};
 use skimview_core::reply::{ranges, several, shorten};
-use skimview_core::section::Section;
+use skimview_core::section::{Section, closed};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::{cut, inspect, load, stl};
 use std::ops::Range;
@@ -215,8 +215,12 @@ impl Desk {
         let only = ask.body.as_deref().map(body).transpose()?;
         let range = self.range(ask.from, ask.limit);
         let open = self.open(&ask.file, ask.units.as_deref(), false, wanted)?;
+        // An open one has no inside, and is found much faster.
+        if open.model.structure.mesh && open.scene.geometry(0).is_some_and(closed) {
+            open.weigh(wanted)?;
+        }
         let exact = || Ok((Kernel::find()?, load::exact(&open.path, open.model.exact.as_deref(), &mut |_| wanted())?));
-        let facts = cut::report(&exact, &open.model, &open.scene, &plane, only, range.clone(), wanted)?;
+        let facts = cut::report(&exact, &open.model, &open.scene, open.matter(None).masses, &plane, only, range.clone(), wanted)?;
         Ok(open.reply(rest(facts, range)?))
     }
 

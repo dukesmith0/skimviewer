@@ -6,6 +6,7 @@
 use crate::annotate::number;
 use crate::features::{connected, triangles, wide};
 use crate::load::{self, Kernel};
+use crate::mass::Mass;
 use crate::measure::{Basis, scale};
 use crate::model::{Edge, FACE_KINDS, Geometry, Id, Instance, Model};
 use crate::render::Scene;
@@ -83,7 +84,8 @@ fn through(g: &Geometry, instance: &Instance, body: u32, section: &Section, mesh
     groups.dedup();
     let pieces: Vec<[DVec3; 2]> = pieces.into_iter().map(|p| p.map(|i| ends[i])).collect();
     let around = *ends.first()?;
-    let area = pieces.iter().map(|[a, b]| normal.dot((a - around).cross(b - around)) / 2.).sum();
+    let area: f64 = pieces.iter().map(|[a, b]| normal.dot((a - around).cross(b - around)) / 2.).sum();
+    let area = if mesh { area.abs() } else { area }; // all of its triangles may be the wrong way round
     let (low, high) = ends.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
     let length = pieces.iter().map(|[a, b]| a.distance(*b)).sum();
     let ask = round && basis != Basis::Sampled;
@@ -148,8 +150,10 @@ impl Cut {
     }
 }
 
-/// Every body that the plane cuts, or only this one, the largest cut first. `exact` is only asked if it is needed.
-pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Model, scene: &Scene, section: &Section, body: Option<u32>, range: Range<usize>, wanted: &dyn Fn() -> bool) -> Result<Value, String> {
+/// Every body that the plane cuts, or only this one, the largest cut first. `exact` is only asked if it is needed. `masses`
+/// know whether a closed mesh has an inside. Nothing else needs them.
+#[allow(clippy::too_many_arguments)]
+pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Model, scene: &Scene, masses: &[Mass], section: &Section, body: Option<u32>, range: Range<usize>, wanted: &dyn Fn() -> bool) -> Result<Value, String> {
     if let Some(b) = body {
         shot::check(model, scene, Id::Body(b))?;
     }
@@ -189,19 +193,25 @@ pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Mod
     }
 
     cuts.sort_by(|a, b| b.area.total_cmp(&a.area));
-    let solid = |cut: &Cut| scene.geometry(cut.body).is_some_and(closed);
-    let open: Vec<bool> = cuts.iter().map(|c| !solid(c)).collect();
+    let without_inside = |cut: &Cut| {
+        if !scene.geometry(cut.body).is_some_and(closed) {
+            return Some("its surface has holes".to_string());
+        }
+        if model.structure.mesh { masses[scene.instances[cut.body as usize].body].solid.clone().err() } else { None }
+    };
+    let open: Vec<Option<String>> = cuts.iter().map(without_inside).collect();
     let worst = cuts.iter().map(|c| c.basis).max().unwrap_or(Basis::Exact);
     let sum = |value: fn(&Cut) -> f64| short(cuts.iter().map(value).sum());
-    let tell = |(cut, open): (&Cut, &bool)| {
-        let area = if *open { json!("not available: its surface has holes") } else { json!(short(cut.area)) };
+    let tell = |(cut, open): (&Cut, &Option<String>)| {
+        let area = open.as_ref().map_or_else(|| json!(short(cut.area)), |why| json!(format!("not available: {why}")));
         let mut out = json!({ "id": Id::Body(cut.body).to_string(), "name": shortened(&model.structure.nodes[scene.instances[cut.body as usize].node].name, 60), "area": area, "length": short(cut.length), "size": (cut.high - cut.low).to_array().map(|v| rounded(v, 6)), "low": cut.low.to_array().map(|v| rounded(v, 6)), "outlines": cut.outlines });
         if cut.basis != worst {
             out["basis"] = cut.basis.name().into();
         }
         out
     };
-    let area = if open.contains(&true) { json!("not available: the surface of some has holes") } else { json!(sum(|c| c.area)) };
+    let first = cuts.iter().zip(&open).find_map(|(cut, open)| Some(format!("not available: {}: {}", Id::Body(cut.body), open.as_ref()?)));
+    let area = first.map_or_else(|| json!(sum(|c| c.area)), |why| json!(why));
     let list: Vec<Value> = cuts.iter().zip(&open).take(range.end).skip(range.start).map(tell).collect();
     Ok(json!({ "normal": section.normal().to_array(), "offset": section.offset, "count": cuts.len(), "area": area, "length": sum(|c| c.length), "basis": worst.name(), "list": list }))
 }

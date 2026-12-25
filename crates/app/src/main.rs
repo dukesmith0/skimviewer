@@ -43,6 +43,8 @@ enum Happened {
 
 struct Main {
     app: App,
+    /// As they were when this window opened.
+    settings: Settings,
     proxy: EventLoopProxy<Happened>,
     /// Started before the window, because it takes as long.
     renderer: Option<JoinHandle<windows::core::Result<Renderer>>>,
@@ -69,11 +71,11 @@ fn main() {
     let events = EventLoop::with_user_event().build().unwrap_or_else(|e| fail(e));
     let proxy = events.create_proxy();
     let wake = proxy.clone();
-    let mut app = App::new(settings, Arc::new(move || _ = wake.send_event(Happened::Arrived)));
+    let mut app = App::new(settings.clone(), Arc::new(move || _ = wake.send_event(Happened::Arrived)));
     if let Some(file) = std::env::args_os().nth(1) {
         app.open(file.into());
     }
-    let mut main = Main { app, proxy, renderer: Some(renderer), open: None, choosing: false };
+    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -304,6 +306,6 @@ impl ApplicationHandler<Happened> for Main {
             let size = open.window.inner_size();
             settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
         }
-        settings.save();
+        settings.save(&self.settings);
     }
 }

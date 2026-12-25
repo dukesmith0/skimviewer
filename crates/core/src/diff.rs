@@ -4,7 +4,7 @@
 use crate::features::{Feature, connected, triangles, wide};
 use crate::inspect::{self, Matter};
 use crate::measure::{Basis, scale};
-use crate::model::{Geometry, Id, Model};
+use crate::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, Geometry, Id, Model};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short};
 use glam::DVec3;
@@ -24,7 +24,9 @@ pub struct Side<'a> {
 struct Look {
     face: u32,
     kind: u32,
-    /// In the body's own coordinates.
+    failed: bool,
+    /// Around the ends of its edges and the centers of the round ones, in the body's own coordinates. Not around its
+    /// triangles: those of a round face change with the size of the whole model.
     low: DVec3,
     high: DVec3,
     /// Area, radius and second radius.
@@ -44,15 +46,28 @@ impl Shape {
     fn of(g: &Geometry, mesh: bool) -> Self {
         let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
         let look = |(face, f): (u32, &crate::model::Face)| {
-            let corners = triangles(g, f).as_flattened().iter().map(|&i| g.origin() + wide(g.positions()[i as usize]));
-            let (low, high) = corners.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(p), h.max(p)));
+            let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+            let mut reach = |p: DVec3| (low, high) = (low.min(p), high.max(p));
+            let edges = &g.face_edges()[f.first_edge as usize..][..f.edge_count as usize];
+            if mesh {
+                triangles(g, f).as_flattened().iter().for_each(|&i| reach(g.origin() + wide(g.positions()[i as usize])));
+            } else if !edges.is_empty() {
+                for edge in edges.iter().map(|&e| &g.edges()[e as usize]) {
+                    let center = (EDGE_KINDS[edge.kind as usize] == "circle").then_some(edge.center);
+                    [edge.start, edge.end].into_iter().chain(center).for_each(|p| reach(p.into()));
+                }
+            } else if FACE_KINDS[f.kind as usize] != "freeform" {
+                reach(f.origin.into()); // a whole sphere or torus
+            } else {
+                [g.header.low, g.header.high].into_iter().for_each(|p| reach(p.into()));
+            }
             let hash = |t: &[u32; 3]| {
                 let mut corners = t.map(|i| (g.origin() + wide(g.positions()[i as usize])).to_array().map(f64::to_bits));
                 corners.sort_unstable();
                 hasher.hash_one(corners)
             };
             let mesh = if mesh { triangles(g, f).iter().fold(0, |all: u64, t| all.wrapping_add(hash(t))) } else { 0 };
-            Look { face, kind: f.kind, low, high, sizes: [f.area, f.radius, f.radius2], mesh }
+            Look { face, kind: f.kind, failed: f.flags & FACE_FAILED != 0, low, high, sizes: [f.area, f.radius, f.radius2], mesh }
         };
         let mut looks: Vec<Look> = (0..).zip(g.faces()).map(look).collect();
         looks.sort_by(|a, b| a.sizes[0].total_cmp(&b.sizes[0]));
@@ -69,12 +84,11 @@ impl Shape {
             // The areas are in order, so only a few come into question.
             let near = 1e-5 * look.sizes[0] + slack * slack;
             let first = new.looks.partition_point(|l| l.sizes[0] < look.sizes[0] - near);
-            // A face that could not be shown has no box: it is infinite, and that is only equal to itself.
+            // A body without triangles has no box: it is infinite, and that is only equal to itself.
             let near_box = |a: DVec3, b: DVec3| a == b || a.abs_diff_eq(b, slack);
             let same = |l: &Look| {
                 let radii = (l.sizes[1] - look.sizes[1]).abs().max((l.sizes[2] - look.sizes[2]).abs());
-                // The box of a round face is only as good as its triangles, and the same face has the same ones.
-                (l.kind, l.mesh) == (look.kind, look.mesh) && radii < slack && near_box(l.low, look.low) && near_box(l.high, look.high)
+                (l.kind, l.failed, l.mesh) == (look.kind, look.failed, look.mesh) && radii < slack && near_box(l.low, look.low) && near_box(l.high, look.high)
             };
             let candidates = new.looks[first..].iter().take_while(|l| l.sizes[0] <= look.sizes[0] + near);
             match (first..).zip(candidates).find(|(i, l)| !taken[*i] && same(l)) {

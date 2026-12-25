@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{failed_face, mesh, model};
-use glam::DVec3;
+use common::{failed_face, mesh, model, placed};
+use glam::{DAffine3, DVec3};
 use serde_json::Value;
 use skimview_core::check::{FAIL, Limit, NOT_VERIFIED, PASS, check};
 use skimview_core::inspect::Matter;
@@ -88,6 +88,21 @@ fn a_fitted_value_near_its_limit_is_not_verified() {
     assert_eq!((ask.max(&face, "diameter", 10.01), ask.max(&face, "diameter", 9.99)), (result(PASS), result(FAIL)));
     let area = faces[round].area;
     assert_eq!((ask.max(&face, "area", area).0.as_str(), ask.max(&face, "area", area * 1.1)), (NOT_VERIFIED, result(PASS)));
+}
+
+/// The triangles are as coarse as the size of the whole model allows, also those of a small part.
+#[test]
+fn a_small_turned_part_in_a_large_model() {
+    let mut pin = placed("cylinder", &[DAffine3::from_rotation_y(0.35)]);
+    let facts = ask(&pin).check("b1", "x_size", None, Some(1.)).unwrap();
+    assert_eq!(facts["basis"], "sampled");
+    let size = facts["measured"].as_f64().unwrap();
+    assert_eq!(ask(&pin).max("b1", "x_size", size + 0.1), result(PASS));
+    pin.summary.envelope = Some([[0.; 3], [600., 0., 0.]]);
+    let (large, why) = ask(&pin).max("b1", "x_size", size + 0.1);
+    assert!(large == NOT_VERIFIED && why.contains("only good to 0.6"), "{large}, {why}");
+    assert_eq!(ask(&pin).max("b1", "x_size", size - 0.1).0, NOT_VERIFIED);
+    assert_eq!((ask(&pin).max("b1", "x_size", size + 0.7), ask(&pin).max("b1", "x_size", size - 0.7)), (result(PASS), result(FAIL)));
 }
 
 #[test]

@@ -112,9 +112,9 @@ pub fn quickly(kernel: &dyn Fn() -> Result<Kernel, String>, cache: &Cache, bytes
     if let Some(model) = cache.load(&key) {
         return Ok(model);
     }
-    // Windows asks again each time somebody looks at the folder.
+    // Windows asks again each time somebody looks at the folder. After an hour it may have been that the computer was busy.
     let slow = cache.path(&key, cache::SLOW);
-    if slow.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < Duration::from_secs(24 * 3600))) {
+    if slow.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < Duration::from_secs(3600))) {
         return Err("this file took too long the last time".into());
     }
     // The kernel reads files. If this process is ended before it can delete the copy, the cache does so later.
@@ -213,16 +213,26 @@ pub fn exact(path: &Path, exact: Option<&Path>, on: &mut dyn FnMut(Event) -> boo
     Ok(exact.to_path_buf())
 }
 
+/// If the kernel found the exact shapes damaged, they are deleted, so that they are made again. Not by the kernel, because
+/// only we know that the file is from the cache.
+fn or_remake<T>(exact: &Path, result: Result<T, String>) -> Result<T, String> {
+    const DAMAGED: &str = "the exact geometry cannot be read. Open the file again"; // as in kernel/src/exact.cpp
+    if result.as_ref().is_err_and(|e| e == DAMAGED) && exact.extension().is_some_and(|e| e == cache::EXACT) {
+        let _ = std::fs::remove_file(exact);
+    }
+    result
+}
+
 /// Lets the kernel work out the volume, area and center of mass of every body. The JSON is described in kernel/src/exact.h.
 pub fn mass(kernel: &Kernel, exact: &Path, wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
-    answer(kernel, &["mass".as_ref(), exact.as_os_str()], wanted)
+    or_remake(exact, answer(kernel, &["mass".as_ref(), exact.as_os_str()], wanted))
 }
 
 /// Lets the kernel work out the distance between two items. What they and the answer look like is in kernel/src/exact.h.
 pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
     let mut arguments = vec!["measure".as_ref(), exact.as_os_str()];
     arguments.extend(question.map(OsStr::new));
-    answer(kernel, &arguments, wanted)
+    or_remake(exact, answer(kernel, &arguments, wanted))
 }
 
 /// For what has one record as its answer.
@@ -266,7 +276,7 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
             };
             Ok(if take(found) { None } else { Err(STOPPED)? })
         };
-        run(kernel, &arguments, &mut |record| next(record).map_err(str::to_string))?;
+        or_remake(exact, run(kernel, &arguments, &mut |record| next(record).map_err(str::to_string)))?;
     }
     match failed {
         0 => Ok(()),

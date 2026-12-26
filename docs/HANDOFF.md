@@ -46,7 +46,7 @@ All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed va
 ## Needed for what comes
 
 - **Comparison:** F3D 4.0.1 (`f3d-download`), Foxtrot (`foxtrot`, built), Papa's viewer (`papa`) and Ottogeo's server (`ottogeo`) are in `benchmarks/results/tools`, which git ignores. `benchmarks/viewers.py` times the viewers all in the same way, with memory and processor use
-- **Reports and prototypes of the speed experiments,** and earlier kernels to compare with, are in the same folder. `mimalloc/compare.py` measures the first body
+- **`target` is empty** since a cleanup on 2026-12-25, so the first `just build` and `just test` take minutes. The trial builds of the speed experiments are gone as well. Their scripts are still in that folder (`mimalloc/compare.py` measures the first body), their results in `docs/BENCHMARKS.md`. For an older kernel to compare with, unpack `SkimViewer-portable.zip` of a release
 
 ## Not tested
 

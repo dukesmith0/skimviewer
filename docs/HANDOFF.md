@@ -9,9 +9,9 @@ Where the work is and what comes next, for a session with no other context. `CLA
 | Folder | `skimviewer\skimviewer` on the owner's PC. It was one level higher until 2026-12-24. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
 | `main` | Steps 0 to 8 and both audits, all checks passed. Pushed |
-| Release | v0.1.0 as a draft on GitHub, with the installers that GitHub built and tested for Step 8 (run 51887603995). Delete the draft before a tag `v0.1.0`, or the workflow leaves it alone |
+| Release | v0.1.0, published on 2026-12-25 on the owner's word, with the installers that GitHub built and tested (run 51887603995) |
 | Old | The branch `steps-6b-6c-7`, only on this PC: first drafts for step 7, all used or replaced by now |
-| GitHub | https://github.com/dukesmith0/skimviewer. Both repositories are public since 2026-12-24, on the owner's word. The release stays a draft until the owner publishes it |
+| GitHub | https://github.com/dukesmith0/skimviewer. Both repositories are public since 2026-12-24, on the owner's word. |
 
 ## Progress
 
@@ -37,9 +37,9 @@ All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed va
 
 ## Next action
 
-**Nothing, until the owner says so.** They wanted to stop here (2026-12-25). Only they publish the release. SkimViewer is installed on this PC and belongs to them, so do not start, change or remove it, and do not run `tools/install_check.py` here.
+**Nothing, until the owner says so.** Only they decide when something is published. SkimViewer is installed on this PC and belongs to them, so do not start, change or remove it, and do not run `tools/install_check.py` here.
 
-**The owner has tried the draft release (2026-12-25):** the installer, volume and mass, the prompt for updates, and the MCP plugin in Claude Code are good. What is left before they publish it: protect `main` and the tags `v*` on GitHub. Soon after it, a small v0.1.1, because only then an update between two published releases can be tested.
+**Suggested next:** protect `main` and the tags `v*` on GitHub, because updates are not signed. Then a small v0.1.1, because only with it an update between two published releases can be tested. The owner has tried the installer, volume and mass, the prompt for updates, and the MCP plugin in Claude Code, and all are good.
 
 **A suggestion to decide on:** the key of the cache holds the bytes of the kernel program, so after every update each STEP file is converted and stored once more, also if the kernel's sources are the same. A key made of its sources would avoid that. See "how large the cache gets" in `docs/BENCHMARKS.md`.
 

@@ -1,4 +1,4 @@
-"""How many tokens it takes to learn what is in a file: reading it, or asking `skimview inspect`. Needs the package tiktoken.
+"""How many tokens a whole file has, and how many the summary of it that `skimview inspect` gives. Needs the package tiktoken.
 o200k_base belongs to another AI, so for Claude this is an estimate. Nothing is sent anywhere.
 
     python benchmarks/learn.py SKIMVIEW.exe OUT.json

@@ -75,6 +75,10 @@ PowerToys makes none for STEP files. Files over 100 MB keep their icon with Skim
 | Largest of 1,000 parts | 3 | 150.9 (255.5) | 358,365 | 0 | 4.1 (5.2) | 4,291 | **5** | 10.8 (12.8) | 61,545 |
 | **All** | **36 of 50** | **23.8** | **103,746** | **8 of 50** | **4.5** | **6,884** | **48 of 50** | **5.8** | **33,142** |
 
+**[All ten questions, word for word, with the right answers](BENCHMARK-QUESTIONS.md)**
+
+Read and written together, one answer takes a median of 34,091 tokens with SkimViewer, 108,333 alone and 7,380 with a picture. Those numbers are in the graph of `skimviewer-ai`.
+
 - **The AI alone is better than one might think.** It writes programs that read the text of the file. For the change between two versions it needs no help, and reads fewer tokens than with us
 - **SkimViewer's two misses are the tolerance,** which it cannot read, and it says so. The AI then searches the text of the file. Both misses were "not available". Alone, the AI gave a wrong value twice: 12 holes of 10 mm instead of 30 of 14 mm, and a volume for the open scan
 - **The picture reads the fewest tokens,** because it mostly answers "not available" at once
@@ -82,7 +86,7 @@ PowerToys makes none for STEP files. Files over 100 MB keep their icon with Skim
 - **Marked again once:** in the first round, right answers about the clearance counted as wrong, because the AI had shortened a name. The rule was corrected and all saved answers marked again. No question was changed and no session repeated
 - **To repeat:** `tests/questions.py` in `skimviewer-ai`. All 150 answers are in its `assets/answers.json`. A round of 30 sessions takes 4 to 10 minutes, and the command line put all 150 at 0.65 dollars
 
-**Tokens to learn what is in a file,** counted with `o200k_base`, which is only an estimate for Claude (`benchmarks/learn.py`):
+**Tokens of a whole file, and of the summary that `inspect` gives of it.** A count of both texts, not a test of what an AI knows afterwards. Counted with `o200k_base`, which is only an estimate for Claude (`benchmarks/learn.py`):
 
 | File | The file itself | `inspect` |
 |---|---|---|

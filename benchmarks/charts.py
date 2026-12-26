@@ -4,7 +4,7 @@
     python benchmarks/charts.py ai OUT_FOLDER TOKENS.json RUN.json...  what learn.py and questions.py in skimviewer-ai have written
 
 One bar for each program, in panels with a scale of their own, because a small part takes a hundredth of what a large
-assembly takes. Right answers and seconds are one plot, because one is worth little without the other. SkimViewer is blue, all others
+assembly takes. For the AI, right answers are plotted against seconds and against tokens, because one is worth little without the other. SkimViewer is blue, all others
 are gray, and everything has its number.
 """
 import json, math, statistics, sys
@@ -58,10 +58,11 @@ def draw(out, name, title, below, panels):
     page(out, name, title, below, 64 + sum(30 + ROW * len(rows) for _, rows in panels) + 6, inside)
 
 
-def plot(out, name, title, below, across, up, most, dots):
-    """A dot for each of `dots`: name, seconds, right answers, the numbers as text, and whether it is ours. `most` answers can be right."""
+def plot(out, name, title, below, across, step, up, most, dots):
+    """A dot for each of `dots`: name, what it took, right answers, the numbers as text, and whether it is ours. There is a number
+    below at every `step`, and `most` answers can be right."""
     left, right, top, bottom = 48, WIDTH - 24, 96, 356
-    end = 5 * math.ceil(max(x for _, x, _, _, _ in dots) * 1.2 / 5)
+    end = step * math.ceil(max(x for _, x, _, _, _ in dots) * 1.2 / step)
     at = lambda x, y: (round(left + (right - left) * x / end, 1), round(bottom - (bottom - top) * y / most, 1))
 
     def inside(ink, text):
@@ -69,7 +70,7 @@ def plot(out, name, title, below, across, up, most, dots):
         for value in range(0, most + 1, 10):
             y = at(0, value)[1]
             parts += [f'<path d="M{left} {y}H{right}" stroke="{ink["line"]}" stroke-width="{1 if value == 0 else 0.5}"/>', text(16, y + 4, str(value), 12, "quiet")]
-        parts += [text(at(value, 0)[0] - (3 if value < 10 else 7), bottom + 20, str(value), 12, "quiet") for value in range(0, end + 1, 5)]
+        parts += [text(round(at(value, 0)[0] - 3.3 * len(f"{value:,}"), 1), bottom + 20, f"{value:,}", 12, "quiet") for value in range(0, end + 1, step)]
         for label, x, y, numbers, ours in dots:
             x, y = at(x, y)
             parts += [f'<circle cx="{x}" cy="{y}" r="7" fill="{ink["ours" if ours else "others"]}"/>', text(x + 14, y + 4, f"{label}: {numbers}", 12, "text", ours)]
@@ -100,23 +101,27 @@ def viewers(results, out):
 
 
 def ai(out, tokens, runs):
-    rows = [row for run in runs for row in json.loads(Path(run).read_text("utf-8"))["sessions"] if "error" not in row]
+    runs = [json.loads(Path(run).read_text("utf-8")) for run in runs]
+    rows = [row for run in runs for row in run["sessions"] if "error" not in row]
+    (model, effort), = {(run["model"], run["effort"]) for run in runs}  # one, or the plot would mix two
+    maker, family, *number = model.split("-")
     questions = {row["question"] for row in rows}
     of = {way: [row for row in rows if row["way"] == way] for way in WAYS}
     each = max(len(some) for some in of.values()) // len(questions)
-    bars = lambda value, number: [(label, value(of[way]), number(value(of[way]), of[way]), way == "skimviewer") for way, label in WAYS.items()]
-    middle = lambda key: lambda some: statistics.median(row[key] for row in some if key in row)
-    dots = []
-    for way, label in WAYS.items():
-        right, time = sum(row["right"] for row in of[way]), middle("seconds")(of[way])
-        dots.append((label, time, right, f"{right} of {len(of[way])}, {time:.{0 if time >= 10 else 1}f} s", way == "skimviewer"))
     most = max(len(some) for some in of.values())
-    plot(out, "right", "How many answers are right, and how fast they come", f"{len(questions)} questions about CAD files, {each} times each, with the same AI. The closer to the top left, the better",
-         "Seconds until the answer, median", f"Right answers, of {most}", most, dots)
-    draw(out, "effort", "How many tokens one answer takes", "The same sessions, median of all questions. Less is better, if the answer is right",
-         [("Tokens the AI reads, over all steps", bars(middle("tokens_read"), lambda v, _: f"{v:,.0f}")), ("Tokens the AI writes", bars(middle("tokens_written"), lambda v, _: f"{v:,.0f}"))])
+    below = f"{maker.title()} {family.title()} {'.'.join(number)} at {effort} effort, {len(questions)} questions about CAD files, {each} times each. The closer to the top left, the better"
+
+    def against(name, title, across, step, took, number):
+        dots = []
+        for way, label in WAYS.items():
+            right, middle = sum(row["right"] for row in of[way]), statistics.median(map(took, of[way]))
+            dots.append((label, middle, right, f"{right} of {len(of[way])}, {number(middle)}", way == "skimviewer"))
+        plot(out, name, title, below, across, step, f"Right answers, of {most}", most, dots)
+
+    against("right", "How many answers are right, and how fast they come", "Seconds until the answer, median", 5, lambda row: row["seconds"], lambda v: f"{v:.{0 if v >= 10 else 1}f} s")
+    against("tokens", "How many answers are right, and how many tokens they take", "Tokens for one answer, read and written together, median", 25_000, lambda row: row["tokens_read"] + row["tokens_written"], lambda v: f"{v:,.0f}")
     learn = json.loads(Path(tokens).read_text("utf-8"))
-    draw(out, "learn", "What it takes to learn what is in a file", "Tokens, counted with o200k_base, which is an estimate for Claude. Less is better",
+    draw(out, "learn", "Reading the whole file, or SkimViewer's summary of it", "Tokens, counted with o200k_base, an estimate for Claude. The summary has sizes, parts, faces and volume, not every detail",
          [(row["what"], [("SkimViewer's summary", row["summary"], f"{row['summary']:,}", True), ("The file itself", row["file"], f"{row['file']:,}", False)]) for row in learn])
 
 

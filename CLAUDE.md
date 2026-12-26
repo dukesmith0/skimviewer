@@ -13,6 +13,7 @@ Each fact lives in one file. Update it in the same commit as the change, and bef
 | `docs/superpowers/specs/DESIGN.md` | What is built and why: the owner's decisions and ours | Something was decided |
 | `docs/BENCHMARKS.md` | Every number, targets, other programs, limitations | Something was timed, also when the idea lost. A limitation came or went. Only measured claims |
 | `docs/LEARNINGS.md` | Traps. **Read it before touching OCCT, Windows or STL code** | Something surprised us or cost time. One line with the number or file that shows it |
+| `docs/BENCHMARK-QUESTIONS.md` | The ten questions of the AI test with the right answers, for readers | `../skimviewerai/tests/questions.py` gets other questions |
 | `docs/OTTOGEO-REPORT.md` | Research on another MCP server, finished | Never |
 | `docs/superpowers/plans` | One plan for each step. A finished one is history | A step begins |
 | `README.md` | For people who use SkimViewer | What they can do changes |
@@ -92,7 +93,7 @@ They approved the design and asked for all steps in order, without stopping for 
 - **For each step:** a plan in `docs/superpowers/plans`, tests first, full tests, a code review and a Ponytail review, one commit, merge to `main`, push, documents, then the next step
 - **A missed speed target does not stop the work:** record it, try at most two more ideas, move on
 - **Stop and ask only for** money, admin rights or a credential; deleting work that is not yours; making a repository or a release public; a finding that breaks the architecture in section 2 of `DESIGN.md`
-- **Commits:** no Co-Authored-By line and no AI as author or contributor. The author address is GitHub's no-reply one, already set here. The release stays a draft
+- **Commits:** no Co-Authored-By line and no AI as author or contributor. The author address is GitHub's no-reply one, already set here. A release stays a draft until the owner says to publish it
 - **Subagents and worktrees** are allowed for work that shares no files, and for code reviews
 - **Superpowers** for the workflow, but skip brainstorming. **Ponytail** at `lite`: final answers end with one or two lines on what was skipped or not checked, and any risk
 - **At the very end, show the owner:** the results table, sample renders, what missed its target, how to install it, and a table of time, triangles and defects for the STL files against `expected.json`

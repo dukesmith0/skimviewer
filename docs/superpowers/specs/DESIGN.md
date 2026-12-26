@@ -484,7 +484,7 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 | Question | Answer |
 |---|---|
 | Sign the installer? Without it, Windows warns at the first start | Later, through the free program for open source (SignPath Foundation) |
-| Publish the release. The repositories are public since 2026-12-24 | Open. After trying the draft |
+| Publish the release. The repositories are public since 2026-12-24 | Yes: v0.1.0 on 2026-12-25, after trying the draft |
 | Builds and tests on GitHub: every push builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | Yes, now |
 | winget, so that `winget install` works | Yes, later. It needs a public release |
 | The two installers | Neither has to replace the other. They must not install twice or damage files, so each one stops if the other is installed |

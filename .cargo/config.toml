@@ -1,3 +1,5 @@
 # Microsoft's runtime goes into our programs, so that they start on a PC that does not have it.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# And the linker writes no time into them: the same sources give the same bytes.
+# And Windows ends them if a call is bent to another place (Control Flow Guard). Not /CETCOMPAT, which costs up to 4 %.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/Brepro"]

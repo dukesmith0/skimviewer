@@ -232,9 +232,7 @@ impl Session {
 #[ignore = "starts the kernel: just test-safety"]
 fn a_cancelled_model_does_not_hold_up_the_next_one() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/generated");
-    if !folder.join("bodies_1000_unique.step").exists() {
-        return println!("skipped: bodies_1000_unique.step is not here");
-    }
+    assert!(folder.join("bodies_1000_unique.step").exists(), "it is missing. benchmarks/generated/generate.py makes it");
     let mut session = Session::start(&folder);
     let began = Instant::now();
     // The second one still waits for its turn when it is cancelled.

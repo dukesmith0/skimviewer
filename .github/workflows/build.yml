@@ -1,6 +1,11 @@
 name: Build
 
-on: [push, pull_request]
+on:
+  pull_request: # always everything. A check that is skipped counts as passed, or blocks the merge forever
+  push:
+    branches: [main] # its caches are the only ones that pull requests can use
+    tags: ['v*']
+    paths-ignore: [docs/**, CLAUDE.md] # not the README, a test reads its shortcuts. A tag is always built
 
 permissions:
   contents: read
@@ -21,10 +26,8 @@ env:
 
 jobs:
   test:
-    # A pull request from a branch in here was built when it was pushed
-    if: &once github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 60 # without a cache, OCCT alone takes a quarter of an hour
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +42,8 @@ jobs:
         if: github.ref_type != 'tag' # what people download is made from nothing but its sources
         with:
           path: |
-            C:/Miniconda/envs/skimviewer
+            C:/Miniconda/envs/skimviewer/*
+            !C:/Miniconda/envs/skimviewer/occt
             C:/Miniconda/pkgs/*/info/licenses
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -48,7 +52,7 @@ jobs:
             target/*/.fingerprint
             target/*/build
             target/*/deps
-          key: ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', 'justfile', 'tools/dist.ps1', 'benchmarks/generated/generate.py') }}
+          key: ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'tools/conda.lock', 'tools/dist.ps1', 'benchmarks/generated/generate.py') }}
       - &conda
         name: Conda environment
         if: steps.cache.outputs.cache-hit != 'true'
@@ -66,17 +70,30 @@ jobs:
         run: |
           cygpath -w "$SKIMVIEW_ENV/Library/bin" "$SKIMVIEW_ENV/bin" >> "$GITHUB_PATH"
           cargo fetch --locked --target x86_64-pc-windows-msvc
+      - &occt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: occt
+        if: github.ref_type != 'tag'
+        with:
+          path: C:/Miniconda/envs/skimviewer/occt
+          key: occt ${{ hashFiles('tools/build-kernel.ps1') }}
+      - &occt
+        name: OCCT, from its source
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: just setup-occt
       - run: cargo clippy --offline --workspace --all-targets -- -D warnings
       - run: just kernel
       - name: Fast tests, without the clock of `just test`
         run: cargo test --offline
       - run: just test-visual
       - run: just test-crashes
+      - run: cargo test --offline --workspace --bin skimview-update -- --ignored # downloads the newest release as the app does
 
   build:
-    if: *once
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 60 # without a cache, OCCT alone takes a quarter of an hour
+    outputs:
+      files: ${{ steps.files.outputs.artifact-id }} # another job can put its own files under the same name, but not under this number
     steps:
       - *checkout
       - name: The tag is the version in Cargo.toml
@@ -86,42 +103,47 @@ jobs:
       - *cache
       - *conda
       - *crates
+      - *occt-cache
+      - *occt
       - name: Inno Setup and WiX
-        run: |
-          mkdir -p "$LOCALAPPDATA/Programs"
-          cp -r "/c/Program Files (x86)/Inno Setup 6" "$LOCALAPPDATA/Programs" # where `just setup-dist` would install it with winget
-          just setup-dist
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: older
-        if: github.ref_type != 'tag'
-        with:
-          path: older
-          key: older ${{ hashFiles('installer/*', 'tools/dist.ps1', 'crates/app/src/registration.rs', 'crates/app/src/main.rs', 'crates/app/src/update.rs', 'crates/core/src/update.rs', 'crates/update/**') }}
-      - name: An older version to update from
-        if: steps.older.outputs.cache-hit != 'true'
-        run: |
-          sed -i 's/^version = .*/version = "0.0.1"/' Cargo.toml
-          just dist
-          mkdir older
-          cp target/dist/SkimViewer-setup.exe target/dist/SkimViewer.msi older
-          git checkout Cargo.toml Cargo.lock
+        run: just setup-dist
       - run: just dist
       - run: just test-network
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: files
+        with:
+          name: SkimViewer
+          path: target/dist/*.*
+
+  # What people get, with files and scripts that are not ours. Not in the job that makes it, where they could change it
+  use:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.files }}
+          path: dist
+      - run: 7z x dist/SkimViewer-portable.zip # makes the folder SkimViewer
+      - run: python benchmarks/kernel_check.py SkimViewer/kernel/skimview-kernel.exe
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dukesmith0/skimviewer-ai
           path: skimviewer-ai
           persist-credentials: false
-      - run: python skimviewer-ai/tests/connect.py target/release/skimview.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - run: python skimviewer-ai/tests/connect.py SkimViewer/skimview.exe
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: older
-          path: older
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: SkimViewer
-          path: target/dist/*.*
+          path: nist.zip
+          key: nist 8fa78429
+      - name: The files of NIST
+        run: |
+          [ -e nist.zip ] || curl -fsSL --retry 3 -o nist.zip https://www.nist.gov/system/files/documents/noindex/2024/06/19/NIST-PMI-STEP-Files.zip
+          echo "8fa78429e6d8d9b0d7681d223b6aa9ec98c3772185c55b1a0e3679b21c181911  nist.zip" | sha256sum --check
+          7z x nist.zip -obenchmarks/correctness
+      - run: python benchmarks/correctness_check.py --only correctness --program SkimViewer
 
   install:
     needs: build
@@ -132,15 +154,25 @@ jobs:
       matrix:
         include:
           - name: exe
-            files: SkimViewer/SkimViewer-setup.exe SkimViewer/SkimViewer.msi older/SkimViewer-setup.exe
+            files: SkimViewer-setup.exe SkimViewer.msi v0.1.0/SkimViewer-setup.exe
           - name: msi
-            files: SkimViewer/SkimViewer.msi SkimViewer/SkimViewer-setup.exe older/SkimViewer.msi
+            files: SkimViewer.msi SkimViewer-setup.exe v0.1.0/SkimViewer.msi
           - name: msi, risky updates
-            files: SkimViewer/SkimViewer.msi SkimViewer/SkimViewer-setup.exe older/SkimViewer.msi --throwaway
+            files: SkimViewer.msi SkimViewer-setup.exe v0.1.0/SkimViewer.msi --throwaway
     name: install (${{ matrix.name }})
     steps:
       - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.files }}
+      - name: What people have, to update from
+        run: |
+          mkdir v0.1.0 && cd v0.1.0
+          for file in SkimViewer-setup.exe SkimViewer.msi; do curl -fsSLO --retry 3 "https://github.com/dukesmith0/skimviewer/releases/download/v0.1.0/$file"; done
+          sha256sum --check <<'END'
+          4aba882e7a1a21440bb46abb8adf95adbac3c9f854344729e108784b902c40e5  SkimViewer-setup.exe
+          fe35f29bb7a87d5bb38b6a5be3ce8742180d03852cc709556241d833cda8cd2c  SkimViewer.msi
+          END
       - name: As somebody without admin rights
         shell: pwsh
         env:
@@ -166,8 +198,8 @@ jobs:
 
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build, install]
-    runs-on: ubuntu-latest
+    needs: [test, build, use, install]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write # makes the draft. Publishing it is for the owner alone
       id-token: write
@@ -184,7 +216,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.release.outputs.none
         with:
-          name: SkimViewer
+          artifact-ids: ${{ needs.build.outputs.files }}
           path: dist
       - run: cd dist && sha256sum --check SHA256SUMS.txt
         if: steps.release.outputs.none

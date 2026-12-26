@@ -8,6 +8,7 @@ use skimview_core::cache::Cache;
 use skimview_core::load::Kernel;
 use skimview_core::render::Image;
 use skimview_core::thumbnail::picture;
+use skimview_core::update::{folder, under_way};
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -69,7 +70,10 @@ impl IThumbnailProvider_Impl for Provider_Impl {
             let bytes = std::mem::take(&mut *self.file.lock().map_err(|_| Error::from(E_UNEXPECTED))?);
             let fail = |text: String| Error::new(E_FAIL, text);
             // With less memory than usual, because Windows may ask for several files at once.
-            let kernel = || Kernel::near(&this_dll().map_err(|e| e.message())?).map(|kernel| Kernel { memory: 1 << 30, in_background: true, ..kernel });
+            let kernel = || match under_way(&folder()) {
+                true => Err("SkimViewer is being updated".into()), // the installer cannot replace a kernel that runs
+                false => Kernel::near(&this_dll().map_err(|e| e.message())?).map(|kernel| Kernel { memory: 1 << 30, in_background: true, ..kernel }),
+            };
             let made = to_bitmap(&picture(&kernel, &Cache::user(), &bytes, size.clamp(16, 1024)).map_err(fail)?)?;
             // SAFETY: checked for null above, and Windows passes room for one of each.
             unsafe {

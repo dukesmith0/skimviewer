@@ -23,10 +23,11 @@ pub const TELL: &str = "tell";
 pub const IN_USE: &str = "another window or an assistant is still using it";
 pub const DOWNLOAD: &str = "the new version could not be downloaded";
 pub const DAMAGED: &str = "the download is damaged";
+pub const UNSIGNED: &str = "the new version is not signed by the maker of SkimViewer";
 pub const DISK: &str = "the disk is full or cannot be written to";
 pub const BLOCKED: &str = "Windows did not let the installer start";
 pub const UNFINISHED: &str = "the installer did not finish";
-const REASONS: [&str; 6] = [IN_USE, DOWNLOAD, DAMAGED, DISK, BLOCKED, UNFINISHED];
+const REASONS: [&str; 7] = [IN_USE, DOWNLOAD, DAMAGED, UNSIGNED, DISK, BLOCKED, UNFINISHED];
 
 pub fn reason(said: &str) -> Option<&'static str> {
     REASONS.into_iter().find(|reason| *reason == said)

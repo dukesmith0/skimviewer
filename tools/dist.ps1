@@ -7,6 +7,8 @@ $root = Split-Path $PSScriptRoot
 $icons = "$root\assets\skimviewer-icons"
 $wix = "$root\benchmarks\results\tools\wix"
 $inno = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+$innoVersion = '6.7.3'
+$innoSum = '9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732'
 # WiX 5 is the last version that is free for everybody. These packages run without .NET.
 $packages = @{
     'WixToolset.Sdk/5.0.2'       = 'E0F1F6003BABB38772E5791B0F41705DD324C74DCED9DA5F6E67D20A411867D8'
@@ -15,7 +17,15 @@ $packages = @{
 function Invoke-Tool { & $args[0] $args[1..99]; if ($LASTEXITCODE) { throw "$($args[0]) failed" } }
 
 if ($Setup) {
-    if (-not (Test-Path $inno)) { Invoke-Tool winget install JRSoftware.InnoSetup --scope user --exact --accept-package-agreements --accept-source-agreements }
+    $ProgressPreference = 'SilentlyContinue' # drawing it takes longer than the download
+    if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1' -ErrorAction SilentlyContinue).DisplayVersion -ne $innoVersion) {
+        $file = "$env:TEMP\innosetup-$innoVersion.exe"
+        Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/is-$($innoVersion.Replace('.', '_'))/innosetup-$innoVersion.exe" -OutFile $file -UseBasicParsing
+        if ((Get-FileHash $file).Hash -ne $innoSum) { throw 'Inno Setup is not the file that was checked' }
+        $done = Start-Process $file '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER' -Wait -PassThru
+        if ($done.ExitCode) { throw "Inno Setup does not install: $($done.ExitCode)" }
+        Remove-Item $file
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($package in $packages.Keys) {
         $folder = "$wix\$(Split-Path $package)"

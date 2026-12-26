@@ -3,7 +3,7 @@
 use crate::features::Feature;
 use crate::mass::{self, Mass, Solid};
 use crate::measure::{Basis, scale};
-use crate::model::{FACE_KINDS, Id, Model, Structure};
+use crate::model::{FACE_KINDS, Geometry, Id, Model, Structure};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short, shorten};
 use crate::shot::color;
@@ -176,8 +176,13 @@ pub fn corners(model: &Model, scene: &Scene) -> Option<[[f64; 3]; 2]> {
     model.summary.envelope.or_else(measured)
 }
 
+/// Of that box.
+pub fn basis(model: &Model) -> Basis {
+    if model.geometry.iter().flatten().any(Geometry::mesh_based) { Basis::Sampled } else { Basis::Exact }
+}
+
 fn around(model: &Model, scene: &Scene) -> Value {
-    corners(model, scene).map_or(Value::Null, |[low, high]| json!({ "size": std::array::from_fn::<_, 3, _>(|i| rounded(high[i] - low[i], 6)), "low": low.map(|v| rounded(v, 6)), "basis": if model.structure.mesh { Basis::Sampled } else { Basis::Exact }.name() }))
+    corners(model, scene).map_or(Value::Null, |[low, high]| json!({ "size": std::array::from_fn::<_, 3, _>(|i| rounded(high[i] - low[i], 6)), "low": low.map(|v| rounded(v, 6)), "basis": basis(model).name() }))
 }
 
 /// The same shape, however often it is placed.

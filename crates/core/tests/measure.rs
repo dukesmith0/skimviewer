@@ -133,6 +133,7 @@ fn single_items_match_their_known_sizes() {
         one(&model, &scene, face(&model, &scene, kind, None)).unwrap()
     };
     is(&whole("cylinder", "cylinder"), &[("area", 200. * pi), ("radius", 5.), ("diameter", 10.)]);
+    is(&whole("cylinder", "plane"), &[("area", 25. * pi)]);
     is(&whole("sphere", "sphere"), &[("area", 576. * pi), ("radius", 12.), ("diameter", 24.)]);
     is(&whole("torus", "torus"), &[("area", 400. * pi * pi), ("ring radius", 20.), ("tube radius", 5.)]);
     assert!((value(&whole("cone", "cone"), "half angle") - 21.80140948635181).abs() < 1e-6);
@@ -143,6 +144,7 @@ fn single_items_match_their_known_sizes() {
     let block = model("block");
     let scene = Scene::of(&block);
     is(&one(&block, &scene, item("b1")).unwrap(), &[("X size", 10.), ("Y size", 20.), ("Z size", 30.)]);
+    assert!((faces(&scene, Filter::default()).iter().map(|f| f.1.area).sum::<f64>() - 2200.).abs() < 1e-6);
     let cylinder = model("cylinder");
     let circle = one(&cylinder, &Scene::of(&cylinder), Item::Whole(edges(&cylinder, 2)[0])).unwrap();
     is(&circle, &[("length", 10. * pi), ("radius", 5.), ("diameter", 10.)]);

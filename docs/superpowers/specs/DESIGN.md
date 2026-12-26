@@ -44,7 +44,7 @@ The targets stand beside what was measured, in the first table of `docs/BENCHMAR
 
 PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux.
 
-What may come after it is at the end of section 11.
+What may come after it is in section 11.
 
 ## 2. Architecture
 
@@ -138,7 +138,7 @@ Everything runs locally. This is a hard requirement, not a preference.
 
 - **The exception, which people allow themselves** (the owner, 2026-12-25): `skimview-update.exe`. Everything is offline until somebody switches on "Automatically check for updates", which is off at first, or clicks "Check for updates". Then it asks GitHub for the number of the newest version, at each start or at that click. GitHub sees the IP address, as every website does, but gets no cookies and no sign-in. The app takes three numbers and a few fixed words from it, and nothing else. All other programs have no network code. `tools/network_check.py` proves that, and that nothing starts this one while the checkbox is off
 - **Updates are installed from inside the app** (the owner, 2026-12-25). The prompt offers "Update", "Later" and "Don't ask again", which switches the checkbox off. Only "Update" downloads something: the same kind of installer as before, and the list of SHA-256, from the release of this repository and nowhere else. SkimViewer closes, the installer asks nothing, and SkimViewer opens again with the same files. It never goes back to an older version. If it fails, the old version stays or comes back, and SkimViewer says why. While it installs, every program of ours that somebody starts ends at once, because the installer cannot replace one that runs. A portable copy opens the releases page instead
-- **What the SHA-256 does not do:** it finds a damaged download, and proves nothing about who made it. Whoever can change a release on GitHub can change the list too. Only a signature closes that gap, see section 10. Windows' SmartScreen says nothing here either: it looks at files that a browser marked as downloaded, and nothing marks this one
+- **Updates are signed** (the owner, 2026-12-25, from 0.1.1 on). The SHA-256 finds a damaged download, but whoever can change a release on GitHub can change that list too. So the list is signed with a key that only the owner has and that is never on GitHub. `skimview-update.exe` holds two public keys, the second for the day when the first is lost, and refuses a list that neither of them signed for the very version it asked for. ECDSA P-256 with Windows' own functions. SkimViewer 0.1.0 does not look for the signature yet. The first download, in the browser, is not covered: Windows warns until the installer itself is signed, see section 10
 - It only understands tags such as `v0.2.0`, with three numbers, on a published release that is not a prerelease. If the repository or the account is renamed, all older versions hear of nothing new any more: they refuse the new address on purpose
 - No telemetry, crash uploads, online help, web fonts or web views
 - MCP uses stdio only. Never add an HTTP or socket transport
@@ -151,7 +151,7 @@ Development needs the network to fetch dependencies and push to GitHub. Commit `
 
 ## 4. Cache
 
-Location: `%LOCALAPPDATA%\SkimViewer\cache`. Key: hash of file contents + cache format version + kernel version + mesh settings.
+Location: `%LOCALAPPDATA%\SkimViewer\cache`. Key: hash of file contents + cache format version + bytes of the kernel program + mesh settings. The same sources give the same bytes (`/Brepro`), so an update that does not change the kernel keeps the cache.
 
 One flat, memory-mappable file per model:
 
@@ -218,7 +218,7 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 | Mouse and keyboard `F1` | The same list as in the README. A test compares the two |
 | Connect an AI assistant… | One sentence to give to the assistant, with a Copy button: "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai" |
 | Check for updates | Works with the switch off as well, and says so if there is nothing newer or GitHub does not answer |
-| Licenses | **Required.** OCCT and LibRaw are LGPL, so people must be able to find the notices |
+| Licenses | **Required.** OCCT is LGPL, so people must be able to find the notices |
 | About SkimViewer | Logo and version. The project's address is text to copy, because the app itself never goes online |
 
 **Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), and Print (Copy picture and Export PNG do it).
@@ -440,7 +440,7 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 
 **Thickness** in `measure` goes from up to 50 places of a face through the material, square to the face, and gives the least and the most. It comes from the triangles and is marked as sampled. A thinner place in between can be missed, and the reply says how many places were looked at.
 
-**`check`** returns `pass`, `fail` or `not verified`, with the measured value, how exact it is, the limit, the face IDs and the file hash. It never passes if a face that matters failed to load: that is the face itself, or any face of the body or file that is checked. Nor does it pass if the value cannot be measured, or if its error could reach across the limit. All of these are `not verified`, with the reason.
+**`check`** returns `pass`, `fail` or `not verified`, with the measured value, how exact it is, the limit, the face IDs and the file hash. It never passes if a face that matters failed to load: that is the face itself, or any face of the body or file that is checked. If the file gives no place for some part, neither do values that depend on where a part is or how it is turned. Nor does it pass if the value cannot be measured, or if its error could reach across the limit. All of these are `not verified`, with the reason.
 
 **STL** results are marked "mesh-based". Units are "not stated in the file", and a limit in mm gives `not verified` until the caller says what the unit is (`--units mm`). Whatever needs STEP data, such as features, face types, names or materials, returns "unsupported" with the reason.
 
@@ -483,11 +483,24 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 
 | Question | Answer |
 |---|---|
-| Sign the installer? Without it, Windows warns at the first start | Later, through the free program for open source (SignPath Foundation) |
+| Sign the installer? Without it, Windows warns at the first start | Later, through the free program for open source (SignPath Foundation). Its certificate names SignPath as the publisher |
 | Publish the release. The repositories are public since 2026-12-24 | Yes: v0.1.0 on 2026-12-25, after trying the draft |
-| Builds and tests on GitHub: every push builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | Yes, now |
+| Builds and tests on GitHub: every pull request and every push to `main` builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | Yes, now |
 | winget, so that `winget install` works | Yes, later. It needs a public release |
 | The two installers | Neither has to replace the other. They must not install twice or damage files, so each one stops if the other is installed |
+
+### How a version is made
+
+Decided by the owner on 2026-12-25, for everything after 0.1.1: **`main` is the latest working code, and the tags record what shipped.** Work is done on short feature branches that go into `main`. A release branch, such as `release/0.1`, is only made when an old version has to be patched, and starts at its tag.
+
+0. Look for newer versions of OCCT, mimalloc and the build tools: Dependabot only watches Rust, the crates and GitHub's actions. `justfile` says how to make a new `tools/conda.lock`, and `tools/build-kernel.ps1` has the version and SHA-256 of OCCT. A newer OCCT means all checks before a merge, and `benchmarks/same.py` against the old kernel
+1. A feature branch is one change that works on its own, and lives for days, not weeks. A worktree is only a second folder on this PC, for two branches at the same time. A pull request brings the branch to `main`, once GitHub has built and tested it, and the branch is deleted
+2. A tag `v0.1.1` on `main` builds the installers again, from nothing but the sources: no cache, nothing from the Python index, every tool with a fixed version. They are tested in other jobs, which cannot change them: all files of NIST, the plugins of `skimviewer-ai`, installing, updating from the published version, removing
+3. The result is a draft, with notes that are written for people and that the owner reads first, and with GitHub's proof of where it was built (`gh attestation verify FILE --repo dukesmith0/skimviewer`)
+4. The owner publishes it with `just publish 0.1.1 KEY`. That checks that the draft comes from the commit that the tag has on the owner's PC, signs it, and checks the signature as the program will. Nothing else publishes. A published release cannot be changed
+5. The job `install` in `build.yml` gets the new version and its two SHA-256, so that it updates from what people have by then
+
+Version 0.1.0 was published by hand, and its files came from a build of the branch instead of the tag. That is why there is a command for it now.
 
 ### Explorer thumbnails (optional add-on)
 
@@ -503,34 +516,29 @@ Added by the owner on 2026-12-23. Reference: [Papa's Best STL Thumbnails](https:
 - No network, like everything else
 - Windows keeps old thumbnails until its own thumbnail cache is cleared. Say so in the README
 
-For development, conda-forge has a prebuilt Windows `occt` 8.0.2 package (`novtk` build). For release, build only the toolkits needed.
 
-## 11. What is left to build
+## 11. What may come
 
-The finished steps are in `docs/HANDOFF.md`, and their plans in `docs/superpowers/plans`.
+Nothing here is started before the owner says so, and the order is not fixed (2026-12-24).
 
-**Step 8** (the owner, 2026-12-25), in this order:
-
-1. Volume and mass of the selected body in the app. Mass only with a density that is in the file
-2. The prompt for a new version: see section 3
-3. GitHub builds and tests every push. Installers for a release are made from nothing but the sources: no cache, and nothing from the Python index. They carry GitHub's attestation: `gh attestation verify FILE --repo dukesmith0/skimviewer`
-4. The comparison below together with new timings of our own, and graphs in both READMEs. Last, so that they show the program that is released
-
-A Ponytail audit by an agent runs at the start of this step, and once more right before the release is published. Every subagent's work is reviewed before it is merged.
-
-**Comparison with other programs.** F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture, memory, processor use and the picture itself. For AI: the AI alone, with a picture, and with SkimViewer, by right answers, seconds and tokens. The owner approved 150 sessions on their plan (10 questions, 3 ways, 5 times), after the merge. Ottogeo is left out for now (2026-12-25); its results of 2026-12-24 stay in `docs/BENCHMARKS.md`.
-Done when: `docs/BENCHMARKS.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
-
-### Future ideas
-
-The comparison is the last planned step. Everything here comes after it, in no fixed order, and only when the owner says so (2026-12-24).
-
-- **Read and change metadata** in the app, the CLI and over MCP. Plan: `docs/superpowers/plans/2026-12-24-future-metadata.md`, with three questions for the owner
-- **Choose the accent color** by hex, RGB or a color picker. Plan: `docs/superpowers/plans/2026-12-24-future-accent-color.md`
+- **winget, and a signed installer** through SignPath Foundation: see the table in section 10
+- **After 0.1.1** (the owner, 2026-12-25): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice
 - **Linux and macOS.** Reading, measuring and the kernel are ordinary Rust and C++. Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
-- **PMI:** the tolerances, datums and notes that belong to the geometry of a STEP file, in the app, the CLI and over MCP. Notes on how Ottogeo reads them are in `docs/OTTOGEO-REPORT.md`
 - **`.obj` and `.3mf` files**
-- **winget and a signed installer:** see the table in section 10
+- **PMI:** the tolerances, datums and notes that belong to the geometry of a STEP file, in the app, the CLI and over MCP. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
+
+**Read and change metadata** in the app, the CLI and over MCP. Reading is there. The shape can never change by it:
+
+- **Only the words are exchanged, never the whole file written anew.** Every other byte stays, so everything that we do not know stays too. Names with accents are written as STEP wants them (`\X\E1`, `\X2\...\X0\`), and an apostrophe is doubled
+- **Safe:** a new file beside the old one, read back, compared, then both swapped in one go. Refused if the file has changed meanwhile, is read-only or has a digital signature. The cache is kept under the new hash
+- **What can change:** name, description, author and organization of the file; name, ID, description, material and existing properties of a part; the one line of text at the start of an STL. Never the units, because that would change the size
+- **Where:** "Edit metadata" under Preferences, off at first. `skimview edit FILE --set author="Jane Doe" --set b3.material="Steel" [-o COPY] [--dry-run]`
+- **For the owner to decide,** with a suggestion each: an eighth MCP tool `edit`, only there after `skimview mcp --allow-edit`, because no tool writes a file today. Change the file itself, and a copy on request. New properties later, because they add entries instead of exchanging words
+
+**Choose the accent color** by hex, RGB or a color picker, in the row of System, Light and Dark:
+
+- It has to be readable: 4.5:1 for text and 3:1 for lines, in both themes. No single color does that on black and on white, so the chosen one is made only as much lighter or darker as it takes, and the picker says so
+- Gray, or the color of the part, gets a warning. Pictures of the CLI and MCP, thumbnails and the orange of "Contrast" stay as they are
 
 ## 12. Testing
 
@@ -580,7 +588,7 @@ They are in `benchmarks/speed`, `generated`, `correctness` and `stl`. The owner 
 | `screws_10000`, 6 MB | One part placed 10,000 times |
 | `bodies_1000_unique`, 24 MB | 1,000 different bodies: streaming |
 
-**`correctness/`: NIST test parts, ignored by git.** STEP files exported from commercial CAD. Search the folder recursively and skip anything that is not STEP. There are no expected values supplied, so check: loads without error, failed-face count is no worse than full repair, metadata and colors are present, and the render looks right. Record face counts and envelopes from the first reviewed run, and fail on later changes. Ignore tolerances (PMI) for now.
+**`correctness/`: NIST test parts, ignored by git.** STEP files exported from commercial CAD. Search the folder recursively and skip anything that is not STEP. There are no expected values supplied, so check: loads without error, failed-face count is no worse than full repair, metadata and colors are present, and the render looks right. Record face counts and envelopes from the first reviewed run, and fail on later changes. Ignore tolerances (PMI) for now. GitHub opens them as well, with the finished program.
 
 **`stl/`: real-world STL files, ignored by git.** Read-only. The licenses differ and are listed in its `SOURCES.md`. Its `expected.json` gives each file's format, triangle count, envelope, connected pieces, open edges, edges shared by more than two triangles, and triangles without area. Vertices count as the same point only if their coordinates match exactly.
 
@@ -632,13 +640,15 @@ What is not said above. The first table is the owner's, the others were decided 
 |---|---|
 | Parts that the file marks as hidden stay hidden, and the CLI says so | It is what the author saw. `--isolate` shows them |
 | Parts stored in other files are not opened, only counted and reported | A STEP file from a stranger should not make us open other files |
-| Files with ready-made triangles instead of surfaces are shown as they are | They have no exact geometry. Their areas are marked as not exact |
+| Files with ready-made triangles instead of surfaces are shown as they are | They have no exact geometry. All their sizes and areas are "sampled", and a `check` of them says so with the note "mesh-based", as for an STL file |
 | The kernel may use half of the PC's memory, and may be silent for 5 minutes | One hard body can take minutes |
 | Out of memory, the kernel stops at once instead of cleaning up | Cleaning up can need memory. Windows' heap then waited for itself forever, until the time limit |
 | A model whose exact shapes are missing from the cache is read again | It could be shown, but not measured |
 | Cache files (`.skim`) can be opened directly | The fast tests use this, so that they never start the kernel |
 | STL files are not cached | Reading and preparing one takes 40 of the 216 ms for 950,000 triangles. A cache file would be larger than the STL (84 instead of 50 bytes for each triangle) and has to be read too |
 | A model without enough memory for it gives an error, for STL files | Rust would end the program |
+| OCCT is built from its source with `just setup`, and only the part that the kernel uses. Not the package of conda-forge | That one needs FreeImage 3.18.0, which has known holes that nobody closes ([Debian's list](https://security-tracker.debian.org/tracker/source-package/freeimage)), and 23 more DLLs for pictures and fonts. Reading a STEP file needs none of them, and on 56 files the results are the same, down to the sign of four zeros |
+| The app, `skimview`, the updater and the thumbnails have Control Flow Guard, the kernel does not. Nothing has the shadow stack (CET). `tools/dist_check.py` looks | Both make it harder for a damaged file to take over a program. In the kernel they make loading a file 7 % and another 16 % slower, probably because OCCT makes very many small calls. It is a process of its own, and taking away its rights comes after 0.1.1. In our other programs the first costs nothing that can be measured, the second up to 4 % |
 | mimalloc 3.7.3 from conda-forge, with its unsigned `mimalloc-redirect.dll` | The file is the same as the one in Microsoft's own repository (git blob `9c74cb347298`), and Defender finds nothing in it. Without that DLL, mimalloc cannot take the place of Windows' memory management. MIT license, so its text has to come with the release |
 
 ### App and pictures
@@ -685,7 +695,7 @@ What is not said above. The first table is the owner's, the others were decided 
 | A face that was not read completely cannot be measured, and neither can its body | The number would look right and be wrong |
 | Parts that the file places larger or mirrored are measured as placed | It is what one sees |
 | On an STL, a click while measuring takes the nearest corner of the mesh, and elsewhere the point under the mouse | There are no faces to measure. Before, a click on the surface gave no distance at all |
-| A volume is worked out twice, with precisions of 1e-6 and 1e-9. If they agree to 1e-5 it is "exact", otherwise "sampled" | OCCT's own estimate of its error is far too small. On 8 files compared with a precision of 1e-11, the ones that agree were right to 2e-7 |
+| A volume is worked out twice, with precisions of 1e-6 and 1e-9. If they agree to 1e-5 it is "exact", otherwise "sampled". More than 1 % apart, there is no answer | OCCT's own estimate of its error is far too small. On 8 files compared with a precision of 1e-11, the ones that agree were right to 2e-7 |
 | A total for the whole file only if every body has a volume. If not, the answer names the bodies and the reason | A sum without some of the bodies would look right and be wrong |
 | A density from the file counts only with a unit of mass per volume | `RC_Buggy` has values that would fit g/cm³, such as 2.7 for aluminum, but its unit is gram and centimeter to the power of 0, which is none. Reading it as g/cm³ would be an assumption, and this program makes none (the owner, 2026-12-25). The NIST files say 1000 kg/m³, which looks like a default of the CAD program. The answer says that it is stated in the file |
 | An STL whose triangles all face inward still has a volume | The surface is closed, and which way round it was written says nothing about the size |

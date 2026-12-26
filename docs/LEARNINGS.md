@@ -9,9 +9,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **`SetShapeProcessFlags()` before `ReadFile()` is silently ignored.** Call it after `ReadFile()` and before `Transfer()`, then check that both the failed faces and the time changed
 - **OCCT's assembly reader looks through every relationship again for each placed part.** One part placed 10,000 times took 22 s. Reading the structure ourselves in one pass takes 0.45 s in total. That reader also opens other files named inside the STEP file
 - **Most lost faces are lost by meshing, not by repair.** A face not much larger than the allowed error collapses to nothing. Meshing it again with a smaller error took `RC_Buggy` from 8 lost faces to 2, and `KR600` from 11 to 8. Stronger repair did not bring them back
-- **Skipping repair loses 47 to 97 % of the faces** (measured on Linux). The result looks fast and is useless
 - **Threads help if no two of them work on bodies that share geometry.** `KR600` went from 5.2 to 1.8 s with 8 threads. On Linux, threads were no faster on 2 cores, and about 2x slower in another test. The Windows segment heap is on too, and how much it adds is not measured yet
-- **Threads wait for each other when they ask for memory.** mimalloc instead of Windows' own memory management brought the first body of `KR600` from 1074 to 780 ms, for 14 MB more. The results are the same to the byte
 - **Measure again after a bottleneck is gone.** More threads than cores gained nothing before mimalloc. With it, 16 instead of 8 on 8 cores finish `RC_Buggy` in 3.7 instead of 4.4 s
 - **The number of threads never changes the result.** 1, 2, 4 and 16 threads, and 16 threads on a single processor, gave the same bytes for five large files. One processor takes 10 s for `KR600` instead of 3
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
@@ -25,6 +23,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **It writes to stdout in two different ways**, which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines. With a cut on one, the kernel gave 5,439 mm² instead of 5,681 mm² until it asked `GeomLib_IsPlanarSurface`. `flat_faces_as_splines` in `tests/kernel.rs` rewrites a file that way
 - **`BRepAlgoAPI_Section` crashes on a face without a surface,** the ready-made triangles of AP242 files, with 0xC0000005 instead of an error. Ask `triangles_only` for every face before a cut. All other cuts of the same request were lost with it
+- **`BOPAlgo_Tools::WiresToFaces` also returns the air inside a hollow cut.** Going from outside in, material and air take turns at every line. `BRepAlgoAPI_Common` returns only material, but took three times as long as the whole section
 
 ## Windows
 
@@ -38,7 +37,6 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **`command | tail || exit` never exits**, because only `tail` counts. A failed build went unnoticed, and the old kernel was compared with itself. Use `set -o pipefail`, and check that the two files to compare differ
 - **mimalloc ignores `_set_new_handler` and `_set_new_mode`.** Stopping at the memory limit needs `mi_register_error`
 - **The first start of a new program file is slow**, because Windows scans it: about half a second in tests. Start it once before timing
-- **About 140 ms of each `skimview render` is the AMD driver starting**, out of 158 to 250 ms for a cached model
 - **From inside the Claude desktop app, changes under HKCU and new folders in `%LOCALAPPDATA%` are private copies.** Test the installer and thumbnails from a normal terminal
 - **Windows does not remember that a thumbnail failed.** It asks again on every visit. A file that runs into the time limit needs a note of our own (`slow` in `cache.rs`)
 - **One slow thumbnail program blocks the others.** All of them share one helper process of Windows. PowerToys hung on a 110 MB STL, and our refusal of a damaged STEP file took 30 s instead of 0.02 s
@@ -48,6 +46,24 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Nothing says which way up a bitmap from `IShellItemImageFactory` is stored.** `GetObject` gives a positive height for both ways. `GetDIBits` with a negative height always gives it from the top down. Check with a picture whose top is known
 - **On Windows 11 a folder that a script opens can become a tab in the window that somebody is using.** Its handle is then the one of that window. Do not photograph or steer Explorer that way
 - **WinHTTP has a time limit for each step and none for everything together** (60 s to connect, for each address). `skimview-update.exe` ends itself after 10 s
+
+## Installers and updates
+
+- **PowerShell passes `$null` to a Windows function as an empty text.** `AssocQueryStringW` then finds no program at all, and an installed SolidWorks looked like a leftover entry. `[NullString]::Value` passes nothing
+- **The registry alone does not say what opens a file.** SolidWorks is only under `OpenWithProgids` in HKLM, with no default value and no choice of the user, and Windows still opens `.step` with it. Ask `AssocQueryStringW`
+- **PowerShell cannot pass `OPTIONS="step stp"` to msiexec.** It moves the quotes to the front, msiexec shows its help and installs nothing. A list with commas gets through
+- **An MSI update skips a file when the old one has a higher version.** If the old product is then removed, the file is missing. `REINSTALLMODE=amus` in `skimviewer.wxs` replaces every file
+- **A failed MSI update can leave a product that cannot be removed.** With `MajorUpgrade` after `InstallInitialize`, Windows brought back the old files but kept the entry of the new package, whose copy it had deleted. Removing it ended with "SecureRepair Failed" and asks for admin rights. Comparing files and settings did not show it, only the product code did
+- **`msiexec /qn` restarts the computer without asking** when a file is in use, here the thumbnail DLL. It did that to the owner in the middle of a test. The package now has `REBOOT=ReallySuppress`, and every `msiexec` in a script needs `/norestart`
+- **An `.msi` without admin rights cannot replace a DLL that Explorer has loaded.** It fails with 1603 and leaves the old version as it was. The `.exe` renames the DLL first, which Windows allows
+- **Windows Installer sends Ctrl+C to console programs that use its files,** and to the script that started them. An assistant's server with a console is closed that way, and the update goes through
+- **If an `.msi` without admin rights fails after its product is registered, SkimViewer is listed twice,** and only an administrator can remove the second entry. Never put a step there that can fail. `Register` is there, so its failure is ignored
+- **Windows Server lets only administrators install an `.msi`** (1625). On GitHub's machines the policy `DisableMSI=0` allows it
+- **Inno Setup does not bring back what it replaced or deleted before a failure.** `crates/update/src/install.rs` copies the old files first
+- **A program or DLL in use can be moved, but not replaced.** Opening it for writing tells whether it runs
+- **A file that was checked can be exchanged before it is started.** It stays open, shared only for reading, until the installer ends
+- **A program that shows a message is in use while it does.** During an update another program has to say it
+- **`ISCC.exe` has no version number in it.** Inno Setup writes its version to the registry when it is installed (`tools/dist.ps1`)
 
 ## Triangles
 
@@ -62,14 +78,12 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Real CAD bodies are often open.** 8 of the 60 shapes in `KR600` are. Three of them have slits of only 0.03 mm, where a tiny face failed. The white and green star on its base is in the model: the floor of the arm (`b12`) lies exactly on the base (`b8`), and shows in a section because `b12` is open and not filled
 - **A plane exactly on a face flickers.** Moving it by a millionth of the model's size into the part that stays fixes that
 - **-0 is a trap.** `atan2` turns by 180° for -0, and equal points get different hashes. Adding 0 removes it
-- **A better order for the graphics card's vertex cache can be slower.** meshoptimizer halved the vertex work for `nasa_moon_tycho`, and the picture took 20 % longer, because of its step against overdraw. Measured by a research agent on one STL
 - **A line that is made longer on the screen must also go on into the depth.** Edges are drawn a little too long, so that corners close. The depth stayed as it was, and the face beside a line hid 5 to 36 % of it. Nobody saw the thin gaps until the lines around a selection became thicker (`lines_have_no_gaps` in `visual.rs`)
 
 - **A pattern made from screen pixels swims over the part when the camera moves.** The lines on a cut did, and the owner saw it first. Count in mm along the plane. A distance that doubles or halves with the zoom was still wrong for the owner: it looked like the part was changing. Keep it fixed, and fade the lines out where they would run into each other (`cap_ps`, `the_hatching_stays_on_the_cut`)
 - **A quick time for one picture says little about a real window.** With a frame every 16.7 ms the graphics card saves power and takes up to 1.6 times as long for each as at 165 a second. Measure at the pace of the screen, and ask how fast that really is: this one shows 165 a second, not 60
 - **Ask the graphics card where something is, not the triangles.** The depth under the mouse is one read. Looking through a million triangles was a stutter at the start of every drag. But the answer waits for the picture before it, so do not ask while zooming
 - **When a plane lies exactly on a face, "cut" needs a rule.** Ours is the material just behind the plane. The kernel's lines alone left such a face out, and the area was 4 % too small. "Align to a face" makes this case every time
-- **Mixing a faint ghost needs no sorting.** At 3 to 11 % per layer the order cannot be seen
 - **A size from `Geometry::bounds` is in the numbers of the file.** An STL in meters is placed 1,000 times larger, so its hatching was too fine to see and its edges faded out. `size` in `render.rs` counts the placement
 - **What arrives after a picture must ask for a new one.** The exact lines of a cut came a moment later and stayed invisible until something else moved. Tests that call `Renderer::draw` themselves never see that, so `Scene::changed` has its own
 
@@ -86,6 +100,10 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **`(PI * t).sin()` is slightly negative at t = 1, and `powf` of that is NaN.** One icon with such a point made 21 tests of the app fail. `max(0.)` first
 - **winit forgets the theme given to `set_theme` when the settings of Windows change.** Set it again after `ThemeChanged` and when the window gets the focus
 - **`Icon::from_resource` without a size gives the large icon, and Windows shrinks it.** Ask for 16 and 32 points times the scale
+- **egui shows no tooltips in a layer while a menu that belongs to it is open.** The three buttons at the top right had their names, but not while one of them had opened its menu, which is when the owner looked for them. A menu made with `Popup::new` and a layer of its own leaves the buttons alone
+- **egui's scroll bar lies on top of what is there.** It reserves no room and grows to 10 points under the mouse, so the right half of a button at the edge could not be clicked. `spacing.scroll.floating_allocated_width` reserves the room
+- **An egui panel forgets its width when its content is narrow for one picture.** While a file loaded, the sidebar said only "No file is open", shrank to 180 points and stayed there. `ui.take_available_width()` keeps it. A test that compared the place of the 3D view before and after found it
+- **`null` for a plain `bool` makes serde refuse the whole settings file.** A setting that changes its type gets a new name
 
 ## STL
 
@@ -130,16 +148,24 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **A test program is locked while it runs,** so a build next to it fails with "access denied"
 - **A copied or moved `target/kernel/build` has the wrong paths.** Delete it, and CMake makes a new one
 - **`cargo test -p X` compiles shared crates again, with fewer features.** On GitHub the render tests took 259 s that way, and 13 to 20 s with `--workspace --test X`
+- **`tools/build-kernel.ps1` without `-Env` waits forever,** because PowerShell asks for the missing value and nobody sees it. Use `just kernel`
+- **The same sources gave another kernel each time,** because the linker writes the time into a program. `/Brepro` for the linker ends that: two builds from nothing had the same SHA-256. It only holds for the same compiler, so its version is fixed too
+- **`editbin` does not know `/CETCOMPAT:NO`** and only warns. The flag is bit 0 of the debug entry of type 20 in the program
+- **Time a copy of the same program too.** Two equal copies of `skimview` differed by up to 3 %, so anything below that says nothing
+- **conda checks the SHA-256 in an explicit list** (`conda list --explicit --sha256`): with a wrong last digit it stops with ChecksumMismatchError. A sum of the wrong length is not a test of that
+- **On GitHub a job that is skipped by `if:` counts as passed,** and a workflow that is skipped by a path filter is waited for forever. If `main` asks for a check, that check has to run for every pull request
+- **GitHub lets a pull request use the caches of `main`, but `main` never those of a pull request.** So `main` has to build too
 
 ## Testing and measuring
 
+- **A test that reaches no line of its own is not a useless test.** 169 of 295 fast tests reach nothing that another one does not reach too, and all but one of those read closely still checked something of their own: another value, another file or another order. Read before deleting (2026-12-25)
 - **Tests that start programs should start them side by side.** Two tests started 9 and 10 of them one after the other and took 0.22 and 0.33 s of the 0.2 s limit, on `main` as well. Together they are inside it, with every check still there. One `cmd` for three links instead of three took 91 instead of 148 ms
 - **The window title is no sign that a new file is loaded.** It comes with the tree, before any body. A timing that waited for it closed every window at "0 of 60 bodies", and the owner saw it first. The file in the cache folder is the sign
 - **OCCT's shapes before the repair can lack half of the faces**, and still count as a body. Ask for `failed_faces()` before showing or timing an early version
 - **"Failed" must never look like "nothing there".** An outline that could not be calculated came back empty, just like a plane that misses the body. A test accepted it, and a code review found it
 - **An expected value that was estimated is no expected value.** The test plate was said to have 44 faces and has 42. Count by hand from the construction, by type of face, before changing the number
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
-- **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, set `ROOT` to the main folder for the correctness check, and look for "skipped" in the output
+- **A new worktree lacks the files that git ignores:** the NIST and speed files, and three large generated models. Three safety tests used to print "skipped" and pass, and now they fail. Copy `benchmarks/generated`
 - **`cmd.exe` started by a path with `/` takes its own name for options.** `System32/cmd.exe /c echo 1` runs `md` and makes folders. Tests for bad answers passed for that reason. Start it as `cmd`, and have a good answer in the same test
 - **A process that lives for milliseconds is missed by looking again and again.** A job object counts every process that was ever in it (`started` in `tools/network_check.py`)
 - **A test that waits for "being worked out" passes once and then fails,** because the kernel's answer stays in the cache as `.mass`. `the_kernel_measures_for_the_app` deletes that file first
@@ -147,27 +173,8 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Only the program that made a file may delete it.** The kernel was told to delete a damaged cache file that it could not read. A test gives it a STEP file in that place, to see it refused, and `benchmarks/generated/block.step` was gone. Now the kernel only reads, and the cache, which knows its own files, deletes
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
 - **A lock that is taken back at once starves everyone who polls for it.** One timing run kept three agents waiting for 17 minutes, although it released the lock after each file. Whoever arrives has to wait longer than one polling interval before the first try
-- **egui shows no tooltips in a layer while a menu that belongs to it is open.** The three buttons at the top right had their names, but not while one of them had opened its menu, which is when the owner looked for them. A menu made with `Popup::new` and a layer of its own leaves the buttons alone
-- **egui's scroll bar lies on top of what is there.** It reserves no room and grows to 10 points under the mouse, so the right half of a button at the edge could not be clicked. `spacing.scroll.floating_allocated_width` reserves the room
-- **`BOPAlgo_Tools::WiresToFaces` also returns the air inside a hollow cut.** Going from outside in, material and air take turns at every line. `BRepAlgoAPI_Common` returns only material, but took three times as long as the whole section
 - **A window station has a clipboard of its own.** That way a test can check what other programs get to paste without touching the clipboard of whoever uses the computer
 - **All bodies of a cached model are in one mapped file.** Adding up the length of that block for each body made a 7 MB assembly weigh gigabytes, and its tab was put away at once. Nothing looked wrong, it was only read again each time. The timing of a tab change found it. `Geometry::size` counts a body's own part
-- **An egui panel forgets its width when its content is narrow for one picture.** While a file loaded, the sidebar said only "No file is open", shrank to 180 points and stayed there. `ui.take_available_width()` keeps it. A test that compared the place of the 3D view before and after found it
-- **PowerShell passes `$null` to a Windows function as an empty text.** `AssocQueryStringW` then finds no program at all, and an installed SolidWorks looked like a leftover entry. `[NullString]::Value` passes nothing
-- **The registry alone does not say what opens a file.** SolidWorks is only under `OpenWithProgids` in HKLM, with no default value and no choice of the user, and Windows still opens `.step` with it. Ask `AssocQueryStringW`
-- **PowerShell cannot pass `OPTIONS="step stp"` to msiexec.** It moves the quotes to the front, msiexec shows its help and installs nothing. A list with commas gets through
-- **An MSI update skips a file when the old one has a higher version.** If the old product is then removed, the file is missing. `REINSTALLMODE=amus` in `skimviewer.wxs` replaces every file
-- **A failed MSI update can leave a product that cannot be removed.** With `MajorUpgrade` after `InstallInitialize`, Windows brought back the old files but kept the entry of the new package, whose copy it had deleted. Removing it ended with "SecureRepair Failed" and asks for admin rights. Comparing files and settings did not show it, only the product code did
-- **`msiexec /qn` restarts the computer without asking** when a file is in use, here the thumbnail DLL. It did that to the owner in the middle of a test. The package now has `REBOOT=ReallySuppress`, and every `msiexec` in a script needs `/norestart`
-- **An `.msi` without admin rights cannot replace a DLL that Explorer has loaded.** It fails with 1603 and leaves the old version as it was. The `.exe` renames the DLL first, which Windows allows
-- **Windows Installer sends Ctrl+C to console programs that use its files,** and to the script that started them. An assistant's server with a console is closed that way, and the update goes through
-- **If an `.msi` without admin rights fails after its product is registered, SkimViewer is listed twice,** and only an administrator can remove the second entry. Never put a step there that can fail. `Register` is there, so its failure is ignored
-- **Windows Server lets only administrators install an `.msi`** (1625). On GitHub's machines the policy `DisableMSI=0` allows it
 - **On battery the PC is slower.** `just test` takes 3.0 to 3.3 s instead of 2.6, and up to 9 tests miss their 200 ms. Look at the charger before looking for the cause in the code
 - **The resting mouse changes a picture.** Windows opens every window a little further along, so something else lights up under the pointer. `viewers.py` switches off the window's input, instead of moving somebody's mouse
 - **A viewer that crashes may only have been started in the wrong folder.** Foxtrot looks for its shaders where it is started
-- **Inno Setup does not bring back what it replaced or deleted before a failure.** `crates/update/src/install.rs` copies the old files first
-- **A program or DLL in use can be moved, but not replaced.** Opening it for writing tells whether it runs
-- **A file that was checked can be exchanged before it is started.** It stays open, shared only for reading, until the installer ends
-- **A program that shows a message is in use while it does.** During an update another program has to say it
-- **`null` for a plain `bool` makes serde refuse the whole settings file.** A setting that changes its type gets a new name

@@ -8,9 +8,10 @@ class Notices(unittest.TestCase):
         entries = notices.entries()
         text = notices.write(entries)
         names = {e.name for e in entries}
-        self.assertLessEqual({"occt", "mimalloc", "libraw", "freeimage", "egui", "accesskit", "windows"}, names)
+        self.assertLessEqual({"occt", "mimalloc", "egui", "accesskit", "windows"}, names)
         self.assertNotIn("winresource", names, "it only runs while building")
-        for words in ("GNU LESSER GENERAL PUBLIC LICENSE", "The Chromium Authors", "Microsoft Corporation, Daan Leijen", "Emil Ernerfeldt", "https://github.com/Open-Cascade-SAS/OCCT"):
+        self.assertNotIn("freeimage", names, "it has holes that nobody closes")
+        for words in ("GNU LESSER GENERAL PUBLIC LICENSE", "Open CASCADE exception", "The Chromium Authors", "Microsoft Corporation, Daan Leijen", "Emil Ernerfeldt", "https://github.com/Open-Cascade-SAS/OCCT"):
             self.assertIn(words, text)
 
     def test_a_dll_that_nobody_knows(self):

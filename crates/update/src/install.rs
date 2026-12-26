@@ -96,14 +96,17 @@ fn outcome(ended: std::io::Result<Option<i32>>) -> Result<(), Failed> {
     }
 }
 
-/// This finds a damaged download. It proves nothing about who made the installer: whoever can change that on GitHub can
-/// change the list of sums too. Only a signature would.
+/// This finds a damaged download. Who made the installer is what signature.rs looks at.
 pub fn sha256(bytes: &[u8]) -> String {
+    digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn digest(bytes: &[u8]) -> [u8; 32] {
     let mut sum = [0; 32];
     // SAFETY: both are plain memory, and it knows how long they are.
     let done = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut sum) };
     assert!(done.is_ok(), "Windows has SHA-256");
-    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+    sum
 }
 
 /// The file, if it is the one with this SHA-256. For as long as this is open, nobody can change, replace or delete it.

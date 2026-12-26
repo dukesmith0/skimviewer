@@ -1,0 +1,5 @@
+# The same compiler here and on GitHub, so that nothing changes that nobody has looked at
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy"]

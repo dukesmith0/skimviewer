@@ -39,7 +39,7 @@ The same files on the same laptop, 10 runs each, all programs timed from the out
 
 Download `SkimViewer-setup.exe` from the [latest release](https://github.com/dukesmith0/skimviewer/releases) and start it. It installs for you alone and needs no admin rights. Made for Windows 10 (22H2) and 11, 64 bit, and tested on Windows 11.
 
-**Windows will warn you,** because the installer is not signed. Click **More info**, then **Run anyway**. To be sure that the file is the right one, compare what `Get-FileHash SkimViewer-setup.exe` says in PowerShell with `SHA256SUMS.txt`.
+**Windows will warn you,** because the installer is not signed. Click **More info**, then **Run anyway**. To see whether the download is complete, compare what `Get-FileHash SkimViewer-setup.exe` says in PowerShell with `SHA256SUMS.txt`. To see that GitHub built it from the sources in here, use [GitHub's `gh`](https://cli.github.com): `gh attestation verify SkimViewer-setup.exe --repo dukesmith0/skimviewer` (from 0.1.1 on). Updates from inside SkimViewer are signed, and checked before anything is installed.
 
 One page asks what you want. All of it can be changed later in SkimViewer, under Preferences, File types and Explorer.
 
@@ -134,7 +134,7 @@ See [the questions with the right answers](docs/BENCHMARK-QUESTIONS.md) and [all
 
 ## Build it yourself
 
-You need Rust, the MSVC build tools, [just](https://github.com/casey/just) and [Miniforge](https://conda-forge.org/download/). `just setup` needs the network once, everything after that works offline.
+You need Rust, the MSVC build tools, [just](https://github.com/casey/just) and [Miniforge](https://conda-forge.org/download/). `just setup` needs the network once and takes about 10 minutes, everything after that works offline.
 
 ```
 just setup

@@ -10,8 +10,9 @@
 
 mod github;
 mod install;
+mod signature;
 
-use github::{LARGEST, REPOSITORY, SUMS};
+use github::{LARGEST, REPOSITORY, SIGNATURE, SUMS};
 use install::{Failed, Installer};
 use skimview_core::update::{DAMAGED, DOWNLOAD, INSTALL, READY, TELL, UNFINISHED};
 use skimview_core::{Version, version};
@@ -77,8 +78,11 @@ fn update(wanted: &str, app: &Path) -> Result<(), Failed> {
         DOWNLOAD
     });
     let list = fetch(SUMS, 1 << 16)?;
+    let sum = signature::signed_sum(&signature::KEYS, &list, installer.file(), new, &fetch(SIGNATURE, 1 << 10)?)?;
     let bytes = fetch(installer.file(), LARGEST)?;
-    let sum = github::sum(&list, installer.file()).filter(|sum| *sum == install::sha256(&bytes)).ok_or(DAMAGED)?;
+    if install::sha256(&bytes) != sum {
+        return Err(DAMAGED);
+    }
     println!("{READY}");
     if told.recv().is_ok() {
         install::hand_over(app, installer, &bytes, &sum);

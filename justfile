@@ -4,9 +4,15 @@ env := env_var_or_default("SKIMVIEW_ENV", env_var("USERPROFILE") / "miniforge3/e
 
 # The tests are chosen with --workspace and not with -p. Otherwise cargo compiles shared crates again, with fewer features
 
-# One-time setup: OCCT 8.0.2 and build tools in a conda environment. Needs the network
-setup:
-    conda create -y -n skimviewer -c conda-forge --override-channels "occt=8.0.2=*novtk*" mimalloc=3.7.3 cmake ninja just cargo-deny
+# One-time setup: build tools and mimalloc in a conda environment, every package with its SHA-256, and OCCT. Needs the network.
+# For newer ones, make an environment from: -c conda-forge --override-channels mimalloc=3.7.3 vc14_runtime cmake ninja just cargo-deny openssl
+# and save it with: conda list -n skimviewer --explicit --sha256
+setup: && setup-occt
+    conda create -y -n skimviewer --file tools/conda.lock
+
+# The part of OCCT 8.0.2 that we use, built from its source into that environment
+setup-occt:
+    ./tools/build-kernel.ps1 -Env "{{env}}" -Setup
 
 # Build the C++ kernel into target/kernel, with the DLLs it needs beside it
 kernel:
@@ -37,15 +43,16 @@ accept:
 fixtures: build
     cargo run --release --offline --example fixtures -- benchmarks/generated crates/core/tests/fixtures
 
-# Crashing, hanging, lying and killed kernels, damaged files, memory limits, and no network
+# Crashing, hanging, lying and killed kernels, damaged files, memory limits, signing, and no network
 test-safety: test-crashes test-network
+    python benchmarks/kernel_check.py
 
 # The part of test-safety that needs no release build
 test-crashes:
     cargo test --offline -q --workspace --test kernel
     cargo test --offline -q --workspace --test mcp -- --ignored
     cargo test --offline -q --workspace --bin skimviewer -- --ignored
-    python benchmarks/kernel_check.py
+    python tools/release.py test
 
 # The part of test-safety that looks at the release build
 test-network:
@@ -55,6 +62,14 @@ test-network:
 # One-time setup of the tools that make the installers. Needs the network
 setup-dist:
     ./tools/dist.ps1 -Setup
+
+# Once, for the owner: the two keys that sign updates, into a folder outside of this one
+new-keys folder:
+    python tools/release.py new-keys "{{folder}}"
+
+# For the owner: checks the draft that a tag made, signs it and publishes it
+publish version key:
+    python tools/release.py publish {{version}} "{{key}}"
 
 # What people download, in target/dist: the installers, the portable zip and their SHA-256
 dist: build

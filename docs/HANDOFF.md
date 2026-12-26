@@ -39,7 +39,7 @@ All 33 NIST files, 6 speed files and 12 STL files open and match the reviewed va
 
 **Nothing, until the owner says so.** They wanted to stop here (2026-12-25). Only they publish the release. SkimViewer is installed on this PC and belongs to them, so do not start, change or remove it, and do not run `tools/install_check.py` here.
 
-**The owner tries the draft release:** the installer once by hand, because the version they have cannot update itself yet, then volume and mass, updates, the graphs in both README files, and the plugins of `skimviewer-ai`. Fix what they find. After a fix, new installers in the draft.
+**The owner has tried the draft release (2026-12-25):** the installer, volume and mass, the prompt for updates, and the MCP plugin in Claude Code are good. What is left before they publish it: protect `main` and the tags `v*` on GitHub. Soon after it, a small v0.1.1, because only then an update between two published releases can be tested.
 
 **A suggestion to decide on:** the key of the cache holds the bytes of the kernel program, so after every update each STEP file is converted and stored once more, also if the kernel's sources are the same. A key made of its sources would avoid that. See "how large the cache gets" in `docs/BENCHMARKS.md`.
 

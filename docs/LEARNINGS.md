@@ -115,7 +115,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Trimming zeros needs a look at the decimal point.** 6,000,000 mm³ without decimals became 6. The unit test of the function never asked for 0 decimals
 - **"Equal to the limit" is only good news for an exact value.** `check` let a diameter from a spline pass, because it was equal to its limit to the last digit. Nobody knows that of an approximation
 - **JSON errors from serde quote the text that did not fit.** Text from a stranger's file would then reach the AI as part of our message. Give the line and column only
-- **What a file states can be a default that nobody chose.** The NIST files give a density of 1000 kg/m³ next to a volume and a mass of 0, and `RC_Buggy` has a density of 1.0 without a unit. Say where a value comes from, and ignore one without a proper unit
+- **What a file states can be a default that nobody chose.** The NIST files give a density of 1000 kg/m³ next to a volume and a mass of 0, and `RC_Buggy` has densities whose unit is gram and centimeter to the power of 0. Say where a value comes from, and ignore one without a proper unit
 - **clap 4: a list of positional arguments that may start with "-" swallows the options after it.** `measure FILE ID --json` lost its `--json`. Use one field for each argument
 - **clap 4: a struct with the same name as the command it is flattened into stops the program at the start**, because both become a group of that name. `#[group(skip)]` on the struct
 - **Networking comes in through default features.** The transports of `rmcp` bring it, and `links` in `egui-winit` brings a browser launcher. `cargo deny` stops both

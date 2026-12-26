@@ -4,9 +4,10 @@
     python benchmarks/charts.py ai OUT_FOLDER TOKENS.json RUN.json...  what learn.py and questions.py in skimviewer-ai have written
 
 One bar for each program, in panels with a scale of their own, because a small part takes a hundredth of what a large
-assembly takes. SkimViewer is blue, all others are gray, and every bar has its number.
+assembly takes. Right answers and seconds are one plot, because one is worth little without the other. SkimViewer is blue, all others
+are gray, and everything has its number.
 """
-import json, statistics, sys
+import json, math, statistics, sys
 from html import escape
 from pathlib import Path
 
@@ -24,17 +25,22 @@ def seconds(v):
     return f"{v:.2f} s" if v < 10 else f"{v:,.0f} s"
 
 
-def draw(out, name, title, below, panels, whole=None):
-    """`panels` is a list of a heading and rows: name, value or None, the number as text or why there is none, and whether it is ours.
-    The longest bar fills its panel, or a bar of `whole` would."""
-    height = 64 + sum(30 + ROW * len(rows) for _, rows in panels) + 6
+def page(out, name, title, below, height, inside):
+    """`inside` gets the colors and a function for texts, and returns what comes under the title."""
     for mode, ink in INK.items():
         text = lambda x, y, words, size=12, color="text", bold=False: f'<text x="{x}" y="{y}" font-size="{size}" fill="{ink[color]}"{" font-weight=" + chr(34) + "600" + chr(34) if bold else ""}>{escape(words)}</text>'
         parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" font-family="system-ui, -apple-system, \'Segoe UI\', sans-serif" role="img">',
                  f"<title>{escape(title)}</title>", f'<rect width="{WIDTH}" height="{height}" rx="8" fill="{ink["page"]}"/>', text(16, 28, title, 16, bold=True), text(16, 48, below, 12, "quiet")]
-        y = 64
+        (Path(out) / f"{name}-{mode}.svg").write_text("\n".join([*parts, *inside(ink, text), "</svg>"]) + "\n", "utf-8")
+
+
+def draw(out, name, title, below, panels):
+    """Bars. `panels` is a list of a heading and rows: name, value or None, the number as text or why there is none, and whether it is
+    ours. The longest bar fills its panel."""
+    def inside(ink, text):
+        parts, y = [], 64
         for heading, rows in panels:
-            most = whole or max((v for _, v, _, _ in rows if v is not None), default=0) or 1
+            most = max((v for _, v, _, _ in rows if v is not None), default=0) or 1
             parts.append(text(16, y + 19, heading, 12, bold=True))
             y += 30
             parts.append(f'<path d="M{NAMES} {y}V{y + ROW * len(rows) - 4}" stroke="{ink["line"]}" stroke-width="1"/>')
@@ -47,7 +53,29 @@ def draw(out, name, title, below, panels, whole=None):
                     parts.append(f'<path d="M{NAMES} {y + 3}h{long - r:.1f}a{r:.1f} {r:.1f} 0 0 1 {r:.1f} {r:.1f}v{BAR - 2 * r:.1f}a{r:.1f} {r:.1f} 0 0 1 -{r:.1f} {r:.1f}h-{long - r:.1f}z" fill="{ink["ours" if ours else "others"]}"/>')
                 parts.append(text(round(NAMES + long + 7, 1), y + 14, number, 12, "text" if value is not None else "quiet", ours and value is not None))
                 y += ROW
-        (Path(out) / f"{name}-{mode}.svg").write_text("\n".join([*parts, "</svg>"]) + "\n", "utf-8")
+        return parts
+
+    page(out, name, title, below, 64 + sum(30 + ROW * len(rows) for _, rows in panels) + 6, inside)
+
+
+def plot(out, name, title, below, across, up, most, dots):
+    """A dot for each of `dots`: name, seconds, right answers, the numbers as text, and whether it is ours. `most` answers can be right."""
+    left, right, top, bottom = 48, WIDTH - 24, 96, 356
+    end = 5 * math.ceil(max(x for _, x, _, _, _ in dots) * 1.2 / 5)
+    at = lambda x, y: (round(left + (right - left) * x / end, 1), round(bottom - (bottom - top) * y / most, 1))
+
+    def inside(ink, text):
+        parts = [text(16, 80, up, 12, bold=True), text(left, bottom + 44, across, 12, bold=True)]
+        for value in range(0, most + 1, 10):
+            y = at(0, value)[1]
+            parts += [f'<path d="M{left} {y}H{right}" stroke="{ink["line"]}" stroke-width="{1 if value == 0 else 0.5}"/>', text(16, y + 4, str(value), 12, "quiet")]
+        parts += [text(at(value, 0)[0] - (3 if value < 10 else 7), bottom + 20, str(value), 12, "quiet") for value in range(0, end + 1, 5)]
+        for label, x, y, numbers, ours in dots:
+            x, y = at(x, y)
+            parts += [f'<circle cx="{x}" cy="{y}" r="7" fill="{ink["ours" if ours else "others"]}"/>', text(x + 14, y + 4, f"{label}: {numbers}", 12, "text", ours)]
+        return parts
+
+    page(out, name, title, below, bottom + 60, inside)
 
 
 def viewers(results, out):
@@ -77,12 +105,16 @@ def ai(out, tokens, runs):
     of = {way: [row for row in rows if row["way"] == way] for way in WAYS}
     each = max(len(some) for some in of.values()) // len(questions)
     bars = lambda value, number: [(label, value(of[way]), number(value(of[way]), of[way]), way == "skimviewer") for way, label in WAYS.items()]
-    draw(out, "right", "How many answers are right", f"{len(questions)} questions about CAD files, {each} times each, with the same AI. More is better",
-         [("Right answers", bars(lambda some: sum(row["right"] for row in some), lambda n, some: f"{n} of {len(some)}"))], max(len(some) for some in of.values()))
     middle = lambda key: lambda some: statistics.median(row[key] for row in some if key in row)
-    draw(out, "effort", "What one answer takes", "The same sessions, median of all questions. Less is better, if the answer is right",
-         [("Seconds until the answer", bars(middle("seconds"), lambda v, _: f"{v:.0f} s" if v >= 10 else f"{v:.1f} s")),
-          ("Tokens the AI reads, over all steps", bars(middle("tokens_read"), lambda v, _: f"{v:,.0f}")), ("Tokens the AI writes", bars(middle("tokens_written"), lambda v, _: f"{v:,.0f}"))])
+    dots = []
+    for way, label in WAYS.items():
+        right, time = sum(row["right"] for row in of[way]), middle("seconds")(of[way])
+        dots.append((label, time, right, f"{right} of {len(of[way])}, {time:.{0 if time >= 10 else 1}f} s", way == "skimviewer"))
+    most = max(len(some) for some in of.values())
+    plot(out, "right", "How many answers are right, and how fast they come", f"{len(questions)} questions about CAD files, {each} times each, with the same AI. The closer to the top left, the better",
+         "Seconds until the answer, median", f"Right answers, of {most}", most, dots)
+    draw(out, "effort", "How many tokens one answer takes", "The same sessions, median of all questions. Less is better, if the answer is right",
+         [("Tokens the AI reads, over all steps", bars(middle("tokens_read"), lambda v, _: f"{v:,.0f}")), ("Tokens the AI writes", bars(middle("tokens_written"), lambda v, _: f"{v:,.0f}"))])
     learn = json.loads(Path(tokens).read_text("utf-8"))
     draw(out, "learn", "What it takes to learn what is in a file", "Tokens, counted with o200k_base, which is an estimate for Claude. Less is better",
          [(row["what"], [("SkimViewer's summary", row["summary"], f"{row['summary']:,}", True), ("The file itself", row["file"], f"{row['file']:,}", False)]) for row in learn])

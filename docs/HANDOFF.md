@@ -6,8 +6,8 @@ Where the work is and what comes next, for a session with no other context. `CLA
 |---|---|
 | Folder | `skimviewer\skimviewer` on the owner's PC. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
-| Published | v0.1.0 on 2026-12-25, https://github.com/dukesmith0/skimviewer. Both repositories are public |
-| In work | Publishing v0.1.1, safe updates and releases. All of it is on `main` |
+| Published | v0.1.1 on 2026-12-26, https://github.com/dukesmith0/skimviewer. Both repositories are public |
+| In work | Nothing. `main` has the version 0.1.2, which is not released |
 
 ## Next action
 

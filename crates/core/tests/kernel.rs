@@ -96,7 +96,6 @@ fn cached(folder: &Path) -> usize {
 }
 
 fn pretend(folder: &Path) {
-    let kernel = Kernel { silence: Duration::from_millis(700), ..Kernel::at(std::env::current_exe().unwrap()) };
     for (how, message) in [
         ("exits", "crashed"),
         ("aborts", "crashed"),
@@ -110,6 +109,9 @@ fn pretend(folder: &Path) {
     ] {
         let file = folder.join(how).with_extension("step");
         std::fs::write(&file, how).unwrap();
+        // Only one of them may be found out by waiting. To end a program that aborts, Windows takes 0.2 s here and took over 0.7 s on GitHub.
+        let silence = Duration::from_millis(if how == "goes silent" { 700 } else { 8000 });
+        let kernel = Kernel { silence, ..Kernel::at(std::env::current_exe().unwrap()) };
         let began = Instant::now();
         let error = open(&kernel, folder, &file).err().unwrap_or_else(|| panic!("{how}: accepted"));
         assert!(error.contains(message), "{how}: {error}");

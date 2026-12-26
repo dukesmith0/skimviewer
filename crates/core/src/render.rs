@@ -554,7 +554,7 @@ impl Scene {
         let g = self.geometry[*body].as_ref()?;
         // Moves and quarter turns: the box of the turned body is the turned box.
         let straight = world.matrix3.to_cols_array().iter().all(|v| v.abs() < 1e-12 || (v.abs() - 1.).abs() < 1e-12);
-        let exact = straight && !self.mesh && g.header.low != g.header.high;
+        let exact = straight && !g.mesh_based() && g.header.low != g.header.high;
         let points: Vec<DVec3> = if straight {
             self.points(&[Id::Body(instance)])
         } else {

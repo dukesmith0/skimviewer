@@ -12,7 +12,9 @@
    800.0,
    450.0,
    150.0
-  ]
+  ],
+  "volume": 14642824,
+  "area": 807968.6
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_02_asme1_rc.stp": {
   "bodies": 2,
@@ -25,7 +27,9 @@
    680.0,
    860.0,
    400.0
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 2486260
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_03_asme1_rc.stp": {
   "bodies": 1,
@@ -40,7 +44,9 @@
    302.96333,
    485.4448,
    162.68015
-  ]
+  ],
+  "volume": 331938.3,
+  "area": 354978.6
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_04_asme1_rd.stp": {
   "bodies": 2,
@@ -56,7 +62,9 @@
    500.0,
    780.0,
    130.60393
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 1024012
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_05_asme1_rd.stp": {
   "bodies": 2,
@@ -69,7 +77,9 @@
    527.05,
    558.8,
    482.6
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 862855.8
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_06_asme1_rd.stp": {
   "bodies": 1,
@@ -84,7 +94,9 @@
    304.8,
    97.79,
    247.65
-  ]
+  ],
+  "volume": 3323546,
+  "area": 283415.4
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_07_asme1_rd.stp": {
   "bodies": 1,
@@ -99,7 +111,9 @@
    311.60591,
    135.89,
    222.70591
-  ]
+  ],
+  "volume": 1726248,
+  "area": 391371.3
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_08_asme1_rc.stp": {
   "bodies": 1,
@@ -114,7 +128,9 @@
    311.5945,
    222.6945,
    48.26
-  ]
+  ],
+  "volume": 503592.2,
+  "area": 191687.9
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_09_asme1_rd.stp": {
   "bodies": 1,
@@ -127,7 +143,9 @@
    190.5,
    3.03784,
    279.4
-  ]
+  ],
+  "volume": 136445.1,
+  "area": 96614.23
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_10_asme1_rb.stp": {
   "bodies": 1,
@@ -142,7 +160,9 @@
    158.0,
    31.0,
    75.0
-  ]
+  ],
+  "volume": 188318.1,
+  "area": 48531.24
  },
  "correctness/NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_11_asme1_rb.stp": {
   "bodies": 1,
@@ -157,7 +177,9 @@
    63.0,
    63.0,
    3.0
-  ]
+  ],
+  "volume": 5129.386,
+  "area": 5474.479
  },
  "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_01_asme1_ap203.stp": {
   "bodies": 1,
@@ -172,7 +194,9 @@
    800.0,
    450.0,
    150.0
-  ]
+  ],
+  "volume": 14642824,
+  "area": 807968.6
  },
  "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_02_asme1_ap203.stp": {
   "bodies": 1,
@@ -187,7 +211,9 @@
    680.0,
    860.0,
    400.0
-  ]
+  ],
+  "volume": 47103515,
+  "area": 2481873
  },
  "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_03_asme1_ap203.stp": {
   "bodies": 1,
@@ -202,7 +228,9 @@
    302.96333,
    485.4448,
    162.68015
-  ]
+  ],
+  "volume": 331938.3,
+  "area": 354978.6
  },
  "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_04_asme1_ap203.stp": {
   "bodies": 2,
@@ -217,7 +245,9 @@
    500.0,
    780.0,
    130.60393
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 1024051
  },
  "correctness/NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_05_asme1_ap203.stp": {
   "bodies": 1,
@@ -232,7 +262,9 @@
    527.05,
    558.8,
    482.6
-  ]
+  ],
+  "volume": 12694918,
+  "area": 861242.6
  },
  "correctness/NIST-PMI-STEP-Files/nist_ctc_01_asme1_ap242-e1.stp": {
   "bodies": 1,
@@ -247,7 +279,9 @@
    800.0,
    450.0,
    150.0
-  ]
+  ],
+  "volume": 14644823,
+  "area": 807080.8
  },
  "correctness/NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp": {
   "bodies": 3,
@@ -263,7 +297,9 @@
    680.0,
    860.0,
    400.0
-  ]
+  ],
+  "volume": "not available: b2-b3: its surface is not closed",
+  "area": 2490716
  },
  "correctness/NIST-PMI-STEP-Files/nist_ctc_03_asme1_ap242-e2.stp": {
   "bodies": 1,
@@ -278,7 +314,9 @@
    302.95979,
    485.4448,
    162.68974
-  ]
+  ],
+  "volume": 332122.9,
+  "area": 354787.7
  },
  "correctness/NIST-PMI-STEP-Files/nist_ctc_04_asme1_ap242-e1.stp": {
   "bodies": 2,
@@ -293,7 +331,9 @@
    500.0,
    780.0,
    130.60393
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 1023459
  },
  "correctness/NIST-PMI-STEP-Files/nist_ctc_05_asme1_ap242-e1.stp": {
   "bodies": 1,
@@ -308,7 +348,9 @@
    527.05,
    558.8,
    482.6
-  ]
+  ],
+  "volume": 12694902,
+  "area": 861243.3
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_06_asme1_ap242-e2.stp": {
   "bodies": 1,
@@ -323,7 +365,9 @@
    304.8,
    97.79,
    247.65
-  ]
+  ],
+  "volume": 3323557,
+  "area": 283413.1
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_07_asme1_ap242-e2.stp": {
   "bodies": 3,
@@ -339,7 +383,9 @@
    311.60591,
    135.89,
    257.68815
-  ]
+  ],
+  "volume": "not available: b2-b3: its surface is not closed",
+  "area": 391386.8
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp": {
   "bodies": 2,
@@ -352,7 +398,9 @@
    311.59451,
    222.6945,
    48.26
-  ]
+  ],
+  "volume": "not available: b2: its surface has holes",
+  "area": 194844.4
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e2.stp": {
   "bodies": 1,
@@ -367,7 +415,9 @@
    311.6072,
    222.7072,
    48.26
-  ]
+  ],
+  "volume": 503633,
+  "area": 191705.9
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_09_asme1_ap242-e1.stp": {
   "bodies": 6,
@@ -382,7 +432,9 @@
    190.5,
    3.03784,
    279.4
-  ]
+  ],
+  "volume": "not available: b2-b6: its surface is not closed",
+  "area": 96761.24
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_10_asme1_ap242-e2.stp": {
   "bodies": 13,
@@ -398,7 +450,9 @@
    158.0,
    31.0,
    75.0
-  ]
+  ],
+  "volume": "not available: b2-b13: its surface is not closed",
+  "area": 51244.08
  },
  "correctness/NIST-PMI-STEP-Files/nist_ftc_11_asme1_ap242-e2.stp": {
   "bodies": 1,
@@ -413,7 +467,9 @@
    63.0,
    63.0,
    3.0
-  ]
+  ],
+  "volume": 5135.06,
+  "area": 5473.599
  },
  "correctness/NIST-PMI-STEP-Files/nist_stc_06_asme1_ap242-e3.stp": {
   "bodies": 1,
@@ -428,7 +484,9 @@
    247.65,
    304.8,
    97.79
-  ]
+  ],
+  "volume": 3323541,
+  "area": 283414.5
  },
  "correctness/NIST-PMI-STEP-Files/nist_stc_07_asme1_ap242-e3.stp": {
   "bodies": 3,
@@ -444,7 +502,9 @@
    311.60591,
    135.89,
    257.68815
-  ]
+  ],
+  "volume": "not available: b2-b3: its surface is not closed",
+  "area": 391387
  },
  "correctness/NIST-PMI-STEP-Files/nist_stc_08_asme1_ap242-e3.stp": {
   "bodies": 2,
@@ -460,7 +520,9 @@
    311.5945,
    222.6945,
    48.26
-  ]
+  ],
+  "volume": "not available: b2: its surface is not closed",
+  "area": 195094.3
  },
  "correctness/NIST-PMI-STEP-Files/nist_stc_09_asme1_ap242-e3.stp": {
   "bodies": 1,
@@ -475,7 +537,9 @@
    190.5,
    3.03784,
    279.4
-  ]
+  ],
+  "volume": 136445.1,
+  "area": 96614.23
  },
  "correctness/NIST-PMI-STEP-Files/nist_stc_10_asme1_ap242-e2.stp": {
   "bodies": 1,
@@ -490,7 +554,9 @@
    158.0,
    31.00001,
    75.0
-  ]
+  ],
+  "volume": 188312.8,
+  "area": 48486.46
  },
  "speed/11752.stp": {
   "bodies": 1,
@@ -505,7 +571,9 @@
    1280.16,
    144.272,
    133.35
-  ]
+  ],
+  "volume": 4608719,
+  "area": 2449497
  },
  "speed/as1-oc-214.stp": {
   "bodies": 18,
@@ -524,7 +592,9 @@
    200.0,
    150.0,
    84.0
-  ]
+  ],
+  "volume": 764518,
+  "area": 141079.3
  },
  "speed/face_recognition_sample_part.stp": {
   "bodies": 1,
@@ -539,7 +609,9 @@
    315.0,
    105.0,
    225.0
-  ]
+  ],
+  "volume": 3063601,
+  "area": 248641.9
  },
  "speed/KR600_R2830-4.stp": {
   "bodies": 60,
@@ -558,7 +630,9 @@
    2517.18395,
    1302.61755,
    2940.75508
-  ]
+  ],
+  "volume": "not available: b17, b19, b25: some of its faces are missing",
+  "area": "not available: b17, b19, b25: some of its faces are missing"
  },
  "speed/RC_Buggy_2_front_suspension.stp": {
   "bodies": 211,
@@ -585,7 +659,9 @@
    298.06937,
    102.84502,
    156.75762
-  ]
+  ],
+  "volume": 291463.2,
+  "area": 249947.8
  },
  "speed/Ventilator.stp": {
   "bodies": 1,
@@ -598,6 +674,8 @@
    80.0,
    80.0,
    18.08423
-  ]
+  ],
+  "volume": 30937.66,
+  "area": 16924.3
  }
 }

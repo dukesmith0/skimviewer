@@ -274,6 +274,10 @@ impl Geometry {
     pub fn triangles(&self) -> usize {
         self.indices().len() / 3
     }
+    /// Whether some of it is only triangles in the file, as all of an STL file is. Then nobody knows the shape that was designed.
+    pub fn mesh_based(&self) -> bool {
+        self.faces().iter().any(|f| f.flags & FACE_APPROXIMATE != 0)
+    }
 }
 
 /// Something the file says in words, such as who approved a part.

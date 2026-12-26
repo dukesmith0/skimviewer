@@ -1,7 +1,7 @@
 """Installs, updates and removes SkimViewer for the signed-in user, and compares what Windows knows before and after.
 
     python tools/install_check.py SETUP.exe PACKAGE.msi OLDER.exe    tests the first one. The second must refuse to install over it.
-                                                                     The third is what to update from: the last release
+                                                                     The third is what to update from: a published one
 The same with PACKAGE.msi SETUP.exe OLDER.msi. With --throwaway at the end instead: updates that can restart the computer, or leave
 something that only an administrator can remove. Never on a PC that somebody uses.
 Puts nothing on the screen. Does not run while SkimViewer is installed already, because it removes it at the end."""
@@ -102,13 +102,14 @@ def knock(process, environment):
             time.sleep(0.5)
 
 
-def update(damaged=False, meanwhile=None):
+def update(damaged=False, meanwhile=None, program=None):
     """What happens after a click on Update, once the installer is downloaded: a copy of skimview-update.exe waits until SkimViewer
-    is closed, installs what is beside it, and opens the app again. Returns its exit code, and why there was no update, as it told the app."""
+    is closed, installs what is beside it, and opens the app again. Returns its exit code, and why there was no update, as it told the app.
+    `program` is the one that does it. Otherwise the new one, because nobody can repair it once it is published."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         own = Path(folder) / "SkimViewer update"
         own.mkdir()
-        shutil.copy(APP / "skimview-update.exe", own / "SkimViewer update.exe")
+        shutil.copy(program or UPDATER, own / "SkimViewer update.exe")
         shutil.copy(package, own / ("SkimViewer.msi" if package.suffix == ".msi" else "SkimViewer-setup.exe"))
         (own.parent / "settings.json").write_text(json.dumps({"reopen": {"files": [], "tab": 0, "version": [0, 0, 0]}}))
         checked = "0" * 64 if damaged else hashlib.sha256(package.read_bytes()).hexdigest()
@@ -176,9 +177,15 @@ def files():
     return {str(p.relative_to(APP)): hashlib.sha256(p.read_bytes()).hexdigest() for p in APP.rglob("*") if p.is_file()}
 
 
+def other_than(wanted):
+    """What differs from the files of one version, without what Inno Setup keeps for itself."""
+    there = files()
+    return [name for name in wanted.keys() | there.keys() if wanted.get(name) != there.get(name) and not name.startswith("unins000")]
+
+
 def once_and_removable(like, version):
     """The files of one version and nothing else, one entry, and Windows can remove it when the downloaded package was deleted since."""
-    differ = [name for name in like.keys() | files().keys() if like.get(name) != files().get(name)]
+    differ = other_than(like)
     check(f"has exactly the files of {version} {differ or ''}", not differ)
     check(f"is there once {entries()} {products()}", len(entries()) == 1 and works() == f"skimview {version}, 1 times in the PATH")
     read = subprocess.run([APP / "skimview.exe", "inspect", BLOCK, "--json"], capture_output=True, encoding="utf-8")
@@ -209,6 +216,10 @@ def end(process):
     process.wait()
 
 
+kept = tempfile.TemporaryDirectory()
+UPDATER = Path(kept.name) / "skimview-update.exe"
+
+
 if package.suffix == ".msi":  # looked up and not tried, because trying it once restarted the computer
     check("never restarts the computer", b"ReallySuppress" in package.read_bytes())
 before = now()
@@ -220,6 +231,7 @@ if sys.argv[4:] == ["--throwaway"]:
     for version in (older, package):
         check("installs", install("command", package=version) == 0)
         clean[version] = files(), works().split(",")[0].split()[-1]
+        shutil.copy(APP / "skimview-update.exe", UPDATER)  # the last one is the new one
         check("removes", remove(version) == 0)
         gone()
     print("A. an update while Explorer has the DLL")
@@ -255,6 +267,8 @@ if sys.argv[4:] == ["--throwaway"]:
 print("1. everything as it is preset")
 check("installs", install() == 0)
 print("  on:", *switches(now()), "|", works(), "|", entries())
+new = {name: sum for name, sum in files().items() if not name.startswith("unins000")}
+shutil.copy(APP / "skimview-update.exe", UPDATER)
 taken = [t for t, program in programs.items() if program != "nobody" and opens(t) != program]
 check(f"takes no type from another program {taken or ''}", not taken)
 check("removes", remove() == 0)
@@ -319,14 +333,16 @@ check("which Explorer did not have to end for", holder.poll() is None)
 end(holder)
 changed = differences(first, now())
 check(f"keeps what was on {changed or ''}", not changed)
-check(f"is there once {entries()}, as the new version", len(entries()) == 1 and works().endswith(", 1 times in the PATH") and files() != old)
-new = files()
+check(f"is there once {entries()}, as the new version", len(entries()) == 1 and works().endswith(", 1 times in the PATH") and not other_than(new))
+check("removes", remove() == 0)
+gone()
+check("installs", install(ALL, desktop=True, package=older) == 0)
+check("updates with the program that people have for it", update(program=APP / "skimview-update.exe") == (0, "") and not other_than(new))
 check("removes", remove() == 0)
 gone()
 check("installs", install(ALL, desktop=True, package=older) == 0)
 code, why = update(meanwhile=knock)
-wanted, there = new if code == 0 else old, files()
-differ = [name for name in wanted.keys() | there.keys() if wanted.get(name) != there.get(name) and name != "unins000.dat"]  # Inno Setup's own list
+differ = other_than(new if code == 0 else old)
 check(f"is one whole version if somebody opens files meanwhile, {'the new one' if code == 0 else 'the old one, because ' + why} {differ or ''}", not differ and len(entries()) == 1)
 check("removes", remove() == 0)
 gone()

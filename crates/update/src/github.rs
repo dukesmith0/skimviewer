@@ -9,6 +9,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 pub const REPOSITORY: &str = "dukesmith0/skimviewer";
 pub const SUMS: &str = "SHA256SUMS.txt";
+/// Made on the owner's PC by `just publish`.
+pub const SIGNATURE: &str = "SHA256SUMS.txt.sig";
 /// The installer has about 20 MB.
 pub const LARGEST: usize = 200 << 20;
 /// For one file. A connection that stands still ends after 30 seconds.
@@ -107,22 +109,20 @@ pub fn sum(list: &[u8], file: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install::sha256;
+    use crate::install::{Installer, sha256};
 
-    /// Another repository that names its versions as we do, because ours had no release when that was written.
     #[test]
-    #[ignore = "asks GitHub, and downloads 10 MB"]
+    #[ignore = "asks GitHub, and downloads 40 MB"]
     fn github_has_a_newest_version_and_its_files() {
-        const OTHER: &str = "restic/restic";
-        let new = newest(OTHER).unwrap().unwrap();
-        assert!(new > [0, 17, 0], "{new:?}");
-        let list = download(OTHER, new, "SHA256SUMS", 1 << 16).unwrap();
-        let [a, b, c] = new;
-        let file = format!("restic_{a}.{b}.{c}_windows_amd64.zip");
-        let bytes = download(OTHER, new, &file, LARGEST).unwrap();
-        assert_eq!(sha256(&bytes), sum(&list, &file).unwrap());
-        assert!(download(OTHER, new, &file, 1 << 20).unwrap_err().contains("larger"));
-        assert!(download(OTHER, new, "there is no such file", 1 << 20).unwrap_err().contains("404"));
+        let new = newest(REPOSITORY).unwrap().unwrap();
+        assert!(new >= [0, 1, 0], "{new:?}");
+        let get = |file: &str, most| download(REPOSITORY, new, file, most);
+        let list = get(SUMS, 1 << 16).unwrap();
+        for installer in [Installer::Exe, Installer::Msi] {
+            assert_eq!(sha256(&get(installer.file(), LARGEST).unwrap()), sum(&list, installer.file()).unwrap());
+        }
+        assert!(get(Installer::Msi.file(), 1 << 20).unwrap_err().contains("larger"));
+        assert!(get("there is no such file", 1 << 20).unwrap_err().contains("404"));
     }
 
     #[test]

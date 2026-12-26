@@ -1,11 +1,10 @@
 """Runs the app and watches its window from the outside. It opens real windows, so run it when that disturbs nobody.
 
     python benchmarks/app.py look FILE OUT.png [click:X,Y drag:X,Y,X,Y rdrag:... wheel:X,Y,N key:K size:W,H wait:S shot:OUT2.png ...]
-    python benchmarks/app.py time FILE...       launch to window and to a complete model on screen; CPU when idle. Models must be in the cache
 
 Nothing here moves the real mouse: input goes to the window as messages. X and Y count from the left top of the inside.
 """
-import ctypes, json, os, statistics, struct, subprocess, sys, time, zlib
+import ctypes, os, struct, subprocess, sys, time, zlib
 from ctypes import wintypes
 from pathlib import Path
 
@@ -172,39 +171,6 @@ def named(window, file, limit=60):
     return time.perf_counter()
 
 
-def cpu(process):
-    times = [ctypes.c_uint64() for _ in range(4)]
-    k32.GetProcessTimes(wintypes.HANDLE(int(process._handle)), *map(ctypes.byref, times))
-    return (times[2].value + times[3].value) / 1e7
-
-
-def measure(*files, runs=10):
-    from bench import busy_seconds
-    report = {}
-    for file in [None, *files]:
-        samples, others, elapsed = {"window": [], "shown": []}, 0, 0
-        for i in range(runs + 1):
-            busy, began = busy_seconds(), time.perf_counter()
-            process, window, launched, shown = start(file)
-            complete = named(window, file) - launched if file else shown
-            others, elapsed = others + busy_seconds() - busy - cpu(process), elapsed + time.perf_counter() - began
-            if i == runs:  # the last run also shows what the app does when nothing happens
-                time.sleep(3)
-                seconds = []
-                for _ in range(7):
-                    before = cpu(process)
-                    time.sleep(1)
-                    seconds.append((cpu(process) - before) * 100)
-                # Not the mean: somebody may move the mouse over the window, and that is not idle.
-                report.setdefault(str(file), {})["idle_cpu_percent"] = round(statistics.median(seconds), 2)
-            close(process, window)
-            if i:  # the first run fills the cache
-                samples["window"].append(shown), samples["shown"].append(complete)
-        report[str(file)] |= {k: [round(statistics.median(v) * 1000), round(max(v) * 1000)] for k, v in samples.items()}
-        report[str(file)]["other_cores"] = round(others / elapsed, 1)
-        print(file and Path(file).name, report[str(file)], flush=True)
-    (RESULTS / "app.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
-
-
 if __name__ == "__main__":
-    {"look": look, "time": measure}[sys.argv[1]](*sys.argv[2:])
+    assert sys.argv[1] == "look", __doc__
+    look(*sys.argv[2:])

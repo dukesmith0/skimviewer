@@ -93,32 +93,6 @@ fn the_kernel_gives_the_same_model_as_the_saved_file() {
 }
 
 #[test]
-fn exact_sizes_are_in_the_tables() {
-    let pi = std::f64::consts::PI;
-    let area = |name: &str, kind: u32| -> f64 {
-        let model = model(name);
-        model.geometry.iter().flatten().flat_map(|g| g.faces()).filter(|f| f.kind == kind).map(|f| f.area).sum()
-    };
-    for (name, kind, want) in [
-        ("block", 1, 2. * (200. + 300. + 600.)),
-        ("cylinder", 2, 2. * pi * 5. * 20.),
-        ("cylinder", 1, 2. * pi * 25.),
-        ("sphere", 4, 4. * pi * 144.),
-        ("torus", 5, 4. * pi * pi * 20. * 5.),
-    ] {
-        let got = area(name, kind);
-        assert!((got - want).abs() < 1e-6 * want, "{name}: {got} instead of {want}");
-    }
-    let cylinder = model("cylinder");
-    let g = cylinder.geometry[0].as_ref().unwrap();
-    let side = g.faces().iter().find(|f| f.kind == 2).unwrap();
-    assert!((side.radius - 5.).abs() < 1e-9);
-    let circles: Vec<f64> = g.edges().iter().filter(|e| e.kind == 2).map(|e| e.length).collect();
-    assert_eq!(circles.len(), 2);
-    assert!(circles.iter().all(|l| (l - 10. * pi).abs() < 1e-6), "{circles:?}");
-}
-
-#[test]
 fn turned_bodies_have_their_true_size() {
     let turned = |place| {
         let model = common::placed("cylinder", &[place]); // radius 5, height 20

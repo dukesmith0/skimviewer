@@ -3,7 +3,7 @@
 
 use crate::load::{self, Kernel};
 use crate::measure::{Basis, scale};
-use crate::model::{FACE_APPROXIMATE, Geometry, Instance, Model, Part};
+use crate::model::{Geometry, Instance, Model, Part};
 use crate::stl;
 use glam::DVec3;
 use serde::Deserialize;
@@ -35,6 +35,9 @@ struct Row {
 /// Two results that are nearer to each other than this fraction are both good: the careful one was always right to
 /// 2e-7 then, compared with a far more careful one. See docs/BENCHMARKS.md.
 const AGREE: f64 = 1e-5;
+/// Two that are further apart than this say nothing. `check` allows for as much.
+const APART: f64 = 0.01;
+const UNSURE: &str = "two ways to work it out differ by more than 1 %";
 
 impl Mass {
     pub fn unknown(why: &str) -> Self {
@@ -46,14 +49,17 @@ impl Mass {
         let centers = row.center.map(DVec3::from);
         let agree = near(row.area, row.area[1]) && (!row.closed || near(row.volume, row.volume[1]) && centers[0].distance(centers[1]) <= AGREE * size);
         let solid = Solid { volume: row.volume[1], center: centers[1] };
+        let apart = |[a, b]: [f64; 2]| (a - b).abs() > APART * b.abs();
         Self {
-            area: Ok(row.area[1]),
+            area: if apart(row.area) { Err(UNSURE.into()) } else { Ok(row.area[1]) },
             solid: if !row.closed {
                 Err("its surface is not closed".into())
-            } else if solid.volume > 0. {
-                Ok(solid)
-            } else {
+            } else if solid.volume <= 0. {
                 Err("its surface encloses nothing".into())
+            } else if apart(row.volume) {
+                Err(UNSURE.into())
+            } else {
+                Ok(solid)
             },
             basis: if agree { Basis::Exact } else { Basis::Sampled },
         }
@@ -109,13 +115,12 @@ pub fn or_why(kernel: &dyn Fn() -> Result<Kernel, String>, file: &Path, model: &
 /// Of every unique body. `file` is where the model came from. Triangles need no kernel.
 pub fn of(kernel: &dyn Fn() -> Result<Kernel, String>, file: &Path, model: &Model, wanted: &dyn Fn() -> bool) -> Result<Vec<Mass>, String> {
     let failed = |g: &Geometry| g.failed_faces() > 0;
-    let triangles = |g: &Geometry| g.faces().iter().any(|f| f.flags & FACE_APPROXIMATE != 0);
-    let ask = model.geometry.iter().flatten().any(|g| !failed(g) && !triangles(g));
+    let ask = model.geometry.iter().flatten().any(|g| !failed(g) && !g.mesh_based());
     let rows = if ask { rows(kernel, file, model, wanted)? } else { Vec::new() };
     let one = |(i, g): (usize, &Option<Geometry>)| match g {
         None => Mass::unknown("it has no shape"),
         Some(g) if failed(g) => Mass::unknown("some of its faces are missing"),
-        Some(g) if triangles(g) => Mass::of_triangles(g, model.summary.unreadable),
+        Some(g) if g.mesh_based() => Mass::of_triangles(g, model.summary.unreadable),
         Some(g) => match rows.get(i).and_then(Option::as_ref) {
             Some(row) => Mass::of(row, DVec3::from(g.header.high).distance(g.header.low.into())),
             None => Mass::unknown("its geometry could not be worked out"),

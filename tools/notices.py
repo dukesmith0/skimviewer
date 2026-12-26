@@ -15,13 +15,11 @@ TEXT = re.compile(r"(un)?licen[sc]e|copying|copyright|notice|ftl", re.I)
 EGUI = ["ecolor", "egui", "egui-winit", "emath", "epaint"]
 OURS = {name: name for name in ("accesskit", "clipboard-win", "profiling")} | dict.fromkeys(EGUI, "egui")
 # Microsoft lets everybody pass these on with a program. The texts are long contracts about its compiler, and not about them.
-MICROSOFT = ("ucrt", "vc14_runtime", "vcomp14")
-# Their licenses ask us to say where the source is.
-SOURCES = {"occt": "https://github.com/Open-Cascade-SAS/OCCT", "libraw": "https://github.com/LibRaw/LibRaw", "freeimage": "https://freeimage.sourceforge.io"}
+MICROSOFT = ("ucrt", "vc14_runtime")
+OCCT = "https://github.com/Open-Cascade-SAS/OCCT"
 HEAD = """SkimViewer is under the MIT license. It comes with the software below, each under its own license.
 
-OCCT, LibRaw and FreeImage are separate DLLs in the folder `kernel`. You may replace them with your own builds.
-FreeImage is used under the FreeImage Public License, and FreeType under the FreeType License.
+OCCT is the DLLs with TK in the folder `kernel`, built from its unchanged source. You may replace them with your own builds.
 The notices of Rust's own library, which is in every program, are in RUST_NOTICES.html.
 """
 Entry = namedtuple("Entry", "name version license texts files", defaults=[()])
@@ -32,13 +30,19 @@ def read(files):
 
 
 def libraries(dlls):
-    """The conda package of each DLL."""
+    """Where each DLL comes from: OCCT, which `just setup` builds, or a conda package."""
+    occt = {p.name.lower() for p in (ENV / "occt/bin").glob("*.dll")}
     owners = {}
     for record in (ENV / "conda-meta").glob("*.json"):
         package = json.loads(record.read_text(encoding="utf-8"))
         owners |= {Path(file).name.lower(): package for file in package["files"] if file.lower().endswith(".dll")}
     found = {}
     for dll in sorted(dlls, key=str.lower):
+        if dll.lower() in occt:
+            version = re.search(r'VERSION "([\d.]+)"', next((ENV / "occt").rglob("OpenCASCADEConfigVersion.cmake")).read_text())[1]
+            texts = read((ENV / "occt").rglob("*LGPL*.txt"))
+            found.setdefault("occt", Entry("occt", version, f"LGPL-2.1-only WITH OCCT-exception-1.0, source: {OCCT}", texts, [])).files.append(dll)
+            continue
         if dll.lower() not in owners:
             sys.exit(f"nobody knows where {dll} comes from")
         package = owners[dll.lower()]
@@ -76,7 +80,7 @@ def write(entries):
         sys.exit("no license text: " + ", ".join(missing))
     out, groups = [HEAD], {}
     for e in entries:
-        out.append(f"{e.name} {e.version}, {e.license}" + (f", source: {SOURCES[e.name]}" if e.name in SOURCES else "") + (f"\n    {', '.join(e.files)}" if e.files else ""))
+        out.append(f"{e.name} {e.version}, {e.license}" + (f"\n    {', '.join(e.files)}" if e.files else ""))
         for text in e.texts if e.name not in MICROSOFT else []:
             groups.setdefault(" ".join(text.split()), (text, []))[1].append(f"{e.name} {e.version}")
     for text, names in groups.values():

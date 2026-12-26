@@ -1,5 +1,5 @@
 """Does the folder that people install work on a PC that has nothing of ours?    python tools/dist_check.py FOLDER"""
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,6 +13,21 @@ def missing(folder):
         for name in {m.decode().lower() for m in RUNTIME.findall(program.read_bytes())}:
             if not (program.parent / name).exists():
                 out.append(f"{program.name} needs {name}")
+    return out
+
+
+def unprotected(folder):
+    """Programs that Windows cannot defend as well as it could, if a damaged file ever gets the better of them."""
+    wanted = {0x20: "ASLR with 64 bits", 0x40: "ASLR", 0x100: "DEP", 0x4000: "Control Flow Guard"}
+    out = []
+    for program in [*folder.rglob("*.exe"), *folder.rglob("*.dll")]:
+        data = program.read_bytes()
+        has = struct.unpack_from("<H", data, struct.unpack_from("<I", data, 60)[0] + 94)[0]
+        lacks = [name for bit, name in wanted.items() if not has & bit]
+        if program.parent.name == "kernel" and lacks == ["Control Flow Guard"]:  # it makes the kernel 7 % slower
+            continue
+        if lacks:
+            out.append(f"{program.name} lacks {', '.join(lacks)}")
     return out
 
 
@@ -36,6 +51,6 @@ def unlisted(folder):
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1]).resolve()
-    if problems := missing(folder) + unlisted(folder) + run(folder):
+    if problems := missing(folder) + unprotected(folder) + unlisted(folder) + run(folder):
         sys.exit("\n".join(problems))
     print(f"{folder.name}: {len(list(folder.rglob('*')))} files, {sum(p.stat().st_size for p in folder.rglob('*')) / 1e6:.0f} MB, works alone")

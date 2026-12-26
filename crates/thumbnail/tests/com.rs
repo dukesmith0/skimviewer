@@ -1,7 +1,10 @@
 //! Uses the DLL's class the way Windows does, without registering anything.
 
+use skimview_core::update::{COPY, folder};
 use skimview_thumbnail::{DllCanUnloadNow, DllGetClassObject, ID};
 use std::ffi::c_void;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, S_FALSE, S_OK};
 use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HBITMAP};
 use windows::Win32::System::Com::IClassFactory;
@@ -50,9 +53,30 @@ fn cube() -> Vec<u8> {
     out
 }
 
-/// One test, because the count of living objects is shared.
+/// The installer cannot replace a kernel that runs, so none is started while a new version is being installed.
+fn during_an_update() {
+    let step = b"ISO-10303-21;\nHEADER;";
+    let why = || thumbnail(step, 96).unwrap_err().message();
+    assert!(!why().contains("updated"), "{}", why());
+    std::fs::create_dir_all(folder()).unwrap();
+    let copy = folder().join(COPY);
+    std::fs::copy(Path::new(&std::env::var_os("WINDIR").unwrap()).join("System32/cmd.exe"), &copy).unwrap();
+    let mut copy = Command::new(copy).arg("/d").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap(); // until nobody can write to it any more
+    assert!(why().contains("updated"), "{}", why());
+    assert!(thumbnail(&cube(), 96).is_ok(), "an STL file needs no kernel");
+    drop(copy.stdin.take());
+    copy.wait().unwrap();
+}
+
+/// One test, because the count of living objects and the folder of the user are shared.
 #[test]
 fn windows_gets_a_picture_or_an_error() {
+    let own = std::env::temp_dir().join(format!("skimview thumbnail test {}", std::process::id()));
+    // SAFETY: this is the only thread that looks at it.
+    unsafe { std::env::set_var("SKIMVIEW_CACHE", own.join("cache")) };
+    during_an_update();
+    std::fs::remove_dir_all(&own).unwrap();
+
     let (width, height, pixels) = thumbnail(&cube(), 96).unwrap();
     assert_eq!((width, height), (96, 96));
     let at = |x: usize, y: usize| pixels[y * 96 + x];

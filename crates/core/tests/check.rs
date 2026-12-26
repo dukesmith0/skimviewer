@@ -2,14 +2,14 @@
 
 mod common;
 
-use common::{failed_face, mesh, model, placed};
+use common::{altered, failed_face, mesh, model, placed};
 use glam::{DAffine3, DVec3};
 use serde_json::Value;
 use skimview_core::check::{FAIL, Limit, NOT_VERIFIED, PASS, check};
-use skimview_core::inspect::Matter;
+use skimview_core::inspect::{Matter, summary};
 use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
-use skimview_core::model::{FACE_KINDS, FACE_ROUGH_AREA, Model, RECOGNIZED};
+use skimview_core::model::{FACE_APPROXIMATE, FACE_KINDS, FACE_ROUGH_AREA, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use std::path::Path;
 
@@ -135,6 +135,39 @@ fn an_stl_only_with_a_unit_that_somebody_gave() {
     assert!(facts["result"] == PASS && facts["basis"] == "sampled" && facts["note"].as_str().unwrap().starts_with("mesh-based"), "{facts}");
     assert_eq!(ask(&block).max("", "x_size", 9.), result(FAIL));
     assert!(ask(&block).check("b1.f1", "area", None, Some(1.)).unwrap_err().contains("no faces"));
+}
+
+/// Some STEP files hold ready-made triangles instead of surfaces. A round bar of 10 mm can be 9.7 mm wide there.
+#[test]
+fn triangles_in_a_step_file_are_never_exact() {
+    let bar = altered("cylinder", |_, faces, _, _| faces.iter_mut().for_each(|f| f.flags |= FACE_APPROXIMATE));
+    let masses = [Mass { area: Ok(700.), solid: Ok(Solid { volume: 1500., center: DVec3::ZERO }), basis: Basis::Sampled }];
+    let ask = Ask { masses: &masses, ..ask(&bar) };
+    for (items, value, limit) in [("", "x_size", 10.), ("b1", "x_size", 10.), ("", "volume", 1500.), ("b1", "area", 700.)] {
+        assert_eq!(ask.max(items, value, limit).0, NOT_VERIFIED, "{value} of {items:?} is only as good as the triangles");
+        let facts = ask.check(items, value, None, Some(limit * 1.1)).unwrap();
+        assert!(facts["result"] == PASS && facts["basis"] == "sampled" && facts["note"].as_str().is_some_and(|n| n.starts_with("mesh-based")), "{facts}");
+    }
+    let bodies = ask.check("", "bodies", None, Some(1.)).unwrap();
+    assert!(bodies["result"] == PASS && bodies["basis"] == "exact" && bodies["note"].is_null(), "{bodies}");
+    let facts = summary(&bar, &Scene::of(&bar), &Matter { masses: &masses, features: &[vec![]], density: None });
+    assert_eq!(facts["envelope"]["basis"], "sampled");
+}
+
+#[test]
+fn what_depends_on_an_unknown_place_never_passes() {
+    let mut two = model("nested_boxes");
+    let wanted = [("b1.e1 b2.e1", "distance"), ("b1", "x_size"), ("b1.f1", "area")];
+    for (items, value) in wanted {
+        assert_eq!(ask(&two).max(items, value, 1e6), result(PASS), "{value} of {items}");
+    }
+    two.structure.unplaced_parts = 1;
+    for (items, value) in &wanted[..2] {
+        let (result, why) = ask(&two).max(items, value, 1e6);
+        assert!(result == NOT_VERIFIED && why.contains("no position in the file"), "{value} of {items}: {result}, {why}");
+    }
+    let (items, value) = wanted[2];
+    assert_eq!(ask(&two).max(items, value, 1e6), result(PASS), "wherever it is");
 }
 
 #[test]

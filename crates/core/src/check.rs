@@ -3,7 +3,7 @@
 
 use crate::inspect::{self, Matter};
 use crate::measure::{self, Basis, Item, Kind, Value};
-use crate::model::{Id, Model};
+use crate::model::{Geometry, Id, Model};
 use crate::render::Scene;
 use crate::shot;
 use glam::DVec3;
@@ -65,7 +65,11 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
         Err(why) => return Ok(not_verified(limit, why.clone())),
     };
     // A part that is not there says nothing about the others, but the file as a whole is more than what one sees.
-    let mut lost = if items.is_empty() { model.structure.warnings() } else { vec![] };
+    // If the file gives no place for some part, nobody knows which one, or how it is turned.
+    let mut bodies = items.iter().map(|i| i.id().map(Id::body));
+    let first = bodies.next();
+    let placed = bodies.any(|b| Some(b) != first) || matches!(limit.value, "x" | "y" | "z" | "x_size" | "y_size" | "z_size");
+    let mut lost = if items.is_empty() || placed && model.structure.unplaced_parts > 0 { model.structure.warnings() } else { vec![] };
     lost.extend(model.lost_triangles());
     let without_unit = model.structure.units() != "mm" && !matches!(limit.value, "bodies" | "angle_degrees");
     let (result, why) = if !missing.is_empty() {
@@ -85,7 +89,8 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
     if !items.is_empty() {
         out["items"] = json!(items.iter().map(Item::to_string).collect::<Vec<_>>());
     }
-    if model.structure.mesh {
+    let mesh_based = |id: Id| scene.geometry(id.body()).is_some_and(Geometry::mesh_based);
+    if value.basis == Basis::Sampled && if items.is_empty() { inspect::basis(model) == Basis::Sampled } else { items.iter().filter_map(|i| i.id()).any(mesh_based) } {
         out["note"] = "mesh-based: the triangles can differ from the shape that was designed".into();
     }
     Ok(out)
@@ -124,21 +129,23 @@ fn matters(items: &[Item], failed: Id) -> bool {
 
 fn values(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Vec<Found>, String> {
     let mesh = model.structure.mesh;
-    let exact = |name: &str, amount: f64, error: f64| Found { name: name.into(), amount: Ok(amount), basis: if mesh { Basis::Sampled } else { Basis::Exact }, error };
     let mut out = Vec::new();
+    // Of a turned body, the triangles are measured. How far they may be beside the surface depends on the whole model.
+    // shortcut: a face that could only be converted with coarser triangles can be up to 10 times further off
+    let corners = inspect::corners(model, scene);
+    let size = corners.map_or(f64::INFINITY, |[low, high]| DVec3::from(low).distance(high.into()));
     let whole = match items {
         [] => Some(None),
         [Item::Whole(Id::Body(b))] => Some(Some(*b as usize)),
         _ => None,
     };
     if items.is_empty() {
-        out.push(exact("bodies", scene.instances.len() as f64, 0.));
-        let size = inspect::corners(model, scene).map(|[low, high]| [0, 1, 2].map(|i| high[i] - low[i]));
-        out.extend(size.into_iter().flat_map(|s| ["x_size", "y_size", "z_size"].into_iter().zip(s)).map(|(name, v)| exact(name, v, 1e-6 + 1e-6 * v)));
+        out.push(Found { name: "bodies".into(), amount: Ok(scene.instances.len() as f64), basis: Basis::Exact, error: 0. });
+        let basis = inspect::basis(model);
+        let sizes = corners.into_iter().flat_map(|[low, high]| measure::sizes((low.into(), high.into(), basis == Basis::Exact)));
+        // What is exact is a sum over all bodies, so a millionth of it is as good as it gets.
+        out.extend(sizes.map(|v| Found { name: measure::field(&v), amount: Ok(v.amount), basis, error: error(&v, size, mesh).max(1e-6 + 1e-6 * v.amount) }));
     } else {
-        // Of a turned body, the triangles are measured. How far they may be beside the surface depends on the whole model.
-        // shortcut: a face that could only be converted with coarser triangles can be up to 10 times further off
-        let size = inspect::corners(model, scene).map_or(f64::INFINITY, |[low, high]| DVec3::from(low).distance(high.into()));
         let (_, values) = measure::values(file, model, scene, items, wanted)?;
         out.extend(values.iter().filter(|v| whole.is_none() || v.kind != Kind::Area).map(|v| Found { name: measure::field(v), amount: Ok(v.amount), basis: v.basis, error: error(v, size, mesh) }));
     }

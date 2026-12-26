@@ -766,8 +766,8 @@ impl App {
 
     /// `wanted` if somebody is waiting for the answer, whatever it is.
     pub fn look_for_updates(&mut self, wanted: bool) {
-        if matches!(self.notice, Some(Notice::Fetching(..) | Notice::Closing)) {
-            return; // the box says how far that is
+        if matches!(self.notice, Some(Notice::Fetching(..) | Notice::Closing | Notice::Newer { .. })) {
+            return; // the box says how far that is, or already has the answer
         }
         if wanted {
             self.say = Some("Asking GitHub…");
@@ -1941,6 +1941,12 @@ pub mod tests {
         app.look_for_updates(true);
         until(&mut app, |a| a.asking.is_none());
         assert!(app.say.is_some_and(|text| text.starts_with("skimview-update.exe does not start")));
+
+        // The box with the answer is there. While our own program looked once more, "Update" took it for somebody who uses SkimViewer.
+        let mut app = app_with_newer();
+        no_updater(&mut app);
+        app.look_for_updates(true);
+        assert!(app.asking.is_none() && app.say.is_none() && matches!(app.notice, Some(Notice::Newer { .. })));
     }
 
     fn failed(app: &App) -> &str {

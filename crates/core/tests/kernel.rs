@@ -133,6 +133,13 @@ fn generated(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/generated").join(name)
 }
 
+/// Too large for git.
+fn many_bodies() -> PathBuf {
+    let file = generated("bodies_1000_unique.step");
+    assert!(file.exists(), "{} is missing. benchmarks/generated/generate.py makes it", file.display());
+    file
+}
+
 fn two_at_once(folder: &Path) {
     let kernel = common::kernel();
     let file = folder.join("größe und Länge.step");
@@ -217,7 +224,7 @@ fn volumes(folder: &Path) {
     let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(generated("expected.json")).unwrap()).unwrap();
     for (name, want) in expected.as_object().unwrap() {
         if ["plate_5000_holes.step", "screws_10000.step", "bodies_1000_unique.step"].contains(&name.as_str()) {
-            continue; // too slow for here. benchmarks/correctness_check.py has them
+            continue; // too slow for here
         }
         let model = open(&generated(name));
         let masses = masses(&generated(name), &model);
@@ -488,13 +495,7 @@ fn awkward_shapes(folder: &Path) {
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
 
     // A cylinder with a slanted end: the edge there is a whole ellipse.
-    let weighed = |model: &Model, volume: f64, area: f64| {
-        let mass = mass::of(&|| Ok(common::kernel()), Path::new("changed.step"), model, &|| true).unwrap().remove(0);
-        let (got, got_area) = (mass.solid.clone().unwrap().volume, mass.area.clone().unwrap());
-        eprintln!("volume {got} instead of {volume}, area {got_area} instead of {area}, {:?} {}", mass.basis, std::fs::read_to_string(model.exact.as_ref().unwrap().with_extension("mass")).unwrap());
-        // As for areas below: what is called exact is right to 1e-5, because of how OCCT stores slanted outlines.
-        assert!(mass.basis != Basis::Exact || (got / volume - 1.).abs().max((got_area / area - 1.).abs()) < 1e-5, "volume {got} instead of {volume}, area {got_area} instead of {area}");
-    };
+    let weighed = |model: &Model| mass::of(&|| Ok(common::kernel()), Path::new("changed.step"), model, &|| true).unwrap().remove(0);
     let half = "0.7071067811865476";
     let slanted = changed("cylinder.step", &[
         ("#53 = CIRCLE('',#54,5.);", "#53 = ELLIPSE('',#54,7.0710678118654755,5.);"),
@@ -514,7 +515,9 @@ fn awkward_shapes(folder: &Path) {
     let pi = std::f64::consts::PI;
     areas.iter().zip([25. * pi, 25. * pi * 2f64.sqrt(), 200. * pi]).for_each(|(got, want)| assert!((got / want - 1.).abs() < 1e-5, "{got} instead of {want}"));
 
-    weighed(&slanted, 500. * pi, pi * (25. + 25. * 2f64.sqrt() + 200.));
+    let mass = weighed(&slanted);
+    let (volume, area) = (mass.solid.unwrap().volume / (500. * pi), mass.area.unwrap() / (pi * (25. + 25. * 2f64.sqrt() + 200.)));
+    assert!(mass.basis == Basis::Exact && (volume - 1.).abs().max((area - 1.).abs()) < 1e-5, "{volume} and {area} instead of 1");
 
     // A block with a zigzag side, as a spline with corners. OCCT's areas can be wrong there, and it does not say so.
     // What we call exact must be right.
@@ -541,7 +544,10 @@ fn awkward_shapes(folder: &Path) {
         assert!(got.basis != Basis::Exact || (got.amount / want - 1.).abs() < 1e-5, "{got:?} instead of {want}");
     }
 
-    weighed(&folded, 5100., 2. * 170. + 2. * 300. + 600. + folded_side);
+    // OCCT gets 4841 and, with more care, 5061 mm³ instead of 5100. That is no answer.
+    let mass = weighed(&folded);
+    assert!(mass.solid.as_ref().is_err_and(|why| why.contains("differ by more than 1 %")) && mass.basis == Basis::Sampled, "{mass:?}");
+    assert!((mass.area.unwrap() / (2. * 170. + 2. * 300. + 600. + folded_side) - 1.).abs() < 1e-5);
 
     // Its mirror image at x = 30: the tip is at x = 25, and still on top.
     let mut pair = slanted.clone();
@@ -770,10 +776,7 @@ fn changed_while_reading(folder: &Path) {
 
 /// Quick versions first, and in the end exactly what comes without them.
 fn preview(folder: &Path) {
-    let file = generated("bodies_1000_unique.step");
-    if !file.exists() {
-        return println!("skipped the preview: {} is not here", file.display());
-    }
+    let file = many_bodies();
     let open = |preview: bool, name: &str| {
         let mut stages = vec![Vec::new(); 1000];
         let model = open_with(&common::kernel(), &Cache::new(folder.join(name), LIMIT), &file, preview, &mut |event| {
@@ -823,11 +826,8 @@ fn quickly(folder: &Path) {
     assert_eq!(triangles(&quick(&bytes).unwrap()), fine, "the file was opened before");
     assert_eq!(files(), 2);
     // More bodies than threads: they come before they are repaired.
-    let many = generated("bodies_1000_unique.step");
-    if many.exists() {
-        let model = quick(&std::fs::read(many).unwrap()).unwrap();
-        assert!(model.geometry.iter().all(|g| g.as_ref().is_some_and(|g| g.header.stage == 0 && g.failed_faces() == 0)));
-    }
+    let model = quick(&std::fs::read(many_bodies()).unwrap()).unwrap();
+    assert!(model.geometry.iter().all(|g| g.as_ref().is_some_and(|g| g.header.stage == 0 && g.failed_faces() == 0)));
     for (bad, message) in [(&bytes[..bytes.len() / 20], "STEP"), (b"ISO-10303-21;", "STEP"), (b"", "empty"), (b"cheese", "STL")] {
         let error = quick(bad).err().unwrap();
         assert!(error.contains(message) && !error.contains("crashed"), "{error}");
@@ -852,10 +852,7 @@ fn quickly(folder: &Path) {
 
 fn memory_limit(folder: &Path) {
     let kernel = Kernel { memory: 60 << 20, ..common::kernel() };
-    let file = generated("bodies_1000_unique.step");
-    if !file.exists() {
-        return println!("skipped the memory limit: {} is not here", file.display());
-    }
+    let file = many_bodies();
     let error = open(&kernel, folder, &file).err().expect("60 MB cannot be enough");
     assert!(error.contains("memory"), "{error}");
     // Just too little: all of it, or a clear error, or a model that is not kept, as another time there may be more memory.
@@ -880,10 +877,7 @@ fn memory_limit(folder: &Path) {
 
 fn killed(folder: &Path) {
     let kernel = common::kernel();
-    let file = generated("bodies_1000_unique.step");
-    if !file.exists() {
-        return println!("skipped killing the kernel: {} is not here", file.display());
-    }
+    let file = many_bodies();
     let before = cached(folder);
     let mut killed = false;
     let result = open_with(&kernel, &Cache::new(folder.join("cache"), LIMIT), &file, false, &mut |event| {

@@ -7,14 +7,15 @@ Where the work is and what comes next, for a session with no other context. `CLA
 | Folder | `skimviewer\skimviewer` on the owner's PC. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
 | Published | v0.1.0 on 2026-12-25, https://github.com/dukesmith0/skimviewer. Both repositories are public |
-| In work | v0.1.1, safe updates and releases: branch `step-9`, plan in `docs/superpowers/plans` |
+| In work | Publishing v0.1.1, safe updates and releases. All of it is on `main` |
 
 ## Next action
 
-1. A pull request in both repositories. The workflows were never tried on GitHub before it. Afterwards `main` gets the rule that the jobs `test`, `build`, `use` and `install` have to pass
-2. After the merge, the tag `v0.1.1` on `main`, made in this folder, because `just publish` compares the draft with it. Then the notes of the draft, which the owner reads. The owner publishes the draft with `just publish 0.1.1 KEY`, and then tries the first real update, from 0.1.0
+1. The tag `v0.1.1` on `main`, made in this folder, because `just publish` compares the draft with it. Then the notes of the draft, which the owner reads. The owner publishes the draft with `just publish 0.1.1 KEY`
+2. The owner tries the first real update, from 0.1.0
+3. The job `install` in `build.yml` updates from 0.1.1 from then on, with the two SHA-256 of its installers
 
-Step by step in the plan. After that: short feature branches, see "How a version is made" in section 10 of `DESIGN.md`.
+On GitHub, `main` only takes commits on which the jobs `test`, `build`, `use` and `install` have passed, in `skimviewer-ai` the job `connect`. So everything goes there through a pull request: see "How a version is made" in section 10 of `DESIGN.md`.
 
 SkimViewer is installed on this PC and belongs to the owner: do not start, change or remove it, and do not run `tools/install_check.py` here.
 

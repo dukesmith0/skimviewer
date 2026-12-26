@@ -27,7 +27,7 @@ env:
 jobs:
   test:
     runs-on: windows-2025
-    timeout-minutes: 120 # without a cache, OCCT alone takes most of an hour
+    timeout-minutes: 60 # without a cache, OCCT alone takes a quarter of an hour
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,7 +91,7 @@ jobs:
 
   build:
     runs-on: windows-2025
-    timeout-minutes: 120 # without a cache, OCCT alone takes most of an hour
+    timeout-minutes: 60 # without a cache, OCCT alone takes a quarter of an hour
     outputs:
       files: ${{ steps.files.outputs.artifact-id }} # another job can put its own files under the same name, but not under this number
     steps:

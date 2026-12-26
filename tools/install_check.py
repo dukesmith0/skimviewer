@@ -183,6 +183,14 @@ def other_than(wanted):
     return [name for name in wanted.keys() | there.keys() if wanted.get(name) != there.get(name) and not name.startswith("unins000")]
 
 
+def updated():
+    """Everything in Windows is as it was before, and the program has the files of the new version and no other."""
+    changed = [d for d in differences(first, now()) if not d[2:].startswith(f"file {APP}\\")]
+    check(f"keeps what was on {changed or ''}", not changed)
+    differ = other_than(new)
+    check(f"has exactly the files of the new version {differ or ''}", not differ)
+
+
 def once_and_removable(like, version):
     """The files of one version and nothing else, one entry, and Windows can remove it when the downloaded package was deleted since."""
     differ = other_than(like)
@@ -287,13 +295,13 @@ changed = differences(first, now())
 check(f"changes nothing {changed or ''}", not changed)
 end(assistant)
 check("updates", install() in (0, 3010))  # 3010: Windows deletes the old files at the next start
-changed = differences(first, now())
-check(f"keeps what was on {changed or ''}", not changed)
+updated()
 check(f"is there once {entries()}", len(entries()) == 1 and works().endswith(", 1 times in the PATH"))
 if holder:
     end(holder)
 
 print("3. the other installer over it")
+first = now()
 check("refuses", install(package=other) not in (0, 3010))
 changed = differences(first, now())
 check(f"changes nothing {changed or ''}", not changed)
@@ -331,9 +339,8 @@ if package.suffix == ".exe":  # what an .msi does then is in --throwaway
 check("updates", update() == (0, ""))
 check("which Explorer did not have to end for", holder.poll() is None)
 end(holder)
-changed = differences(first, now())
-check(f"keeps what was on {changed or ''}", not changed)
-check(f"is there once {entries()}, as the new version", len(entries()) == 1 and works().endswith(", 1 times in the PATH") and not other_than(new))
+updated()
+check(f"is there once {entries()}", len(entries()) == 1 and works().endswith(", 1 times in the PATH"))
 check("removes", remove() == 0)
 gone()
 check("installs", install(ALL, desktop=True, package=older) == 0)

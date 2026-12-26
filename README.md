@@ -116,6 +116,14 @@ skimview export  bracket.step -o bracket.stl
 
 `skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow, and changes none of your files. Like the app, it keeps a converted copy of each STEP file in SkimViewer's cache on your PC: at most 2 GB, and Preferences can clear it. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
 
+**What an AI gains from it:** ten questions about CAD files, five times each, to Claude Haiku 5.5 at medium effort. No other model was tested.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dukesmith0/skimviewer-ai/main/assets/right-dark.svg"><img alt="Right answers and median seconds: 48 of 50 in 5.8 s with SkimViewer, 36 in 24 s alone, 8 in 4.5 s with a picture" src="https://raw.githubusercontent.com/dukesmith0/skimviewer-ai/main/assets/right-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dukesmith0/skimviewer-ai/main/assets/tokens-dark.svg"><img alt="Right answers and median tokens for one answer: 48 of 50 with 34,091 tokens with SkimViewer, 36 with 108,333 alone, 8 with 7,380 with a picture" src="https://raw.githubusercontent.com/dukesmith0/skimviewer-ai/main/assets/tokens-light.svg"></picture>
+
+See [the questions with the right answers](docs/BENCHMARK-QUESTIONS.md) and [all numbers](docs/BENCHMARKS.md#answers-for-an-ai-alone-with-a-picture-with-skimviewer).
+
 ## Future ideas
 
 - `.obj` and `.3mf` files. They do not open yet

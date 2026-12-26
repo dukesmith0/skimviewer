@@ -453,6 +453,9 @@ impl Structure {
                 return Err(format!("part {i} has a placement that is not finite"));
             }
         }
+        if this.mesh && !matches!((&this.bodies[..], &this.nodes[..]), ([_], [node]) if node.body == 0) {
+            return Err("an STL file is one body in one place".into());
+        }
         Ok(this)
     }
 
@@ -792,6 +795,8 @@ pub(crate) mod tests {
             assert!(Structure::parse(ok.replace(from, to).as_bytes()).is_err(), "{to}");
         }
         assert!(Structure::parse(b"\xff\xfe").is_err());
+        // An STL file is one body in one place. The rest of the program relies on it.
+        assert!(Structure::parse(ok.replacen('{', r#"{"mesh":true,"#, 1).as_bytes()).is_err() && Structure::parse(br#"{"mesh":true,"bodies":[],"nodes":[]}"#).is_err());
         assert!(Structure::parse(br#"{"bodies":[{}],"nodes":[]}"#).is_err(), "three bytes must not become a hundred");
         let deep = |levels: i32| {
             let nodes: Vec<String> = (0..levels).map(|i| format!(r#"{{"name":"","parent":{},"body":-1}}"#, i - 1)).collect();

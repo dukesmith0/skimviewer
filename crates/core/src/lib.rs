@@ -18,13 +18,15 @@ pub mod section;
 pub mod shot;
 pub mod stl;
 pub mod thumbnail;
+pub mod update;
 
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+use std::sync::Mutex;
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 /// The product's name. Change it here and in `PRODUCT_CLI` in kernel/CMakeLists.txt.
 pub const PRODUCT: &str = "SkimViewer";
@@ -58,10 +60,35 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+/// Compares as numbers: 0.10.0 is newer than 0.9.0.
+pub type Version = [u32; 3];
+
+/// Three numbers with dots between them as we write them, and nothing else, because this comes from the network.
+pub fn version(text: &str) -> Option<Version> {
+    if text.len() > 20 || !text.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
+        return None;
+    }
+    let numbers = text.split('.').map(|number| number.parse().ok().filter(|n: &u32| n.to_string() == number));
+    numbers.collect::<Option<Vec<_>>>()?.try_into().ok()
+}
+
 /// So that the installer can ask people to close us before it updates or removes anything. Windows takes it back when this program ends.
-pub fn mark_as_in_use() {
-    // Safety: the name ends in a zero, and nothing else happens with the answer.
-    let _ = unsafe { CreateMutexW(None, false, w!("SkimViewer")) };
+/// Says whether another program of ours has done that too. It can be asked again.
+pub fn mark_as_in_use() -> bool {
+    mark(w!("SkimViewer"))
+}
+
+fn mark(name: PCWSTR) -> bool {
+    static MARK: Mutex<Option<OwnedHandle>> = Mutex::new(None);
+    let mut mark = MARK.lock().unwrap_or_else(|e| e.into_inner());
+    *mark = None; // or this would only find itself
+    // SAFETY: the name ends in a zero. What was just made is not closed by anybody else.
+    unsafe {
+        let made = CreateMutexW(None, false, name);
+        let others = GetLastError() == ERROR_ALREADY_EXISTS;
+        *mark = made.ok().map(|made| OwnedHandle::from_raw_handle(made.0));
+        others
+    }
 }
 
 /// Opens files in the app, which is beside this program and stays when this program ends. If it is open already, that
@@ -88,6 +115,32 @@ pub fn open_window(files: &[PathBuf]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_versions_count_and_they_compare_as_numbers() {
+        assert_eq!(version("0.10.0"), Some([0, 10, 0]));
+        assert!(version("0.10.0") > version("0.9.0") && version("1.0.0") > version("0.99.99") && version("0.1.1") > version("0.1.0"));
+        assert!(version(env!("CARGO_PKG_VERSION")).is_some(), "ours, or nothing could be compared with it");
+        let long = "1".repeat(1 << 20);
+        for bad in [
+            "", ".", "..", "1", "1.2", "1.2.3.4", "1..3", "1.2.", "v1.2.3", "1.2.3-rc.1", "1.2.3+4", "+1.2.3", "-1.2.3", "1.2.3 ", " 1.2.3", "1.2.3\n", "1.2.3\n1.2.4", "1.2.3\0",
+            "1.2.3/..", "https://github.com/1.2.3", "a.b.c", "0x1.2.3", "１.2.3", "1.2.4294967296", "00000000000000000.0.1", "01.2.3", "1.2.03", &long,
+        ] {
+            assert_eq!(version(bad), None, "{:?}", &bad[..bad.len().min(40)]);
+        }
+    }
+
+    #[test]
+    fn a_program_knows_whether_another_one_is_in_use() {
+        let name = windows::core::HSTRING::from(format!("skimview test {}", std::process::id()));
+        let mark = || mark(PCWSTR(name.as_ptr()));
+        assert!(!mark() && !mark(), "it does not take itself for another one");
+        // SAFETY: the name outlives the calls, and the handle is closed once.
+        let other = unsafe { OwnedHandle::from_raw_handle(CreateMutexW(None, false, &name).unwrap().0) };
+        assert!(mark() && mark());
+        drop(other);
+        assert!(!mark());
+    }
 
     #[test]
     fn a_failed_write_leaves_nothing_behind_and_the_old_file_alone() {

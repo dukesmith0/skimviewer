@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="700" viewBox="0 0 760 700" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img">
+<title>Memory with the model open</title>
+<rect width="760" height="700" rx="8" fill="#191919"/>
+<text x="16" y="28" font-size="16" fill="#efefef" font-weight="600">Memory with the model open</text>
+<text x="16" y="48" font-size="12" fill="#9c9c9c">MB in use by the program and all that it starts, once the picture is finished. Less is better</text>
+<text x="16" y="83" font-size="12" fill="#efefef" font-weight="600">STEP, one part, 0.1 MB</text>
+<path d="M210 94V186" stroke="#474747" stroke-width="1"/>
+<text x="16" y="108" font-size="12" fill="#efefef">SkimViewer, first time</text>
+<path d="M210 97h37.2a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-37.2z" fill="#338ced"/>
+<text x="258.2" y="108" font-size="12" fill="#efefef" font-weight="600">105 MB</text>
+<text x="16" y="132" font-size="12" fill="#efefef">SkimViewer, opened before</text>
+<path d="M210 121h36.6a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-36.6z" fill="#338ced"/>
+<text x="257.6" y="132" font-size="12" fill="#efefef" font-weight="600">104 MB</text>
+<text x="16" y="156" font-size="12" fill="#9c9c9c">F3D 4.0.1</text>
+<path d="M210 145h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#707070"/>
+<text x="647.0" y="156" font-size="12" fill="#efefef">1,097 MB</text>
+<text x="16" y="180" font-size="12" fill="#9c9c9c">Foxtrot</text>
+<path d="M210 169h32.1a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-32.1z" fill="#707070"/>
+<text x="253.1" y="180" font-size="12" fill="#efefef">92 MB</text>
+<text x="16" y="209" font-size="12" fill="#efefef" font-weight="600">STEP, assembly of 18 parts, 0.4 MB</text>
+<path d="M210 220V312" stroke="#474747" stroke-width="1"/>
+<text x="16" y="234" font-size="12" fill="#efefef">SkimViewer, first time</text>
+<path d="M210 223h37.3a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-37.3z" fill="#338ced"/>
+<text x="258.3" y="234" font-size="12" fill="#efefef" font-weight="600">106 MB</text>
+<text x="16" y="258" font-size="12" fill="#efefef">SkimViewer, opened before</text>
+<path d="M210 247h36.7a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-36.7z" fill="#338ced"/>
+<text x="257.7" y="258" font-size="12" fill="#efefef" font-weight="600">105 MB</text>
+<text x="16" y="282" font-size="12" fill="#9c9c9c">F3D 4.0.1</text>
+<path d="M210 271h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#707070"/>
+<text x="647.0" y="282" font-size="12" fill="#efefef">1,106 MB</text>
+<text x="16" y="306" font-size="12" fill="#9c9c9c">Foxtrot</text>
+<path d="M210 295h32.1a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-32.1z" fill="#707070"/>
+<text x="253.1" y="306" font-size="12" fill="#efefef">93 MB</text>
+<text x="16" y="335" font-size="12" fill="#efefef" font-weight="600">STEP, assembly of 1,000 different parts, 24 MB</text>
+<path d="M210 346V438" stroke="#474747" stroke-width="1"/>
+<text x="16" y="360" font-size="12" fill="#efefef">SkimViewer, first time</text>
+<path d="M210 349h34.9a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-34.9z" fill="#338ced"/>
+<text x="255.9" y="360" font-size="12" fill="#efefef" font-weight="600">127 MB</text>
+<text x="16" y="384" font-size="12" fill="#efefef">SkimViewer, opened before</text>
+<path d="M210 373h32.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-32.0z" fill="#338ced"/>
+<text x="253.0" y="384" font-size="12" fill="#efefef" font-weight="600">118 MB</text>
+<text x="16" y="408" font-size="12" fill="#9c9c9c">F3D 4.0.1</text>
+<path d="M210 397h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#707070"/>
+<text x="647.0" y="408" font-size="12" fill="#efefef">1,408 MB</text>
+<text x="16" y="432" font-size="12" fill="#9c9c9c">Foxtrot</text>
+<path d="M210 421h35.2a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-35.2z" fill="#707070"/>
+<text x="256.2" y="432" font-size="12" fill="#efefef">128 MB</text>
+<text x="16" y="461" font-size="12" fill="#efefef" font-weight="600">STL, 226,000 triangles</text>
+<path d="M210 472V564" stroke="#474747" stroke-width="1"/>
+<text x="16" y="486" font-size="12" fill="#efefef">SkimViewer, first time</text>
+<path d="M210 475h54.1a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-54.1z" fill="#338ced"/>
+<text x="275.1" y="486" font-size="12" fill="#efefef" font-weight="600">135 MB</text>
+<text x="16" y="510" font-size="12" fill="#efefef">SkimViewer, opened before</text>
+<path d="M210 499h54.4a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-54.4z" fill="#338ced"/>
+<text x="275.4" y="510" font-size="12" fill="#efefef" font-weight="600">136 MB</text>
+<text x="16" y="534" font-size="12" fill="#9c9c9c">F3D 4.0.1</text>
+<path d="M210 523h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#707070"/>
+<text x="647.0" y="534" font-size="12" fill="#efefef">1,001 MB</text>
+<text x="16" y="558" font-size="12" fill="#9c9c9c">Papa&#x27;s Best STL Viewer</text>
+<path d="M210 547h59.4a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-59.4z" fill="#707070"/>
+<text x="280.4" y="558" font-size="12" fill="#efefef">148 MB</text>
+<text x="16" y="587" font-size="12" fill="#efefef" font-weight="600">STL, 950,000 triangles</text>
+<path d="M210 598V690" stroke="#474747" stroke-width="1"/>
+<text x="16" y="612" font-size="12" fill="#efefef">SkimViewer, first time</text>
+<path d="M210 601h132.3a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-132.3z" fill="#338ced"/>
+<text x="353.3" y="612" font-size="12" fill="#efefef" font-weight="600">356 MB</text>
+<text x="16" y="636" font-size="12" fill="#efefef">SkimViewer, opened before</text>
+<path d="M210 625h132.3a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-132.3z" fill="#338ced"/>
+<text x="353.3" y="636" font-size="12" fill="#efefef" font-weight="600">356 MB</text>
+<text x="16" y="660" font-size="12" fill="#9c9c9c">F3D 4.0.1</text>
+<path d="M210 649h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#707070"/>
+<text x="647.0" y="660" font-size="12" fill="#efefef">1,124 MB</text>
+<text x="16" y="684" font-size="12" fill="#9c9c9c">Papa&#x27;s Best STL Viewer</text>
+<path d="M210 673h78.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-78.0z" fill="#707070"/>
+<text x="299.0" y="684" font-size="12" fill="#efefef">214 MB</text>
+</svg>

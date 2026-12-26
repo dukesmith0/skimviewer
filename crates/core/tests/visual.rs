@@ -485,6 +485,10 @@ fn a_sheet_has_four_views_and_the_size_asked_for() {
     let views: Vec<_> = facts["views"].as_array().unwrap().iter().map(|v| v["view"].as_str().unwrap()).collect();
     assert_eq!(views, ["iso", "front", "top", "right"]);
     assert!(facts["views"][1]["camera"][1] == 0. && facts["views"][1]["visible"].is_string());
+    for size in [24, 4_000_000] {
+        let error = sheet(&mut Renderer::new(true).unwrap(), &model, &mut Scene::of(&model), &Shot { width: size, height: size, ..whole.clone() }).err().unwrap();
+        assert!(error.contains(&format!("not {size}")), "{error}");
+    }
 }
 
 const GHOST: Look = Look { ghost: true, only: false, contrast: false };

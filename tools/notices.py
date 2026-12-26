@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = Path(os.environ.get("SKIMVIEW_ENV", Path.home() / "miniforge3/envs/skimviewer"))
-PROGRAMS = ["skimviewer", "skimview", "skimview-thumbnail"]
+PROGRAMS = ["skimviewer", "skimview", "skimview-thumbnail", "skimview-update"]
 TEXT = re.compile(r"(un)?licen[sc]e|copying|copyright|notice|ftl", re.I)
 EGUI = ["ecolor", "egui", "egui-winit", "emath", "epaint"]
 OURS = {name: name for name in ("accesskit", "clipboard-win", "profiling")} | dict.fromkeys(EGUI, "egui")

@@ -91,7 +91,7 @@ double diagonal(const Model& model) {
     for (TopExp_Explorer it(model.bodies[i].shape, TopAbs_VERTEX); it.More(); it.Next())
       corners[i].Add(BRep_Tool::Pnt(TopoDS::Vertex(it.Current())));
     for (TopExp_Explorer it(model.bodies[i].shape, TopAbs_EDGE); it.More(); it.Next())
-      if (BRep_Tool::IsGeometric(TopoDS::Edge(it.Current()))) BRepBndLib::Add(it.Current(), edges[i], false);
+      if (BRep_Tool::IsGeometric(TopoDS::Edge(it.Current()))) attempt([&] { BRepBndLib::Add(it.Current(), edges[i], false); });
   }
   for (size_t i = 0; i < corners.size(); i++)
     for (TopExp_Explorer it(model.bodies[i].shape, TopAbs_FACE); it.More(); it.Next()) {
@@ -191,10 +191,10 @@ int run(const Options& options) {
     BRep_Builder().MakeCompound(all);
     for (const Body& body : model.bodies) BRep_Builder().Add(all, body.shape);
     std::ofstream file(options.exact, std::ios::binary);
-    attempt([&] { BinTools::Write(all, file, false, false, BinTools_FormatVersion_CURRENT); });
+    const bool written = attempt([&] { BinTools::Write(all, file, false, false, BinTools_FormatVersion_CURRENT); });
     file.close();
     std::error_code ignored;
-    if (!file) std::filesystem::remove(options.exact, ignored); // a full disk. The model can still be shown
+    if (!written || !file) std::filesystem::remove(options.exact, ignored); // a full disk. The model can still be shown
   }
   emit(Record::done, {line, line + std::strlen(line)});
   if (!options.send) std::puts(line);

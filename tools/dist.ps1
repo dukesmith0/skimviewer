@@ -34,11 +34,12 @@ $dist = "$root\target\dist"
 $app = "$dist\SkimViewer"
 if (Test-Path $dist) { Remove-Item $dist -Recurse }
 New-Item "$app\kernel" -ItemType Directory | Out-Null
-Copy-Item "$root\target\release\skimviewer.exe", "$root\target\release\skimview.exe", "$root\target\release\skimview_thumbnail.dll" $app
+Copy-Item "$root\target\release\skimviewer.exe", "$root\target\release\skimview.exe", "$root\target\release\skimview-update.exe", "$root\target\release\skimview_thumbnail.dll" $app
 Copy-Item "$root\target\kernel\skimview-kernel.exe", "$root\target\kernel\*.dll" "$app\kernel"
 Copy-Item "$icons\windows\step-file.ico", "$icons\windows\stl-file.ico" $app
 Copy-Item "$root\LICENSE" "$app\LICENSE.txt"
 Invoke-Tool python "$root\tools\notices.py" $app
+Invoke-Tool python "$root\tools\notices_check.py"
 Invoke-Tool python "$root\tools\dist_check.py" $app
 
 # The pictures at the side and at the top of the MSI's pages: the logo as it is, on the grey of a window

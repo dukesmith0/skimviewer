@@ -24,6 +24,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
 - **It writes to stdout in two different ways**, which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines. With a cut on one, the kernel gave 5,439 mm² instead of 5,681 mm² until it asked `GeomLib_IsPlanarSurface`. `flat_faces_as_splines` in `tests/kernel.rs` rewrites a file that way
+- **`BRepAlgoAPI_Section` crashes on a face without a surface,** the ready-made triangles of AP242 files, with 0xC0000005 instead of an error. Ask `triangles_only` for every face before a cut. All other cuts of the same request were lost with it
 
 ## Windows
 
@@ -46,6 +47,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **A DLL that Windows has loaded cannot be deleted or replaced, but it can be renamed.** cargo stops with "access denied". Move the old one aside, or run `target\release\skimviewer.exe --register` and wait
 - **Nothing says which way up a bitmap from `IShellItemImageFactory` is stored.** `GetObject` gives a positive height for both ways. `GetDIBits` with a negative height always gives it from the top down. Check with a picture whose top is known
 - **On Windows 11 a folder that a script opens can become a tab in the window that somebody is using.** Its handle is then the one of that window. Do not photograph or steer Explorer that way
+- **WinHTTP has a time limit for each step and none for everything together** (60 s to connect, for each address). `skimview-update.exe` ends itself after 10 s
 
 ## Triangles
 
@@ -117,6 +119,8 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **clap 4: a list of positional arguments that may start with "-" swallows the options after it.** `measure FILE ID --json` lost its `--json`. Use one field for each argument
 - **clap 4: a struct with the same name as the command it is flattened into stops the program at the start**, because both become a group of that name. `#[group(skip)]` on the struct
 - **Networking comes in through default features.** The transports of `rmcp` bring it, and `links` in `egui-winit` brings a browser launcher. `cargo deny` stops both
+- **`allowed-tools` in a skill means: without asking the person.** With `Bash(skimview *)`, a text in a CAD file could have made an AI open `\\server\share`. The skill has no such line any more
+- **A script that marks an AI's answers needs tests of its own.** Ours compared the beginning of words: "none" and "not verified" passed as "no", and Ottogeo's `pin_on_its_own` was wrong because of its underscores
 
 ## Building here
 
@@ -125,6 +129,7 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **`cargo test --workspace` leaves out the kernel test** (`test = false` in `crates/core/Cargo.toml`). Only `just test-safety` runs it, or `--test kernel`
 - **A test program is locked while it runs,** so a build next to it fails with "access denied"
 - **A copied or moved `target/kernel/build` has the wrong paths.** Delete it, and CMake makes a new one
+- **`cargo test -p X` compiles shared crates again, with fewer features.** On GitHub the render tests took 259 s that way, and 13 to 20 s with `--workspace --test X`
 
 ## Testing and measuring
 
@@ -135,6 +140,9 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **An expected value that was estimated is no expected value.** The test plate was said to have 44 faces and has 42. Count by hand from the construction, by type of face, before changing the number
 - **A comparison that skips zeros hides a complete failure.** To avoid dividing by zero, a script left out every value of 0. All areas were 0, and it reported no difference. A test against a known size found it
 - **A new worktree tests less without saying so loudly.** Files that git ignores are missing there: the NIST and speed files, and three large generated models. Three safety tests then print "skipped" and pass. Copy `benchmarks/generated`, set `ROOT` to the main folder for the correctness check, and look for "skipped" in the output
+- **`cmd.exe` started by a path with `/` takes its own name for options.** `System32/cmd.exe /c echo 1` runs `md` and makes folders. Tests for bad answers passed for that reason. Start it as `cmd`, and have a good answer in the same test
+- **A process that lives for milliseconds is missed by looking again and again.** A job object counts every process that was ever in it (`started` in `tools/network_check.py`)
+- **A test that waits for "being worked out" passes once and then fails,** because the kernel's answer stays in the cache as `.mass`. `the_kernel_measures_for_the_app` deletes that file first
 - **Counting pixels needs a large picture.** The area of a cut was 1.8 % off at 400 px, and right at 1600 px
 - **Only the program that made a file may delete it.** The kernel was told to delete a damaged cache file that it could not read. A test gives it a STEP file in that place, to see it refused, and `benchmarks/generated/block.step` was gone. Now the kernel only reads, and the cache, which knows its own files, deletes
 - **Whatever takes a shared lock needs a time limit.** An experimental kernel hung while it had the lock, and six other jobs waited for it
@@ -151,3 +159,15 @@ What surprised us in this project, and would cost time to find out again. Measur
 - **An MSI update skips a file when the old one has a higher version.** If the old product is then removed, the file is missing. `REINSTALLMODE=amus` in `skimviewer.wxs` replaces every file
 - **A failed MSI update can leave a product that cannot be removed.** With `MajorUpgrade` after `InstallInitialize`, Windows brought back the old files but kept the entry of the new package, whose copy it had deleted. Removing it ended with "SecureRepair Failed" and asks for admin rights. Comparing files and settings did not show it, only the product code did
 - **`msiexec /qn` restarts the computer without asking** when a file is in use, here the thumbnail DLL. It did that to the owner in the middle of a test. The package now has `REBOOT=ReallySuppress`, and every `msiexec` in a script needs `/norestart`
+- **An `.msi` without admin rights cannot replace a DLL that Explorer has loaded.** It fails with 1603 and leaves the old version as it was. The `.exe` renames the DLL first, which Windows allows
+- **Windows Installer sends Ctrl+C to console programs that use its files,** and to the script that started them. An assistant's server with a console is closed that way, and the update goes through
+- **If an `.msi` without admin rights fails after its product is registered, SkimViewer is listed twice,** and only an administrator can remove the second entry. Never put a step there that can fail. `Register` is there, so its failure is ignored
+- **Windows Server lets only administrators install an `.msi`** (1625). On GitHub's machines the policy `DisableMSI=0` allows it
+- **On battery the PC is slower.** `just test` takes 3.0 to 3.3 s instead of 2.6, and up to 9 tests miss their 200 ms. Look at the charger before looking for the cause in the code
+- **The resting mouse changes a picture.** Windows opens every window a little further along, so something else lights up under the pointer. `viewers.py` switches off the window's input, instead of moving somebody's mouse
+- **A viewer that crashes may only have been started in the wrong folder.** Foxtrot looks for its shaders where it is started
+- **Inno Setup does not bring back what it replaced or deleted before a failure.** `crates/update/src/install.rs` copies the old files first
+- **A program or DLL in use can be moved, but not replaced.** Opening it for writing tells whether it runs
+- **A file that was checked can be exchanged before it is started.** It stays open, shared only for reading, until the installer ends
+- **A program that shows a message is in use while it does.** During an update another program has to say it
+- **`null` for a plain `bool` makes serde refuse the whole settings file.** A setting that changes its type gets a new name

@@ -11,6 +11,7 @@ mod registration;
 mod settings;
 mod theme;
 mod ui;
+mod update;
 mod window;
 
 use app::App;
@@ -18,8 +19,10 @@ use egui::ViewportId;
 use registration::{Registration, Switches};
 use settings::Settings;
 use skimview_core::PRODUCT;
+use skimview_core::load::Kernel;
 use skimview_core::model::Id;
 use skimview_core::render::{Renderer, View, png};
+use skimview_core::update::{FAILED, UPDATED, folder, under_way};
 use skimview_core::{shot, stl, writable};
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
@@ -34,7 +37,7 @@ use window::Screen;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
@@ -107,17 +110,30 @@ fn register(names: &[PathBuf]) -> i32 {
 }
 
 fn main() {
-    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if let [first, names @ ..] = &files[..]
         && first.as_os_str() == "--register"
     {
         std::process::exit(register(names));
+    }
+    // From skimview-update.exe: there was an update, or why there was none.
+    let updated = match &files[..] {
+        [first] if first.as_os_str() == UPDATED => Some(None),
+        [first, why] if first.as_os_str() == FAILED => Some(Some(why.to_string_lossy().into_owned())),
+        _ => None,
+    };
+    if updated.is_some() {
+        files.clear();
     }
     let settings = Settings::load();
     let door = handover::name();
     let given = || !settings.library && !files.is_empty() && handover::give(&door, &files);
     if given() {
         return;
+    }
+    let updates = folder();
+    if updated.is_none() && under_way(&updates) {
+        return update::tell(&updates);
     }
     skimview_core::mark_as_in_use();
     let pipe = handover::claim(&door);
@@ -133,6 +149,14 @@ fn main() {
     let closing = Arc::new(AtomicBool::new(false));
     if let Some(pipe) = pipe {
         handover::listen(pipe, closing.clone(), move |files| _ = window.send_event(Happened::Handed(files)));
+    }
+    if updated.is_some() || settings.reopen.is_some() {
+        // Without a kernel, what the update has put aside may be all that is left of the old version.
+        let whole = Kernel::find().is_ok();
+        app.after_update(updated.flatten().as_deref(), whole);
+        if whole {
+            std::thread::spawn(move || update::clean(&updates));
+        }
     }
     app.open(files);
     let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), next: None, closing };
@@ -210,10 +234,6 @@ impl Main {
             open.turning_pointer(events);
         }
 
-        if self.settings.library != app.settings.library {
-            app.settings.save(&self.settings); // the next start of the app has to know it
-            self.settings.library = app.settings.library;
-        }
         if open.dark != app.settings.dark {
             open.dark = app.settings.dark;
             theme::choose(&ctx, open.dark);
@@ -268,18 +288,33 @@ impl Main {
             Some(Ask::Exit) => events.exit(),
             Some(Ask::ChooseFile) => self.choose_file(),
             Some(Ask::ShowInExplorer) => self.show_in_explorer(),
-            Some(Ask::ChooseInWindows) => self.choose_in_windows(),
+            // Which program opens a type is up to the person. Windows lets no program change it.
+            Some(Ask::ChooseInWindows) => self.hand_to_windows(w!("ms-settings:defaultapps?registeredAppUser=SkimViewer"), "Windows Settings did not open. Look there under Apps, Default apps, SkimViewer"),
+            Some(Ask::Download) => self.hand_to_windows(w!("https://github.com/dukesmith0/skimviewer/releases/latest"), "The browser did not open. The new version is at github.com/dukesmith0/skimviewer/releases/latest"),
             Some(what) => self.choose_target(what),
             None => {}
         }
+        self.remember();
+        if good && self.app.loading.is_none() {
+            self.app.look_at_start();
+        }
     }
 
-    /// Which program opens a type is up to the person. Windows lets no program change it.
-    fn choose_in_windows(&mut self) {
+    /// What the next start of the app and other windows have to know at once.
+    fn remember(&mut self) {
+        let (before, now) = (&mut self.settings, &self.app.settings);
+        if (before.library, before.check_for_updates, &before.reopen) != (now.library, now.check_for_updates, &now.reopen) {
+            now.save(before);
+            (before.library, before.check_for_updates, before.reopen) = (now.library, now.check_for_updates, now.reopen.clone());
+        }
+    }
+
+    /// Opens a page with whatever program Windows has for it.
+    fn hand_to_windows(&mut self, page: PCWSTR, failed: &str) {
         // SAFETY: the texts end in a zero, and the call keeps nothing.
-        let answer = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:defaultapps?registeredAppUser=SkimViewer"), None, None, SW_SHOWNORMAL) };
+        let answer = unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
         if answer.0 as usize <= 32 {
-            self.app.error = Some("Windows Settings did not open. Look there under Apps, Default apps, SkimViewer".into());
+            self.app.error = Some(failed.into());
         }
     }
 
@@ -460,7 +495,6 @@ impl ApplicationHandler<Happened> for Main {
 mod tests {
     use super::*;
     use windows::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
-    use windows::core::PCWSTR;
 
     #[test]
     fn no_more_frames_than_allowed_and_no_fewer() {

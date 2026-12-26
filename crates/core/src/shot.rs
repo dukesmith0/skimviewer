@@ -286,6 +286,11 @@ pub fn shown_envelope(scene: &Scene) -> Option<(DVec3, DVec3, bool)> {
 
 /// Four views in one picture: iso, front, top and right. The camera of `shot` is not used.
 pub fn sheet(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Shot) -> Result<(Image, Value), String> {
+    for (name, value) in [("width", shot.width), ("height", shot.height)] {
+        if !(SMALLEST * 2..=LARGEST).contains(&value) {
+            return Err(format!("The {name} of four views must be from {} to {LARGEST} pixels, not {value}.", SMALLEST * 2));
+        }
+    }
     let (left, top) = (shot.width / 2, shot.height / 2);
     let (right, bottom) = (shot.width - left, shot.height - top);
     let mut sheet = Image { width: shot.width, height: shot.height, rgba: vec![255; shot.width as usize * shot.height as usize * 4] };

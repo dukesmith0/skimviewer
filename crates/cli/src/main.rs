@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use desk::Desk;
 use serde_json::json;
 use skimview_core::model::UNITS;
+use skimview_core::update::{folder, under_way};
 use skimview_core::{check, render, save, stl, writable};
 use std::io::Write;
 use std::path::PathBuf;
@@ -93,6 +94,9 @@ fn main() -> ExitCode {
 
 /// The exit code, or why it could not be done.
 fn run(command: &Command, json: bool) -> Result<u8, String> {
+    if under_way(&folder()) {
+        return Err("SkimViewer is being updated. Try again in a minute".into());
+    }
     skimview_core::mark_as_in_use();
     let mut desk = Desk::default();
     let (mut quiet, mut all) = (false, true);

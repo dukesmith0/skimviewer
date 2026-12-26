@@ -8,6 +8,7 @@ use crate::icons::{self, Icon};
 use crate::registration::{Opens, TYPES};
 use crate::settings::{Display, MOST_FRAMES};
 use crate::theme;
+use crate::update;
 use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, menu_style};
 use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
 use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Label, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rangef, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Slider, SliderClamping, Stroke, Ui, UiBuilder, vec2};
@@ -34,6 +35,8 @@ pub enum Ask {
     /// Of the 3D view as it is.
     ExportPicture,
     ShowInExplorer,
+    /// The page with the newest version.
+    Download,
     /// Which program opens a type of files.
     ChooseInWindows,
     Exit,
@@ -105,7 +108,9 @@ pub fn show(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> 
         if app.tool == Tool::Measure && app.document.is_some() {
             measured(ui, app, rect);
         }
-        toast(ui, app, rect);
+        let (download, room) = update::show(ui, app, rect);
+        ask = download.or(ask);
+        toast(ui, app, rect, room);
     });
     dialogs::show(ui, app);
     app.focused = ui.ctx().egui_wants_keyboard_input();
@@ -197,6 +202,9 @@ fn menu(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
                 if ui.add(Button::new(name).shortcut_text(key)).clicked() {
                     app.dialog = Some(dialog);
                 }
+            }
+            if ui.button("Check for updates").clicked() {
+                app.look_for_updates(true);
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -294,7 +302,7 @@ fn file(ui: &mut Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     }
     ui.separator();
     let shown = app.document.as_ref().is_some_and(|d| !d.too_large);
-    if ui.add_enabled(app.document.is_some(), Button::new("Reload").shortcut_text("F5")).clicked() {
+    if ui.add_enabled(!app.tabs.is_empty(), Button::new("Reload").shortcut_text("F5")).clicked() {
         app.reload();
     }
     ui.separator();
@@ -348,14 +356,14 @@ fn copy_picture(ui: &Ui, app: &mut App, renderer: &mut Renderer) {
     }
 }
 
-/// Says for a moment what has been done.
-fn toast(ui: &Ui, app: &mut App, rect: Rect) {
-    if std::mem::take(&mut app.left_out) {
-        app.toast = Some(("Only the first file was opened. Library mode shows one at a time", ui.input(|i| i.time) + 5.));
+/// Says for a moment what has been done, this far above the bottom.
+fn toast(ui: &Ui, app: &mut App, rect: Rect, room: f32) {
+    if let Some(text) = app.say.take() {
+        app.toast = Some((text, ui.input(|i| i.time) + 5.));
     }
     let Some((text, until)) = app.toast else { return };
     let left = until - ui.input(|i| i.time);
-    let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12.)).show(ui.ctx(), |ui| {
+    let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12. - room)).show(ui.ctx(), |ui| {
         let line = |ui: &mut Ui| {
             ui.label(text);
             !icons::button(ui, Icon::Close, "Close this", "", false).clicked()
@@ -454,6 +462,15 @@ fn preferences(ui: &mut Ui, app: &mut App) -> Option<Ask> {
         ui.label(bytes(size));
         if ui.add_enabled(size > 0, Button::new("Clear cache")).clicked() {
             app.cache_size = Some(Cache::user().clear());
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        const WHAT: &str = "This asks GitHub, which sees your IP address, as every website does, and nothing about you or your files.";
+        ui.checkbox(&mut app.settings.check_for_updates, "Automatically check for updates").on_hover_text(format!("Each time SkimViewer starts. {WHAT} While this is off, SkimViewer stays offline until you click the button beside it"));
+        if ui.button("Check for updates").on_hover_text(format!("Once, now. {WHAT}")).clicked() {
+            app.look_for_updates(true);
+            ui.close(); // the answer may be behind the menu
         }
     });
     ui.separator();
@@ -1603,7 +1620,9 @@ fn tree(ui: &mut Ui, app: &mut App) {
     }
 }
 
-fn properties(ui: &mut Ui, app: &App) {
+fn properties(ui: &mut Ui, app: &mut App) {
+    app.weigh();
+    let app = &*app;
     let Some(document) = &app.document else { return };
     ui.add_space(4.);
     let [id, ref more @ ..] = app.selection[..] else {
@@ -1650,10 +1669,11 @@ fn properties(ui: &mut Ui, app: &App) {
             let found = &document.model.summary.defects;
             let area = measure::one(&document.model, &document.scene, Item::Whole(id)).ok().and_then(|v| v.into_iter().find(|v| v.name == "area"));
             facts.extend(area.map(|v| ("Area", app.value(&v))));
+            facts.extend(app.volume_and_mass(id.body()));
             facts.push(("Triangles", geometry.map_or(0, |g| g.triangles()).to_string()));
-            facts.push(("Watertight", found.as_ref().map_or("not checked", |d| if d.closed() { "yes" } else { "no" }).to_string()));
-            facts.extend(found.iter().map(|d| ("Pieces", d.pieces.to_string())));
+            facts.extend(found.iter().flat_map(|d| [("Watertight", if d.closed() { "yes" } else { "no" }.into()), ("Pieces", d.pieces.to_string())]));
         } else {
+            facts.extend(app.volume_and_mass(id.body()));
             facts.push(("Faces", geometry.map_or(0, |g| g.faces().len()).to_string()));
         }
     }
@@ -1678,11 +1698,14 @@ fn properties(ui: &mut Ui, app: &App) {
 mod tests {
     use super::*;
     use crate::app::Document;
-    use crate::app::tests::{beside, opened, opened_mesh};
+    use crate::update::{Notice, fetch, tests::stand_in};
+    use skimview_core::update::{BLOCKED, IN_USE};
+    use crate::app::tests::{beside, no_updater, opened, opened_and_known, opened_mesh, opened_with_a_hole, unanswered};
     use crate::registration::{Switches, tests::Corner};
     use skimview_core::section::Look;
     use crate::window::Painter;
     use skimview_core::camera::{Camera, extent};
+    use skimview_core::mass::Mass;
     use skimview_core::model::{Node, Stated};
     use windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -1883,7 +1906,8 @@ mod tests {
         me.click(CENTER, PointerButton::Primary);
         assert_eq!(me.app.selection, [Id::Body(0)]);
         assert!(me.find("Faces").is_none());
-        assert_eq!([me.value("Watertight").0, me.value("Triangles").0, me.value("Area").0], ["not checked", "12", "about 2200 mm²"]);
+        assert!(me.find("Watertight").is_none(), "nobody has looked, and the volume may already say that it has holes");
+        assert_eq!([me.value("Triangles").0, me.value("Area").0], ["12", "about 2200 mm²"]);
         me.photo("stl");
         me.choose("mm (assumed)");
         me.choose("cm");
@@ -1900,6 +1924,56 @@ mod tests {
         me.choose("Preferences");
         me.choose("Find edges and holes");
         me.photo("stl-edges");
+    }
+
+    #[test]
+    fn the_volume_and_the_mass_of_a_body_come_when_they_are_ready() {
+        let steel = |s: &mut skimview_core::model::Structure| s.bodies[0].properties.push(("Density".into(), "7850 kg m^-3".into()));
+        let (app, folder) = opened_and_known("block", &[[6000.; 2]], steel);
+        let mut me = Person::at(app, (1000, 700), 1.);
+        me.click(CENTER, PointerButton::Primary);
+        assert!(matches!(me.app.selection[..], [Id::Face(..)]) && me.find("Volume").is_none(), "{:?}", me.seen);
+
+        // Everything else goes on while the kernel takes its time.
+        let answer = unanswered(&mut me.app);
+        me.click(CENTER, PointerButton::Primary);
+        assert_eq!((&me.app.selection[..], me.value("Volume").0.as_str(), me.find("Mass")), (&[Id::Body(0)][..], "being worked out…", None));
+        let before = me.app.camera;
+        me.drag(CENTER, CENTER + vec2(60., 0.), PointerButton::Primary);
+        assert_ne!(me.app.camera, before);
+        assert_eq!(me.value("Volume").0, "being worked out…");
+        let solid = skimview_core::mass::Solid { volume: 6000., center: DVec3::ZERO };
+        answer.set(vec![Mass { area: Ok(2200.), solid: Ok(solid), basis: Basis::Exact }]).unwrap();
+        me.sees(Vec::new());
+        assert_eq!([me.value("Volume").0, me.value("Mass").0], ["6000 mm³", "0.0471 kg"]);
+        me.photo("volume");
+        me.click(me.value("Mass").1, PointerButton::Primary);
+        assert_eq!(me.copies_text().as_deref(), Some("0.0471 kg"));
+        me.click(me.value("Volume").1, PointerButton::Primary);
+        assert_eq!(me.copies_text().as_deref(), Some("6000 mm³"));
+        me.app.display.inches = true;
+        me.sees(Vec::new());
+        assert_eq!([me.value("Volume").0, me.value("Mass").0], ["0.3661 in³", "0.0471 kg"]);
+
+        // The same without help: selecting the body is all that somebody does.
+        let mut me = Person::at(opened_and_known("block", &[[6000.; 2]], |_| ()).0, (1000, 700), 1.);
+        (0..2).for_each(|_| me.click(CENTER, PointerButton::Primary));
+        waits(&mut me);
+        assert_eq!((me.value("Volume").0.as_str(), me.find("Mass")), ("6000 mm³", None));
+        std::fs::remove_dir_all(folder).unwrap();
+        let mut me = Person::at(opened_with_a_hole(), (1000, 700), 1.);
+        me.click(CENTER, PointerButton::Primary);
+        waits(&mut me);
+        assert_eq!((me.value("Volume").0.as_str(), me.find("Mass")), ("its surface has holes", None));
+    }
+
+    fn waits(me: &mut Person) {
+        let began = std::time::Instant::now();
+        while me.value("Volume").0 == "being worked out…" {
+            assert!(began.elapsed().as_secs() < 20, "it never came");
+            std::thread::yield_now();
+            me.sees(Vec::new());
+        }
     }
 
     #[test]
@@ -1962,6 +2036,133 @@ mod tests {
         me.choose("The command skimview");
         assert_eq!(corner.0.now(), Switches { command: false, ..all });
         assert!(me.app.error.is_none());
+    }
+
+    #[test]
+    fn a_newer_version_is_offered_until_somebody_does_not_want_that() {
+        const NEWER: &str = "SkimViewer 99.10.0 is available";
+        let mut me = Person::new("block");
+        no_updater(&mut me.app);
+        let tell = |me: &mut Person, check, installed| {
+            (me.app.settings.check_for_updates, me.app.notice, me.asked) = (check, Some(Notice::Newer { version: [99, 10, 0], installed, never: false }), None);
+            (0..2).for_each(|_| me.sees(Vec::new()));
+            assert!(me.find(NEWER).is_some_and(|at| at.x > 650. && at.y > 500.), "{:?}", me.seen);
+        };
+        // A portable copy has no installer, so it gets the page.
+        for (installed, button, asked) in [(true, "Later", None), (true, "Update", None), (false, "Later", None), (false, "Download", Some(Ask::Download))] {
+            for never in [false, true] {
+                tell(&mut me, true, installed);
+                assert!(me.find("Do you want to update now?").is_some() == installed && me.find("Do you want to download it now?").is_some() != installed);
+                assert!(me.find("Update").is_some() == installed && me.find("Download").is_some() != installed);
+                if never {
+                    me.choose("Don't ask again");
+                    assert!(me.find(NEWER).is_some());
+                }
+                me.choose(button);
+                assert_eq!((me.find(NEWER), me.app.settings.check_for_updates, me.asked), (None, !never, asked), "{button}");
+                assert_eq!(me.seen.iter().any(|(text, _)| text.contains("skimview-update.exe does not start")), button == "Update", "only that button starts the other program");
+            }
+        }
+        // Whoever has switched it off is not asked for that.
+        tell(&mut me, false, true);
+        assert!(me.find("Don't ask again").is_none());
+        // It is not in the way: the model can still be used, and nothing is drawn while it waits.
+        me.click(CENTER, PointerButton::Primary);
+        assert!(me.app.selection.len() == 1 && me.find(NEWER).is_some());
+        me.app.settings.check_for_updates = true;
+        me.photo("updates-newer");
+        assert_eq!(me.again, std::time::Duration::MAX, "{:?}", me.ctx.repaint_causes());
+        tell(&mut me, true, false);
+        me.photo("updates-newer-portable");
+    }
+
+    #[test]
+    fn a_download_can_be_cancelled_until_the_window_closes() {
+        let mut me = Person::new("block");
+        no_updater(&mut me.app);
+        me.app.notice = Some(Notice::Fetching([99, 10, 0], fetch(&mut stand_in("set /p word="), || ()).unwrap()));
+        me.photo("updates-fetching");
+        assert!(me.find("Downloading SkimViewer 99.10.0…").is_some() && me.find("Don't ask again").is_none(), "{:?}", me.seen);
+        me.choose("Cancel");
+        assert!(me.app.notice.is_none() && me.asked.is_none() && me.find("Downloading SkimViewer 99.10.0…").is_none());
+        me.app.notice = Some(Notice::Closing);
+        me.sees(Vec::new());
+        assert_eq!(me.asked, Some(Ask::Exit));
+    }
+
+    #[test]
+    fn without_an_update_it_says_why_and_offers_the_page() {
+        let mut me = Person::new("block");
+        for (button, asked) in [("Close", None), ("Download", Some(Ask::Download))] {
+            me.app.notice = Some(Notice::Failed(BLOCKED));
+            me.photo("updates-failed");
+            let why = "SkimViewer was not updated, because Windows did not let the installer start.";
+            assert!(me.seen.iter().any(|(text, _)| text.replace('\n', " ") == why), "{:?}", me.seen);
+            me.choose(button);
+            assert_eq!((me.app.notice.is_none(), me.asked), (true, asked));
+        }
+    }
+
+    #[test]
+    fn no_box_about_updates_covers_the_toolbar() {
+        let mut me = Person::at(opened("block"), (1920, 1200), 2.); // a window at the first start
+        me.app.settings.check_for_updates = true;
+        let fetching = Notice::Fetching([99, 10, 0], fetch(&mut stand_in("set /p word="), || ()).unwrap());
+        let newer = [true, false].map(|installed| Notice::Newer { version: [99, 10, 0], installed, never: false });
+        for notice in newer.into_iter().chain([fetching, Notice::Failed(BLOCKED), Notice::Failed(IN_USE)]) {
+            me.app.notice = Some(notice);
+            (0..2).for_each(|_| me.sees(Vec::new()));
+            let [shown, toolbar] = ["updates", "bottom"].map(|name| me.ctx.memory(|m| m.area_rect(Key::unique(name))).unwrap());
+            assert!(shown.left() > toolbar.right(), "{shown} {toolbar} {:?}", me.seen);
+        }
+    }
+
+    #[test]
+    fn a_button_looks_for_a_new_version_at_any_time() {
+        let mut me = Person::new("block");
+        no_updater(&mut me.app);
+        for menu in ["Help", "Preferences"] {
+            me.choose(menu);
+            me.choose("Check for updates");
+            assert!(me.find("Asking GitHub…").is_some() && me.app.asking.is_some(), "{:?}", me.seen);
+            assert!(me.find("Mouse and keyboard").is_none() && me.find("Clear cache").is_none(), "the answer comes where the menu was");
+            (me.app.asking, me.app.toast) = (None, None);
+        }
+        let answer = |me: &mut Person, answer| {
+            let (sender, answers) = std::sync::mpsc::channel();
+            sender.send(answer).unwrap();
+            me.app.asking = Some((answers, true));
+            me.app.receive();
+            (0..2).for_each(|_| me.sees(Vec::new()));
+        };
+        answer(&mut me, Ok(None));
+        assert!(me.find("There is no newer version").is_some() && me.find("Asking GitHub…").is_none(), "{:?}", me.seen);
+        answer(&mut me, Ok(Some(([99, 10, 0], true))));
+        assert!(me.find("There is no newer version").is_none() && me.find("SkimViewer 99.10.0 is available").is_some(), "{:?}", me.seen);
+        // What else there is to say does not hide it.
+        me.copies_picture();
+        me.sees(Vec::new());
+        let [toast, button] = ["Copied view (transparent)", "Update"].map(|text| me.find(text).unwrap());
+        assert!(toast.y < button.y - 40., "{toast} {button}");
+        assert!(!me.app.settings.check_for_updates, "looking once switches nothing on");
+    }
+
+    #[test]
+    fn looking_at_every_start_is_switched_in_the_preferences() {
+        let mut me = Person::new("block");
+        no_updater(&mut me.app);
+        me.app.look_at_start();
+        for on in [true, false] {
+            me.choose("Preferences");
+            assert!(me.find("Tabs").is_some() && me.find("File types and Explorer").is_some(), "all of it is in view");
+            let [checkbox, button] = ["Automatically check for updates", "Check for updates"].map(|text| me.find(text).unwrap());
+            assert!((checkbox.y - button.y).abs() < 3. && button.x > checkbox.x, "beside each other");
+            me.choose("Automatically check for updates");
+            assert!(me.app.settings.check_for_updates == on && me.app.asking.is_none(), "it counts from the next start on");
+            me.app.look_at_start();
+            assert!(me.app.asking.is_none());
+            me.key(K::Escape, Modifiers::NONE);
+        }
     }
 
     #[test]
@@ -3134,10 +3335,35 @@ mod tests {
         assert!((me.app.measurement.values[0].amount - 5.).abs() < 1e-6 && me.find("5 mm").is_some(), "{:?}", me.seen);
         me.photo("measure-kernel");
 
-        // The exact lines of a cut, from the kernel to the measurement.
-        me.app.open(vec![project.join("benchmarks/generated/cylinder.step")]); // radius 5, from z = 0 to 20
-        until(&mut me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with("cylinder.step")));
-        me.app.use_tool(Tool::Select);
+        // The volume of a body.
+        let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(project.join("benchmarks/generated/expected.json")).unwrap()).unwrap();
+        let volumes = |me: &mut Person, name: &str| {
+            me.app.open(vec![project.join("benchmarks/generated").join(name)]);
+            until(me, &|app| app.loading.is_none() && app.document.as_ref().is_some_and(|d| d.path.ends_with(name)));
+            me.app.use_tool(Tool::Select);
+            // Or it would only read what the last run of this test has left in the cache.
+            let exact = me.app.document.as_ref().unwrap().model.exact.clone().unwrap();
+            let _ = std::fs::remove_file(exact.with_extension(skimview_core::cache::MASS));
+            let mut sum = 0.;
+            for body in 0..me.app.document.as_ref().unwrap().scene.instances.len() as u32 {
+                me.app.select(vec![Id::Body(body)]);
+                if body == 0 {
+                    me.app.weigh();
+                    assert_eq!(me.app.volume_and_mass(0), [("Volume", "being worked out…".to_string())], "the window waited for the kernel");
+                }
+                (0..2).for_each(|_| me.sees(Vec::new())); // the panel finds its height
+                waits(me);
+                let volume = me.value("Volume").0;
+                sum += volume.strip_suffix(" mm³").unwrap().parse::<f64>().unwrap_or_else(|_| panic!("{volume}"));
+            }
+            let want = expected[name]["volume_mm3"].as_f64().unwrap();
+            assert!((sum / want - 1.).abs() < 1e-5, "{name}: {sum} instead of {want}");
+        };
+        volumes(&mut me, "nested_assembly_colors.step"); // two parts, placed six times
+        volumes(&mut me, "cylinder.step");
+
+        // The exact lines of a cut, from the kernel to the measurement. Radius 5, from z = 0 to 20.
+        me.app.select(Vec::new());
         me.app.look(Camera::named("top").unwrap());
         me.sees(Vec::new());
         me.cuts();

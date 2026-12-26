@@ -2140,6 +2140,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "skimview-update"
+version = "0.1.0"
+dependencies = [
+ "skimview-core",
+ "windows",
+ "winresource",
+]
+
+[[package]]
 name = "skimviewer"
 version = "0.1.0"
 dependencies = [

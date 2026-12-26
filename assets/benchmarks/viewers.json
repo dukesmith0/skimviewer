@@ -1,0 +1,432 @@
+{
+ "features.step": {
+  "first": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    41,
+    46
+   ],
+   "finished_ms": [
+    146,
+    153
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.31,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 238.82,
+   "then_mb": 105.05,
+   "processes": 1
+  },
+  "again": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    41,
+    46
+   ],
+   "finished_ms": [
+    138,
+    141
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.17,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 103.76,
+   "then_mb": 103.67,
+   "processes": 1
+  },
+  "f3d": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    267,
+    286
+   ],
+   "finished_ms": [
+    756,
+    841
+   ],
+   "size": [
+    2000,
+    1200
+   ],
+   "open_cpu_s": 1.95,
+   "idle_cpu_percent_of_a_core": 32.81,
+   "peak_mb": 1097.71,
+   "then_mb": 1097.11,
+   "processes": 1
+  },
+  "foxtrot": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    27,
+    32
+   ],
+   "finished_ms": [
+    536,
+    560
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "open_cpu_s": 0.45,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 92.12,
+   "then_mb": 92.04,
+   "processes": 1
+  }
+ },
+ "as1-oc-214.stp": {
+  "first": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    41,
+    44
+   ],
+   "finished_ms": [
+    237,
+    342
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.47,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 237.23,
+   "then_mb": 106.34,
+   "processes": 1
+  },
+  "again": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    47,
+    56
+   ],
+   "finished_ms": [
+    144,
+    153
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.14,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 104.66,
+   "then_mb": 104.59,
+   "processes": 1
+  },
+  "f3d": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    273,
+    286
+   ],
+   "finished_ms": [
+    834,
+    873
+   ],
+   "size": [
+    2000,
+    1200
+   ],
+   "open_cpu_s": 2.09,
+   "idle_cpu_percent_of_a_core": 35.0,
+   "peak_mb": 1106.77,
+   "then_mb": 1106.18,
+   "processes": 1
+  },
+  "foxtrot": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    28,
+    47
+   ],
+   "finished_ms": [
+    542,
+    700
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "open_cpu_s": 0.47,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 93.05,
+   "then_mb": 92.88,
+   "processes": 1
+  }
+ },
+ "bodies_1000_unique.step": {
+  "first": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    42,
+    47
+   ],
+   "finished_ms": [
+    3073,
+    3118
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 11.97,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 359.89,
+   "then_mb": 127.23,
+   "processes": 1
+  },
+  "again": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    50,
+    54
+   ],
+   "finished_ms": [
+    159,
+    165
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.23,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 118.05,
+   "then_mb": 117.99,
+   "processes": 1
+  },
+  "f3d": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    268,
+    275
+   ],
+   "finished_ms": [
+    8270,
+    8331
+   ],
+   "size": [
+    2000,
+    1200
+   ],
+   "open_cpu_s": 20.14,
+   "idle_cpu_percent_of_a_core": 48.12,
+   "peak_mb": 1586.67,
+   "then_mb": 1408.04,
+   "processes": 1
+  },
+  "foxtrot": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    28,
+    35
+   ],
+   "finished_ms": [
+    674,
+    687
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "open_cpu_s": 2.3,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 344.98,
+   "then_mb": 128.48,
+   "processes": 1
+  }
+ },
+ "3dbenchy.stl": {
+  "first": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    45,
+    50
+   ],
+   "finished_ms": [
+    153,
+    158
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.27,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 135.38,
+   "then_mb": 135.31,
+   "processes": 1
+  },
+  "again": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    46,
+    52
+   ],
+   "finished_ms": [
+    151,
+    156
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.23,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 136.09,
+   "then_mb": 136.03,
+   "processes": 1
+  },
+  "f3d": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    268,
+    285
+   ],
+   "finished_ms": [
+    670,
+    695
+   ],
+   "size": [
+    2000,
+    1200
+   ],
+   "open_cpu_s": 1.95,
+   "idle_cpu_percent_of_a_core": 35.0,
+   "peak_mb": 1001.8,
+   "then_mb": 1001.49,
+   "processes": 1
+  },
+  "papa": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    183,
+    211
+   ],
+   "finished_ms": [
+    532,
+    553
+   ],
+   "size": [
+    1894,
+    981
+   ],
+   "open_cpu_s": 0.41,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 228.76,
+   "then_mb": 147.76,
+   "processes": 1
+  }
+ },
+ "nasa_moon_tycho.stl": {
+  "first": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    45,
+    48
+   ],
+   "finished_ms": [
+    364,
+    385
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.52,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 448.66,
+   "then_mb": 356.34,
+   "processes": 1
+  },
+  "again": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    44,
+    50
+   ],
+   "finished_ms": [
+    351,
+    389
+   ],
+   "size": [
+    1920,
+    1200
+   ],
+   "open_cpu_s": 0.53,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 448.8,
+   "then_mb": 356.37,
+   "processes": 1
+  },
+  "f3d": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    263,
+    268
+   ],
+   "finished_ms": [
+    788,
+    801
+   ],
+   "size": [
+    2000,
+    1200
+   ],
+   "open_cpu_s": 2.2,
+   "idle_cpu_percent_of_a_core": 33.44,
+   "peak_mb": 1124.78,
+   "then_mb": 1123.92,
+   "processes": 1
+  },
+  "papa": {
+   "problems": [],
+   "runs": 10,
+   "window_ms": [
+    181,
+    203
+   ],
+   "finished_ms": [
+    566,
+    631
+   ],
+   "size": [
+    1894,
+    981
+   ],
+   "open_cpu_s": 0.41,
+   "idle_cpu_percent_of_a_core": 0.0,
+   "peak_mb": 262.35,
+   "then_mb": 214.33,
+   "processes": 1
+  }
+ }
+}

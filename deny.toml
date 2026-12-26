@@ -6,7 +6,8 @@ all-features = false
 
 [bans]
 multiple-versions = "allow"
-# The finished software makes no network connections of any kind (DESIGN.md, section 3).
+# The finished software makes no network connections (DESIGN.md, section 3). The one exception, skimview-update.exe, asks Windows to do it
+# and needs none of these either.
 deny = [
     "reqwest", "hyper", "hyper-util", "ureq", "curl", "curl-sys", "isahc", "attohttpc", "minreq", "surf",
     "native-tls", "rustls", "openssl", "openssl-sys", "schannel",

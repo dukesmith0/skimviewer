@@ -68,14 +68,13 @@ impl Open {
         Ok(Self { path, changed, hash, model, scene, masses: None, features: None })
     }
 
-    /// Without them, the rest is still worth saying.
     fn weigh(&mut self, wanted: Wanted) -> Result<(), String> {
         if self.masses.is_none() {
-            let masses = mass::of(&Kernel::find, &self.path, &self.model, wanted);
+            let masses = mass::or_why(&Kernel::find, &self.path, &self.model, wanted);
             if !wanted() {
                 return Err("cancelled".into());
             }
-            self.masses = Some(masses.unwrap_or_else(|why| vec![Mass::unknown(&why); self.model.structure.bodies.len()]));
+            self.masses = Some(masses);
         }
         Ok(())
     }

@@ -61,7 +61,10 @@ impl Mass {
 
     /// Only a closed mesh whose triangles agree on which way is out has an inside.
     fn of_triangles(g: &Geometry, unreadable: usize) -> Self {
-        let corners: Vec<[f32; 3]> = g.indices().iter().map(|&i| g.positions()[i as usize]).collect();
+        let corners = match stl::corners(g) {
+            Ok(corners) => corners,
+            Err(why) => return Self::unknown(why),
+        };
         let about = corners.first().map_or(DVec3::ZERO, |p| DVec3::from(p.map(f64::from)));
         let (mut area, mut volume, mut moment) = (0., 0., DVec3::ZERO);
         for triangle in corners.as_chunks::<3>().0 {
@@ -96,6 +99,11 @@ impl Mass {
             basis: self.basis,
         }
     }
+}
+
+/// Like `of`. If that is not possible, every body has the reason, because the rest is still worth saying without them.
+pub fn or_why(kernel: &dyn Fn() -> Result<Kernel, String>, file: &Path, model: &Model, wanted: &dyn Fn() -> bool) -> Vec<Mass> {
+    of(kernel, file, model, wanted).unwrap_or_else(|why| vec![Mass::unknown(&why); model.geometry.len()])
 }
 
 /// Of every unique body. `file` is where the model came from. Triangles need no kernel.

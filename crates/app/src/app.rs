@@ -2,23 +2,29 @@
 
 use crate::dialogs::Dialog;
 use crate::registration::{Registration, Switches};
-use crate::settings::{Display, Settings};
+use crate::settings::{Display, Reopen, Settings};
 use crate::theme::{self, Theme};
+use crate::update::{self, Fetching, Notice};
 use glam::{DMat3, DVec2, DVec3};
 use skimview_core::section::{Look, Section};
 use skimview_core::annotate::{millimeters, number};
 use skimview_core::camera::{Camera, Up, extent};
+use skimview_core::inspect::{self, Matter};
 use skimview_core::load::{self, Event, Kernel};
+use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Item, Size, Kind, Two, Value};
 use skimview_core::model::{FINE, Geometry, Id, Model, Structure};
 use skimview_core::render::{Floor, Scene, Show, View};
-use skimview_core::{save, shot, stl};
+use skimview_core::update::{DOWNLOAD, IN_USE, INSTALL, READY, UNFINISHED, reason};
+use skimview_core::{Version, reply, save, shot, stl, version};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 use windows::Win32::UI::Shell::StrCmpLogicalW;
@@ -75,6 +81,8 @@ pub struct Document {
     extent: Memo<u32, Option<(DVec3, DVec3)>>,
     envelope: Memo<(u32, u32), Option<Envelope>>,
     size: Memo<u32, Option<Envelope>>,
+    /// Of its bodies. None until somebody asks, and empty while they are worked out. Dropping this stops the kernel.
+    masses: Option<Arc<OnceLock<Vec<Mass>>>>,
 }
 
 /// Lowest and highest corner, and whether they are exact.
@@ -110,7 +118,7 @@ impl Document {
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let (extent, envelope, size) = (Memo(RefCell::default()), Memo(RefCell::default()), Memo(RefCell::default()));
         let complete = model.check_complete().is_ok();
-        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, stamp: None, changed: false, again: false, too_large: false, revision: 0, extent, envelope, size, model, scene };
+        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, stamp: None, changed: false, again: false, too_large: false, revision: 0, extent, envelope, size, masses: None, model, scene };
         this.count_failed();
         this
     }
@@ -383,8 +391,18 @@ pub struct App {
     pub focused: bool,
     /// Something that has just been done, and until when to say so.
     pub toast: Option<(&'static str, f64)>,
-    /// More files were given than library mode can show.
-    pub left_out: bool,
+    /// To say in the next toast.
+    pub say: Option<&'static str>,
+    /// The first picture was there, and with it the time to look for a new version.
+    started: bool,
+    /// The program that asks GitHub.
+    pub updater: PathBuf,
+    /// Whether another window or an assistant uses our files too.
+    pub used_elsewhere: fn() -> bool,
+    /// Its answer, and whether somebody is waiting for it.
+    pub asking: Option<(Receiver<update::Answer>, bool)>,
+    /// About a new version.
+    pub notice: Option<Notice>,
     /// When the last pictures were drawn, without a pause in between, and how many a second that was.
     pub frames: Vec<f64>,
     pub rate: Option<f64>,
@@ -442,7 +460,12 @@ impl App {
             dialog: None,
             focused: false,
             toast: None,
-            left_out: false,
+            say: None,
+            started: false,
+            updater: std::env::current_exe().unwrap_or_default().with_file_name("skimview-update.exe"),
+            asking: None,
+            used_elsewhere: skimview_core::mark_as_in_use,
+            notice: None,
             frames: Vec::new(),
             rate: None,
             notices: None,
@@ -456,7 +479,9 @@ impl App {
     /// of the one that is open, and the others are left out.
     pub fn open(&mut self, mut files: Vec<PathBuf>) {
         if self.settings.library {
-            self.left_out |= files.len() > 1;
+            if files.len() > 1 {
+                self.say = Some("Only the first file was opened. Library mode shows one at a time");
+            }
             files.truncate(1);
             if let (Some(file), Some(tab)) = (files.first(), self.tabs.first_mut()) {
                 tab.path = std::path::absolute(file).unwrap_or(file.clone());
@@ -538,6 +563,7 @@ impl App {
         }
         self.find_edges(); // the option may have been switched on in another tab
         self.make_room();
+        self.look_for_changes();
     }
 
     /// Asks first if that would close tabs.
@@ -730,6 +756,91 @@ impl App {
         self.saving = Some((path, done));
     }
 
+    /// After every picture. The first time it asks GitHub for a new version, but only if somebody has switched that on, and
+    /// not if the window says why the last update failed.
+    pub fn look_at_start(&mut self) {
+        if !std::mem::replace(&mut self.started, true) && self.settings.check_for_updates && self.notice.is_none() {
+            self.look_for_updates(false);
+        }
+    }
+
+    /// `wanted` if somebody is waiting for the answer, whatever it is.
+    pub fn look_for_updates(&mut self, wanted: bool) {
+        if matches!(self.notice, Some(Notice::Fetching(..) | Notice::Closing)) {
+            return; // the box says how far that is
+        }
+        if wanted {
+            self.say = Some("Asking GitHub…");
+        }
+        if let Some((_, waiting)) = &mut self.asking {
+            *waiting |= wanted;
+            return;
+        }
+        let ((sender, answer), wake, updater) = (channel(), self.wake.clone(), self.updater.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(update::ask(&mut Command::new(updater), update::PATIENCE));
+            wake();
+        });
+        self.asking = Some((answer, wanted));
+    }
+
+    fn hear_about_updates(&mut self) {
+        let Some((answer, wanted)) = self.asking.as_ref().and_then(|(answer, wanted)| Some((answer.try_recv().ok()?, *wanted))) else { return };
+        self.asking = None;
+        match answer {
+            Ok(Some((new, installed))) if Some(new) > version(env!("CARGO_PKG_VERSION")) => {
+                self.notice = Some(Notice::Newer { version: new, installed, never: false });
+                (self.say, self.toast) = (None, None);
+            }
+            Ok(_) if wanted => self.say = Some("There is no newer version"),
+            Err(problem) if wanted => self.say = Some(problem),
+            _ => {}
+        }
+    }
+
+    /// Fetches the installer of this version, after a click on Update.
+    pub fn update(&mut self, new: Version) {
+        self.asking = None; // a late answer would put the question in the place of the download
+        // The installer would refuse, but only after everything is downloaded and this window is closed.
+        if (self.used_elsewhere)() {
+            return self.notice = Some(Notice::Failed(IN_USE));
+        }
+        let wake = self.wake.clone();
+        let fetching = update::fetch(Command::new(&self.updater).arg(update::text(new)), move || wake());
+        self.notice = Some(fetching.map_or(Notice::Failed(update::NO_PROGRAM), |fetching| Notice::Fetching(new, fetching)));
+    }
+
+    /// Once the installer is there and checked, this window closes, and the other program opens it again.
+    fn hear_about_the_installer(&mut self) {
+        let Some(Notice::Fetching(_, Fetching { tell, said })) = &mut self.notice else { return };
+        let Ok(word) = said.try_recv() else { return };
+        self.notice = Some(if word == READY && writeln!(tell, "{INSTALL}").is_ok() {
+            let files = self.tabs.iter().map(|t| t.path.clone()).filter(|path| path.to_str().is_some()).collect(); // others fit in no text file
+            self.settings.reopen = Some(Reopen { files, tab: self.tab, version: version(env!("CARGO_PKG_VERSION")).unwrap_or_default() });
+            Notice::Closing
+        } else {
+            Notice::Failed(reason(&word).unwrap_or(DOWNLOAD))
+        });
+    }
+
+    /// Opens what was open before an update, and says how that went. If the program is not whole, the update was cut off, and
+    /// every start says so until somebody has installed it again.
+    pub fn after_update(&mut self, failed: Option<&str>, whole: bool) {
+        let before = self.settings.reopen.clone().unwrap_or_default();
+        if whole {
+            self.settings.reopen = None;
+        }
+        self.open(before.files);
+        if before.tab < self.tabs.len() {
+            self.go(before.tab);
+        }
+        if whole && failed.is_none() && version(env!("CARGO_PKG_VERSION")) > Some(before.version) {
+            self.say = Some(concat!("Updated to ", env!("CARGO_PKG_VERSION")));
+        } else {
+            self.notice = Some(Notice::Failed(failed.and_then(reason).unwrap_or(UNFINISHED)));
+        }
+    }
+
     /// Takes in what has arrived since the last time.
     pub fn receive(&mut self) {
         if let Some(result) = self.saving.as_ref().and_then(|(_, done)| done.try_recv().ok()) {
@@ -742,6 +853,8 @@ impl App {
             self.looking = None;
             self.document.iter_mut().for_each(|d| d.changed = changed);
         }
+        self.hear_about_updates();
+        self.hear_about_the_installer();
         self.take_in();
         for tab in (0..self.tabs.len()).filter(|&t| t != self.tab).collect::<Vec<_>>() {
             if self.tabs[tab].loading.is_some() {
@@ -1070,6 +1183,46 @@ impl App {
         self.tracing = Some(Tracing { lines, _wanted: wanted });
     }
 
+    /// Works out the volume of every body, once for each file, as soon as one is selected. Call this before showing it.
+    pub fn weigh(&mut self) {
+        let ([Id::Body(_)], Some(document)) = (&self.selection[..], &mut self.document) else { return };
+        if !document.complete || document.masses.is_some() {
+            return;
+        }
+        let masses = Arc::new(OnceLock::new());
+        let (wanted, wake, path) = (Arc::downgrade(&masses), self.wake.clone(), document.path.clone());
+        // Without the names and places, which would have to be copied and can be a million.
+        let Model { summary, geometry, exact, .. } = &document.model;
+        let model = Model { structure: Structure::default(), summary: summary.clone(), geometry: geometry.clone(), exact: exact.clone() };
+        std::thread::spawn(move || {
+            let found = mass::or_why(&Kernel::find, &path, &model, &|| wanted.strong_count() > 0);
+            if let Some(masses) = wanted.upgrade() {
+                let _ = masses.set(found);
+                wake();
+            }
+        });
+        document.masses = Some(masses);
+    }
+
+    /// The same numbers as in `skimview inspect`. Without a volume, why there is none, and a mass only if the file states a density.
+    pub fn volume_and_mass(&self, body: u32) -> Vec<(&'static str, String)> {
+        let Some(document) = &self.document else { return Vec::new() };
+        let Some(masses) = document.masses.as_ref().and_then(|m| m.get()) else {
+            let why = match &self.loading {
+                _ if document.complete => "being worked out…",
+                Some(loading) if loading.arrived => "comes when the file is loaded",
+                _ => "the file was not read to the end",
+            };
+            return vec![("Volume", why.into())];
+        };
+        let matter = Matter { masses, features: &[], density: None };
+        let (mass, kg, _) = inspect::weigh(&document.model, &document.scene, &matter, Some(body as usize));
+        let volume = mass.solid.map_or_else(|why| why, |solid| trusted(self.volume(solid.volume), mass.basis));
+        let mut rows = vec![("Volume", volume)];
+        rows.extend(kg.map(|kg| ("Mass", trusted(format!("{} kg", number(reply::short(kg), 3)), mass.basis))));
+        rows
+    }
+
     /// For tests: the kernel has sent all lines of the cut, or there are none.
     #[cfg(test)]
     pub fn traced_all(&self) -> bool {
@@ -1254,18 +1407,26 @@ impl App {
             Kind::Area => self.area(value.amount),
             Kind::Angle => format!("{}°", number(value.amount, 3)),
         };
-        match value.basis {
-            Basis::Exact => amount,
-            Basis::Fitted => format!("{amount} (recognized)"),
-            Basis::Sampled => format!("about {amount}"),
-        }
+        trusted(amount, value.basis)
     }
 
     pub fn area(&self, mm2: f64) -> String {
         if self.display.inches { format!("{} in²", number(mm2 / 25.4 / 25.4, 4)) } else { format!("{} mm²", number(mm2, 3)) }
     }
+
+    fn volume(&self, mm3: f64) -> String {
+        if self.display.inches { format!("{} in³", number(reply::short(mm3 / 25.4f64.powi(3)), 4)) } else { format!("{} mm³", number(reply::short(mm3), 3)) }
+    }
 }
 
+/// Says how far a value can be trusted.
+fn trusted(amount: String, basis: Basis) -> String {
+    match basis {
+        Basis::Exact => amount,
+        Basis::Fitted => format!("{amount} (recognized)"),
+        Basis::Sampled => format!("about {amount}"),
+    }
+}
 
 /// Shows these as large as possible, or everything.
 fn fill(camera: &mut Camera, document: &Document, ids: &[Id], place: [u32; 4], scale: f32) {
@@ -1332,6 +1493,8 @@ pub fn texts(structure: &Structure) -> impl Iterator<Item = &String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::update::tests::{heard, stand_in};
+    use skimview_core::model::{FACE_FAILED, Face, Header, Node};
     use std::sync::mpsc::Sender;
     use std::time::{Duration, Instant};
 
@@ -1387,10 +1550,42 @@ pub mod tests {
         for node in &mut model.structure.nodes {
             node.transform = Some(std::array::from_fn(|i| if i % 5 == 0 { scale } else { 0. }));
         }
-        let mesh = stl::read(&stl::write(&model, None).unwrap()).unwrap();
+        opened_stl(&stl::write(&model, None).unwrap(), name)
+    }
+
+    pub fn opened_stl(bytes: &[u8], name: &str) -> App {
+        let mesh = stl::read(bytes).unwrap();
         let mut model = Model::new(mesh.structure(name));
         model.geometry[0] = Some(mesh.body().unwrap());
         opened_as(model, name)
+    }
+
+    /// A block as an STL file, without one of its triangles.
+    pub fn opened_with_a_hole() -> App {
+        let mut bytes = stl::write(&model("block"), None).unwrap();
+        let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) - 1;
+        bytes[80..84].copy_from_slice(&count.to_le_bytes());
+        bytes.truncate(84 + 50 * count as usize);
+        opened_stl(&bytes, "hole")
+    }
+
+    /// The kernel's answer is already beside the exact shapes, so that nobody asks it: for each body its volume, worked out
+    /// twice. Also gives the folder with it, for the test to delete.
+    pub fn opened_and_known(name: &str, volumes: &[[f64; 2]], edit: impl FnOnce(&mut Structure)) -> (App, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("skimviewer volumes {} {:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let rows: Vec<_> = volumes.iter().map(|[a, b]| format!(r#"{{"closed":true,"volume":[{a},{b}],"area":[1,1],"center":[[0,0,0],[0,0,0]]}}"#)).collect();
+        std::fs::write(folder.join("a.mass"), format!("[{}]", rows.join(","))).unwrap();
+        std::fs::write(folder.join("a.brep"), "").unwrap();
+        let mut model = model(name);
+        model.exact = Some(folder.join("a.brep"));
+        edit(&mut model.structure);
+        (opened_as(model, name), folder)
+    }
+
+    /// As if the kernel took its time. The answer goes in here.
+    pub fn unanswered(app: &mut App) -> Arc<OnceLock<Vec<Mass>>> {
+        app.document.as_mut().unwrap().masses.insert(Arc::default()).clone()
     }
 
     fn opened_as(model: Model, name: &str) -> App {
@@ -1422,6 +1617,131 @@ pub mod tests {
         tiny.set_units("mm");
         assert_eq!(tiny.warnings(), [""; 0], "that is an answer too");
         assert_eq!(opened("tiny").warnings(), [""; 0], "a STEP file has a unit");
+    }
+
+    fn weighed(app: &App) -> bool {
+        app.document.as_ref().unwrap().masses.as_ref().is_some_and(|m| m.get().is_some())
+    }
+
+    /// What the panel says about a body when it is selected, after comparing it with what `skimview inspect` says.
+    fn told(app: &mut App, body: u32) -> Vec<(&'static str, String)> {
+        app.select(vec![Id::Body(body)]);
+        app.weigh();
+        until(app, weighed);
+        let document = app.document.as_ref().unwrap();
+        let matter = Matter { masses: document.masses.as_ref().unwrap().get().unwrap(), features: &[], density: None };
+        let listed = inspect::group(&document.model, &document.scene, &matter, "bodies", 0..100).unwrap()["list"][body as usize].take();
+        let rows = app.volume_and_mass(body);
+        if !app.display.inches && listed["volume"].is_number() {
+            let about = if listed["basis"] == "exact" { "" } else { "about " };
+            let mut same = vec![("Volume", format!("{about}{} mm³", listed["volume"]))];
+            same.extend(listed["mass_kg"].is_number().then(|| ("Mass", format!("{about}{} kg", listed["mass_kg"]))));
+            assert_eq!(rows, same);
+        }
+        rows
+    }
+
+    #[test]
+    fn a_body_has_a_volume_and_only_with_a_density_a_mass() {
+        let dense = |s: &mut Structure| s.bodies[0].properties.push(("Density".into(), "2.7 g cm^-3".into()));
+        let (mut app, folder) = opened_and_known("block", &[[6000.; 2]], |s| {
+            dense(s);
+            // Once more, twice as large and somewhere else.
+            let placed = [2., 0., 0., 100., 0., 2., 0., 0., 0., 0., 2., -7.];
+            s.nodes.push(Node { transform: Some(placed), ..s.nodes.iter().find(|n| n.body == 0).unwrap().clone() });
+        });
+        let rows = |volume: &str, mass: &str| vec![("Volume", volume.to_string()), ("Mass", mass.to_string())];
+        assert_eq!(told(&mut app, 0), rows("6000 mm³", "0.0162 kg"));
+        assert_eq!(told(&mut app, 1), rows("48000 mm³", "0.13 kg"));
+        app.display.inches = true;
+        assert_eq!(told(&mut app, 0), rows("0.3661 in³", "0.0162 kg"));
+
+        // The two results of the kernel differ.
+        let (mut app, _) = opened_and_known("block", &[[6010., 6000.]], dense);
+        assert_eq!(told(&mut app, 0), rows("about 6000 mm³", "about 0.0162 kg"));
+
+        // The name of a material is no density, and neither is a number without a unit.
+        let (mut app, _) = opened_and_known("block", &[[123_456_789.123; 2]], |s| {
+            s.bodies[0].material = "Steel".into();
+            s.bodies[0].properties.push(("Density".into(), "7.85".into()));
+        });
+        assert_eq!(told(&mut app, 0), [("Volume", "123456789 mm³".to_string())]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_body_without_a_volume_says_why() {
+        let mut open = opened_with_a_hole();
+        open.document.as_mut().unwrap().model.structure.bodies[0].properties.push(("Density".into(), "2.7 g cm^-3".into()));
+        open.set_units("mm");
+        assert_eq!(told(&mut open, 0), [("Volume", "its surface has holes".to_string())]);
+        let mut closed = opened_mesh("block", 1.);
+        assert_eq!(told(&mut closed, 0), [("Volume", "about 6000 mm³".to_string())]);
+        closed.set_units("cm");
+        assert_eq!(told(&mut closed, 0), [("Volume", "about 6000000 mm³".to_string())]);
+        // The kernel cannot be asked, because the cache could not keep what it needs.
+        let rows = told(&mut opened("block"), 0);
+        assert!(rows.len() == 1 && rows[0].1.starts_with("the exact shapes of this file could not be kept"), "{rows:?}");
+        // Some of its faces failed.
+        let (mut app, folder) = opened_and_known("block", &[[6000.; 2]], |_| ());
+        let document = app.document.as_mut().unwrap();
+        let mut block = document.model.geometry[0].as_ref().unwrap().block().to_vec();
+        block[size_of::<Header>() + std::mem::offset_of!(Face, flags)] |= FACE_FAILED as u8;
+        let length = block.len();
+        let block = skimview_core::model::aligned(length, |to| { to.copy_from_slice(&block); Ok(()) }).unwrap();
+        document.model.geometry[0] = Some(Geometry::parse(block, 0..length).unwrap());
+        assert_eq!(told(&mut app, 0), [("Volume", "some of its faces are missing".to_string())]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn bodies_are_weighed_once_and_only_when_somebody_selects_one() {
+        let volumes = [[91000.; 2], [37000.; 2], [8000.; 2]];
+        let (mut app, folder) = opened_and_known("nested_boxes", &volumes, |_| ());
+        let asked = |app: &App| app.document.as_ref().unwrap().masses.as_ref().map(Arc::downgrade);
+        for others in [vec![], vec![Id::Face(0, 0)], vec![Id::Body(0), Id::Body(1)]] {
+            app.select(others);
+            app.weigh();
+            assert!(asked(&app).is_none());
+        }
+        assert_eq!(told(&mut app, 0)[0].1, "91000 mm³");
+        std::fs::remove_dir_all(folder).unwrap();
+        let first = asked(&app).unwrap();
+        assert_eq!((told(&mut app, 1)[0].1.as_str(), told(&mut app, 2)[0].1.as_str()), ("37000 mm³", "8000 mm³"));
+        beside(&mut app, "block");
+        app.go(0);
+        app.weigh();
+        assert!(first.ptr_eq(&asked(&app).unwrap()), "once for each file");
+
+        // Nobody waits for it any more when the file is read again, or its tab is closed.
+        let _ = unanswered(&mut app);
+        let waiting = asked(&app).unwrap();
+        assert_eq!(app.volume_and_mass(0), [("Volume", "being worked out…".to_string())]);
+        opening(&mut app, "nested_boxes").send(Err(Ok(model("nested_boxes")))).unwrap();
+        until(&mut app, |a| a.loading.is_none());
+        assert!(waiting.strong_count() == 0 && asked(&app).is_none());
+        let _ = unanswered(&mut app);
+        let waiting = asked(&app).unwrap();
+        app.go(1);
+        assert_eq!(waiting.strong_count(), 1, "it goes on in a tab that is not shown");
+        app.close(0);
+        assert_eq!(waiting.strong_count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_yet_has_no_volumes() {
+        let (mut app, block) = (app(), model("block"));
+        let events = opening(&mut app, "a.step");
+        events.send(Ok(Event::Structure(block.structure.clone()))).unwrap();
+        events.send(Ok(Event::Body(block.geometry[0].clone().unwrap()))).unwrap();
+        until(&mut app, |a| a.document.as_ref().is_some_and(|d| d.finished() == 1));
+        app.select(vec![Id::Body(0)]);
+        app.weigh();
+        assert!(app.document.as_ref().unwrap().masses.is_none());
+        assert_eq!(app.volume_and_mass(0), [("Volume", "comes when the file is loaded".to_string())]);
+        events.send(Err(Err("crashed".into()))).unwrap();
+        until(&mut app, |a| a.error.is_some());
+        assert_eq!(app.volume_and_mass(0), [("Volume", "the file was not read to the end".to_string())]);
     }
 
     #[test]
@@ -1547,6 +1867,189 @@ pub mod tests {
             until(&mut app, |a| a.loading.is_none());
             app.camera = camera;
         }
+    }
+
+    /// So that no test ever starts the program that goes online, or cares whether the app is open on this PC.
+    pub fn no_updater(app: &mut App) {
+        app.updater = "C:/there is no/skimview-update.exe".into();
+        app.used_elsewhere = || false;
+    }
+
+    #[test]
+    fn it_looks_once_at_every_start_and_only_if_that_is_switched_on() {
+        let mut app = app();
+        no_updater(&mut app);
+        app.look_at_start();
+        assert!(app.asking.is_none() && app.notice.is_none());
+        app.settings.check_for_updates = true;
+        app.look_at_start();
+        assert!(app.asking.is_none(), "the next start is the first one that counts");
+
+        let mut app = self::app();
+        no_updater(&mut app);
+        app.settings.check_for_updates = true;
+        app.look_at_start();
+        assert!(app.asking.is_some());
+        until(&mut app, |a| a.asking.is_none());
+        assert!(app.say.is_none() && app.notice.is_none() && app.error.is_none(), "nobody has asked, so it does not say that it failed");
+        app.look_at_start();
+        assert!(app.asking.is_none());
+
+        // The update that just failed would be offered again, in the place of the reason.
+        let mut app = self::app();
+        no_updater(&mut app);
+        app.settings.check_for_updates = true;
+        app.after_update(Some(UNFINISHED), true);
+        app.look_at_start();
+        assert!(app.asking.is_none() && failed(&app) == UNFINISHED);
+    }
+
+    #[test]
+    fn whoever_asks_hears_the_answer_in_any_case() {
+        let here = version(env!("CARGO_PKG_VERSION")).unwrap();
+        let [older, newer] = [[0, 0, 9], [here[0], here[1] + 1, 0]];
+        let answer = |wanted, answer: update::Answer| {
+            let mut app = app();
+            let (sender, answers) = channel();
+            sender.send(answer).unwrap();
+            app.asking = Some((answers, wanted));
+            app.receive();
+            assert!(app.asking.is_none());
+            let offered = app.notice.map(|notice| match notice {
+                Notice::Newer { version, installed, never } => (version, installed, never),
+                _ => panic!("nothing else is said here"),
+            });
+            (app.say, offered)
+        };
+        for nothing in [None, Some((here, true)), Some((older, true))] {
+            assert_eq!(answer(true, Ok(nothing)), (Some("There is no newer version"), None));
+            assert_eq!(answer(false, Ok(nothing)), (None, None));
+        }
+        assert_eq!((answer(true, Err("no")), answer(false, Err("no"))), ((Some("no"), None), (None, None)));
+        for (wanted, installed) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_eq!(answer(wanted, Ok(Some((newer, installed)))), (None, Some((newer, installed, false))));
+        }
+
+        // With the checkbox off as well, and once even if somebody clicks again.
+        let mut app = app();
+        no_updater(&mut app);
+        let (_sender, answers) = channel();
+        app.asking = Some((answers, false));
+        app.look_for_updates(true);
+        assert!(matches!(app.asking, Some((_, true))) && app.say == Some("Asking GitHub…"));
+        app.asking = None;
+        app.look_for_updates(true);
+        until(&mut app, |a| a.asking.is_none());
+        assert!(app.say.is_some_and(|text| text.starts_with("skimview-update.exe does not start")));
+    }
+
+    fn failed(app: &App) -> &str {
+        match app.notice {
+            Some(Notice::Failed(why)) => why,
+            _ => "",
+        }
+    }
+
+    #[test]
+    fn an_update_closes_the_window_only_when_the_installer_is_there() {
+        use skimview_core::update::DAMAGED;
+        let fetching = |command: &str| {
+            let mut app = app();
+            no_updater(&mut app);
+            app.notice = Some(Notice::Fetching([9, 0, 0], update::fetch(&mut stand_in(command), || ()).unwrap()));
+            app
+        };
+        let folder = std::env::temp_dir().join(format!("skimview heard {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("heard");
+        let mut app = fetching(&format!("echo {READY}& set /p heard=& call echo %^heard%> \"{}\"", file.display()));
+        let mut others = [(format!("echo {DAMAGED}"), DAMAGED), ("echo Call 555 1234".into(), DOWNLOAD), ("rem".into(), DOWNLOAD)].map(|(command, why)| (fetching(&command), why));
+        for file in ["C:/a.step", "C:/b.stl"] {
+            app.add_tab(file.into());
+        }
+        app.tab = 1;
+        app.look_for_updates(true);
+        assert!(app.asking.is_none() && app.say.is_none(), "the box says how far it is");
+        until(&mut app, |a| matches!(a.notice, Some(Notice::Closing)));
+        let here = version(env!("CARGO_PKG_VERSION")).unwrap();
+        assert_eq!(app.settings.reopen, Some(Reopen { files: vec!["C:/a.step".into(), "C:/b.stl".into()], tab: 1, version: here }));
+        assert_eq!(heard(&file), INSTALL);
+        update::clean(&folder); // the stand-in is still about to end
+
+        // Nothing but the reasons that both know is ever shown.
+        for (app, why) in &mut others {
+            until(app, |a| !matches!(a.notice, Some(Notice::Fetching(..))));
+            assert_eq!((failed(app), &app.settings.reopen), (*why, &None));
+        }
+
+        // An assistant uses it, so nothing is even downloaded.
+        let mut app = app_with_newer();
+        app.used_elsewhere = || true;
+        app.updater = "cmd".into();
+        app.update([9, 0, 0]);
+        assert_eq!(failed(&app), IN_USE);
+        no_updater(&mut app);
+        app.update([9, 0, 0]);
+        assert_eq!(failed(&app), update::NO_PROGRAM);
+    }
+
+    /// An older question may still be on its way when somebody clicks.
+    fn app_with_newer() -> App {
+        let mut app = app();
+        app.notice = Some(Notice::Newer { version: [9, 0, 0], installed: true, never: false });
+        app
+    }
+
+    #[test]
+    fn a_late_answer_does_not_stop_a_download() {
+        let mut app = app_with_newer();
+        no_updater(&mut app);
+        app.updater = "cmd".into();
+        let (sender, answers) = channel();
+        app.asking = Some((answers, false));
+        app.update([9, 0, 0]);
+        let _ = sender.send(Ok(Some(([9, 0, 0], true))));
+        assert!(matches!(app.notice, Some(Notice::Fetching(..))) && app.asking.is_none());
+        app.receive();
+        assert!(!matches!(app.notice, Some(Notice::Newer { .. })));
+    }
+
+    #[test]
+    fn after_an_update_everything_is_open_again() {
+        use skimview_core::update::BLOCKED;
+        let here = version(env!("CARGO_PKG_VERSION")).unwrap();
+        let start = |version, failed: Option<&str>| {
+            let files = vec!["C:/there is no/a.step".into(), "C:/there is no/b.step".into()];
+            let mut app = app();
+            app.settings.reopen = Some(Reopen { files, tab: 1, version });
+            app.after_update(failed, true);
+            assert!(app.settings.reopen.is_none(), "only once");
+            assert_eq!((app.tabs.len(), app.tab), (2, 1));
+            app
+        };
+        let app = start([0, 0, 1], None);
+        assert_eq!((app.say, app.notice.is_none()), (Some(concat!("Updated to ", env!("CARGO_PKG_VERSION"))), true));
+        for (said, why) in [(Some(BLOCKED), BLOCKED), (Some("Call 555 1234"), UNFINISHED), (None, UNFINISHED)] {
+            let app = start(here, said);
+            assert_eq!((app.say, failed(&app)), (None, why));
+        }
+        // The settings could not be written.
+        let mut app = self::app();
+        app.after_update(Some(BLOCKED), true);
+        assert!(failed(&app) == BLOCKED && app.tabs.is_empty());
+        // In library mode there is one file.
+        let mut app = self::app();
+        app.settings.library = true;
+        app.settings.reopen = Some(Reopen { files: vec!["C:/there is no/a.step".into()], tab: 0, version: here });
+        app.after_update(None, true);
+        assert!(app.tabs.len() == 1 && app.say.is_none());
+        // The PC went off in the middle of it, and the new version has no kernel yet. Said until somebody has installed it again.
+        let mut app = self::app();
+        let reopen = Some(Reopen { files: vec!["C:/there is no/a.step".into()], tab: 0, version: [0, 0, 1] });
+        app.settings.reopen = reopen.clone();
+        app.after_update(None, false);
+        assert_eq!((app.tabs.len(), app.say, failed(&app)), (1, None, UNFINISHED));
+        assert_eq!(app.settings.reopen, reopen);
     }
 
     #[test]
@@ -1719,6 +2222,31 @@ pub mod tests {
         app.go_beside(1);
         app.go_beside(1);
         assert!(app.gliding.is_none() && app.camera.axes == Camera::named("back").unwrap().axes);
+    }
+
+    /// Somebody saves the part of another tab again, and comes back to that tab.
+    #[test]
+    fn a_tab_whose_file_was_saved_again_says_so_when_it_is_shown() {
+        let folder = std::env::temp_dir().join(format!("skimview tabs {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["a.stl", "b.stl"].map(|name| folder.join(name));
+        for file in &files {
+            std::fs::write(file, stl::write(&opened_mesh("block", 1.).document.unwrap().model, None).unwrap()).unwrap();
+        }
+        let mut app = app();
+        app.open(files.to_vec());
+        until(&mut app, |a| a.tabs.len() == 2 && a.document.is_some() && a.loading.is_none());
+        app.go_beside(1);
+        until(&mut app, |a| a.document.is_some() && a.loading.is_none());
+        let other = files.iter().find(|f| **f != app.document.as_ref().unwrap().path).unwrap();
+        std::fs::File::options().write(true).open(other).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        app.go_beside(1);
+        until(&mut app, |a| a.looking.is_none());
+        assert!(app.document.as_ref().unwrap().path == *other && app.document.as_ref().unwrap().changed);
+        app.go_beside(1);
+        until(&mut app, |a| a.looking.is_none());
+        assert!(!app.document.as_ref().unwrap().changed, "this one is as it was");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

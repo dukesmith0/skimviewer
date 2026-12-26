@@ -27,8 +27,15 @@ def run(folder):
     return []
 
 
+def unlisted(folder):
+    """An update that fails brings back the old files, but only those that skimview-update.exe knows, and all of the kernel."""
+    known = (ROOT / "crates/update/src/install.rs").read_text(encoding="utf-8")
+    beside = [p for p in folder.iterdir() if p.is_file()] + [p for p in (folder / "kernel").iterdir() if p.is_dir()]
+    return [f"FILES in crates/update/src/install.rs needs {p.name}" for p in beside if f'"{p.name}"' not in known]
+
+
 if __name__ == "__main__":
     folder = Path(sys.argv[1]).resolve()
-    if problems := missing(folder) + run(folder):
+    if problems := missing(folder) + unlisted(folder) + run(folder):
         sys.exit("\n".join(problems))
     print(f"{folder.name}: {len(list(folder.rglob('*')))} files, {sum(p.stat().st_size for p in folder.rglob('*')) / 1e6:.0f} MB, works alone")

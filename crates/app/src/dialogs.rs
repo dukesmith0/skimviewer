@@ -14,7 +14,7 @@ pub enum Dialog {
     Library,
 }
 
-/// Only text, because the app never goes online.
+/// Only text, because the app itself never goes online.
 const ADDRESS: &str = "github.com/dukesmith0/skimviewer";
 const REQUEST: &str = "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai";
 
@@ -117,7 +117,7 @@ fn assistant(ui: &mut Ui, app: &mut App, copied: bool) {
         ui.ctx().copy_text(REQUEST.into());
         app.dialog = Some(Dialog::Assistant { copied: true });
     }
-    ui.weak("The assistant needs the network for this. SkimViewer itself never goes online.");
+    ui.weak("The assistant needs the network for this. SkimViewer itself only goes online for new versions, and only if you want that.");
 }
 
 fn licenses(ui: &mut Ui, lines: &[String], height: f32) {

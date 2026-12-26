@@ -2,19 +2,23 @@
 
     python tools/install_check.py SETUP.exe PACKAGE.msi OLDER.exe    tests the first one. The second must refuse to install over it.
                                                                      The third is what to update from: the last release
-The same with PACKAGE.msi SETUP.exe OLDER.msi.
+The same with PACKAGE.msi SETUP.exe OLDER.msi. With --throwaway at the end instead: updates that can restart the computer, or leave
+something that only an administrator can remove. Never on a PC that somebody uses.
 Puts nothing on the screen. Does not run while SkimViewer is installed already, because it removes it at the end."""
-import ctypes, os, subprocess, sys, time, winreg
+import ctypes, hashlib, json, os, shutil, subprocess, sys, tempfile, time, winreg
 from pathlib import Path
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 APP = LOCAL / "Programs/SkimViewer"
-with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as shell:
-    MENU, DESKTOP = (Path(winreg.QueryValueEx(shell, name)[0]) for name in ("Programs", "Desktop"))
+with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as shell:
+    MENU, DESKTOP = (Path(winreg.ExpandEnvironmentStrings(winreg.QueryValueEx(shell, name)[0])) for name in ("Programs", "Desktop"))
+BLOCK = Path(__file__).resolve().parent.parent / "benchmarks/generated/block.step"
 PLACES = [r"Software\Classes\.step", r"Software\Classes\.stp", r"Software\Classes\.stl", r"Software\Classes\SkimViewer.step", r"Software\Classes\SkimViewer.stl",
           r"Software\Classes\SystemFileAssociations\.step", r"Software\Classes\SystemFileAssociations\.stp", r"Software\Classes\SystemFileAssociations\.stl",
           r"Software\Classes\CLSID\{56E19C19-E431-45F8-A846-761EAC2D0D19}", r"Software\SkimViewer", r"Software\SkimViewer setup", r"Software\RegisteredApplications", "Environment",
           r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.stl\UserChoice", r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.step\UserChoice"]
+WINDOWLESS = Path(sys.executable).with_name("pythonw.exe")
+UPGRADE_CODE = "{0BB6D5B5-0E9E-4C7B-9C1B-5B7E3F0C2A61}"
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 
 
@@ -37,19 +41,15 @@ def tree(key):
 
 def entries():
     """What is under Apps in Windows Settings."""
-    out = []
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL) as k:
-        for i in range(winreg.QueryInfoKey(k)[0]):
-            name = winreg.EnumKey(k, i)
-            with winreg.OpenKey(k, name) as one:
-                try:
-                    if "SkimViewer" in winreg.QueryValueEx(one, "DisplayName")[0]:
-                        out.append(name)
-                except OSError:
-                    pass
-    code = ctypes.create_unicode_buffer(39)
-    while ctypes.windll.msi.MsiEnumRelatedProductsW("{0BB6D5B5-0E9E-4C7B-9C1B-5B7E3F0C2A61}", 0, out.count("the .msi"), code) == 0:
-        out.append("the .msi")
+    names = [k.removesuffix(" : DisplayName").rsplit("\\", 1)[-1] for k, v in tree(UNINSTALL).items() if k.endswith(" : DisplayName") and "SkimViewer" in v[0]]
+    return names + ["the .msi"] * len(products())
+
+
+def products():
+    """The product code of every .msi of ours that Windows knows."""
+    out, code = [], ctypes.create_unicode_buffer(39)
+    while ctypes.windll.msi.MsiEnumRelatedProductsW(UPGRADE_CODE, 0, len(out), code) == 0:
+        out.append(code.value)
     return out
 
 
@@ -91,6 +91,48 @@ def works():
     return f"{answer}, {len(found)} times in the PATH"
 
 
+def knock(process, environment):
+    """Somebody who does not want to wait opens a file again and again. It ends at once, or the update could not go on."""
+    for _ in range(6):
+        if process.poll() is None:
+            try:
+                subprocess.run([APP / "skimviewer.exe", BLOCK], env=environment, timeout=20)
+            except OSError:
+                pass  # it is just being replaced
+            time.sleep(0.5)
+
+
+def update(damaged=False, meanwhile=None):
+    """What happens after a click on Update, once the installer is downloaded: a copy of skimview-update.exe waits until SkimViewer
+    is closed, installs what is beside it, and opens the app again. Returns its exit code, and why there was no update, as it told the app."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        own = Path(folder) / "SkimViewer update"
+        own.mkdir()
+        shutil.copy(APP / "skimview-update.exe", own / "SkimViewer update.exe")
+        shutil.copy(package, own / ("SkimViewer.msi" if package.suffix == ".msi" else "SkimViewer-setup.exe"))
+        (own.parent / "settings.json").write_text(json.dumps({"reopen": {"files": [], "tab": 0, "version": [0, 0, 0]}}))
+        checked = "0" * 64 if damaged else hashlib.sha256(package.read_bytes()).hexdigest()
+        start = time.time()
+        environment = os.environ | {"SKIMVIEW_CACHE": f"{folder}\\cache"}
+        process = subprocess.Popen([own / "SkimViewer update.exe", "install", APP, checked], cwd=own, env=environment)
+        if meanwhile:
+            meanwhile(process, environment)
+        code = process.wait()
+        ask = f"@(Get-CimInstance Win32_Process -Filter \"Name='skimviewer.exe'\" | Where-Object ExecutablePath -eq '{APP / 'skimviewer.exe'}' | Select-Object ProcessId, CommandLine) | ConvertTo-Json"
+        answer = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, encoding="utf-8").stdout or "[]")
+        opened = answer if isinstance(answer, list) else [answer]  # one alone comes without a list
+        for _ in range(400):  # the app deletes what the update needed, as soon as the message about it is gone
+            if not own.exists():
+                break
+            time.sleep(0.1)
+        check("opens the app again, once, and nothing is left of the update", len(opened) == 1 and not own.exists())
+        for app in opened:
+            subprocess.run(["powershell", "-NoProfile", "-Command", f"Stop-Process -Id {app['ProcessId']} -Force -PassThru | Wait-Process"], capture_output=True)
+        why = opened[0]["CommandLine"].partition("--update-failed")[2].strip(' "') if opened else "?"
+        print(f"  skimview-update.exe: exit {code}, {time.time() - start:.1f} s. {why}")
+        return code, why
+
+
 package, other, older = (Path(a).resolve() for a in sys.argv[1:4])
 if APP.exists() or entries():
     sys.exit("SkimViewer is installed already")
@@ -109,7 +151,7 @@ def install(options=None, desktop=False, package=package):
     return run(f'"{package}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' + (f' /TASKS="{options}{",desktop" if desktop else ""}"' if options else ""))
 
 
-def remove():
+def remove(package=package):
     if package.suffix == ".msi":
         return run(f'msiexec /x "{package}" /qn /norestart')
     code = run(f'"{APP / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART')
@@ -130,10 +172,86 @@ def gone():
     check(f"nothing left behind {left or ''}", not left)
 
 
+def files():
+    return {str(p.relative_to(APP)): hashlib.sha256(p.read_bytes()).hexdigest() for p in APP.rglob("*") if p.is_file()}
+
+
+def once_and_removable(like, version):
+    """The files of one version and nothing else, one entry, and Windows can remove it when the downloaded package was deleted since."""
+    differ = [name for name in like.keys() | files().keys() if like.get(name) != files().get(name)]
+    check(f"has exactly the files of {version} {differ or ''}", not differ)
+    check(f"is there once {entries()} {products()}", len(entries()) == 1 and works() == f"skimview {version}, 1 times in the PATH")
+    read = subprocess.run([APP / "skimview.exe", "inspect", BLOCK, "--json"], capture_output=True, encoding="utf-8")
+    check("opens a STEP file", read.returncode == 0 and json.loads(read.stdout)["bodies"] == 1)
+    for file in (older, package):
+        file.rename(f"{file}.away")
+    for code in products():
+        check("removes", run(f"msiexec /x {code} /qn /norestart") == 0)
+    for file in (older, package):
+        Path(f"{file}.away").rename(file)
+    gone()
+
+
+def explorer():
+    """Something with the DLL for the thumbnails, as Explorer has it for a while after it showed one."""
+    process = subprocess.Popen([WINDOWLESS, "-c", f"import ctypes, time; ctypes.WinDLL(r'{APP / 'skimview_thumbnail.dll'}'); print(flush=True); time.sleep(300)"], stdout=subprocess.PIPE)
+    process.stdout.readline()
+    return process
+
+
+def mcp():
+    """Windows Installer presses Ctrl+C in the console of whoever uses the files, so this has none. The script would stop too."""
+    return subprocess.Popen([APP / "skimview.exe", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS)
+
+
+def end(process):
+    process.kill()
+    process.wait()
+
+
 if package.suffix == ".msi":  # looked up and not tried, because trying it once restarted the computer
     check("never restarts the computer", b"ReallySuppress" in package.read_bytes())
 before = now()
 programs = {t: opens(t) for t in (".step", ".stp", ".stl")}
+if sys.argv[4:] == ["--throwaway"]:
+    print("administrator" if ctypes.windll.shell32.IsUserAnAdmin() else "not an administrator")
+    older, package = (Path(shutil.copy(p, tempfile.mkdtemp())) for p in (older, package))
+    clean = {}
+    for version in (older, package):
+        check("installs", install("command", package=version) == 0)
+        clean[version] = files(), works().split(",")[0].split()[-1]
+        check("removes", remove(version) == 0)
+        gone()
+    print("A. an update while Explorer has the DLL")
+    check("installs", install("step,stp,stl,thumbnails,command", package=older) == 0)
+    first, product = now(), products()
+    holder = explorer()
+    code = install(package=package)
+    print("  the process with the DLL is", "still there" if holder.poll() is None else "gone")
+    end(holder)
+    changed = differences(first, now())
+    check(f"updates, or fails and changes nothing {changed or ''}", code in (0, 3010) or code == 1603 and not changed and products() == product)
+    once_and_removable(*clean[older if code == 1603 else package])
+    for inside in (False, True):
+        print("B. an update that fails halfway: the last file cannot be replaced" + (", from inside the app and while Explorer has the DLL" if inside else ""))
+        check("installs", install("step,stp,stl,thumbnails,command", package=older) == 0)
+        first, product = now(), products()
+        protected = {APP / "kernel": "(DC)", APP / "kernel/skimview-kernel.exe": "(DE,WD,AD)"}
+        for path, rights in protected.items():
+            subprocess.run(["icacls", path, "/deny", f"*S-1-1-0:{rights}"], check=True, stdout=subprocess.DEVNULL)
+        if inside:
+            holder = explorer()
+            check("says so", update() == (1, "the installer did not finish"))
+            end(holder)
+        else:
+            check("fails", install(package=package) == 1603)
+        for path in protected:
+            subprocess.run(["icacls", path, "/remove:d", "*S-1-1-0"], check=True, stdout=subprocess.DEVNULL)
+        changed = differences(first, now())
+        check(f"changes nothing {changed or ''}", not changed and products() == product)
+        once_and_removable(*clean[older])
+    sys.exit(f"{len(wrong)} wrong" if wrong else 0)
+
 print("1. everything as it is preset")
 check("installs", install() == 0)
 print("  on:", *switches(now()), "|", works(), "|", entries())
@@ -148,24 +266,21 @@ check("installs", install(ALL, desktop=True, package=older) == 0)
 first = now()
 print("  on:", *switches(first), "|", works())
 check("opens all three types", all(opens(t).startswith("SkimViewer.") for t in programs))
-assistant = subprocess.Popen([APP / "skimview.exe", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-load = f"import ctypes, time; ctypes.WinDLL(r'{APP / 'skimview_thumbnail.dll'}'); " if package.suffix == ".exe" else "import time; "
-explorer = subprocess.Popen([sys.executable, "-c", load + "print(flush=True); time.sleep(120)"], stdout=subprocess.PIPE)
-explorer.stdout.readline()
-check("refuses while an assistant is connected", install() != 0)
+assistant = mcp()
+holder = explorer() if package.suffix == ".exe" else None
+check("refuses while an assistant is connected", install() not in (0, 3010))  # 3010: installed, but Windows wants a restart
 changed = differences(first, now())
 check(f"changes nothing {changed or ''}", not changed)
-assistant.kill()
-assistant.wait()
+end(assistant)
 check("updates", install() in (0, 3010))  # 3010: Windows deletes the old files at the next start
 changed = differences(first, now())
 check(f"keeps what was on {changed or ''}", not changed)
 check(f"is there once {entries()}", len(entries()) == 1 and works().endswith(", 1 times in the PATH"))
-explorer.kill()
-explorer.wait()
+if holder:
+    end(holder)
 
 print("3. the other installer over it")
-check("refuses", install(package=other) != 0)
+check("refuses", install(package=other) not in (0, 3010))
 changed = differences(first, now())
 check(f"changes nothing {changed or ''}", not changed)
 check("removes", remove() == 0)
@@ -178,8 +293,45 @@ print("  on:", *switches(now()), "|", works())
 check("only .stl is on", switches(now())[0] == [".stl opens with SkimViewer.stl"] and works().endswith(", 0 times in the PATH"))
 check("removes", remove() == 0)
 gone()
+
+print("5. an update from inside the app, while Explorer has the DLL")
+check("installs", install(ALL, desktop=True, package=older) == 0)
+first, old, product = now(), files(), products()
+assistant, holder = mcp(), explorer()
+
+
+def unchanged():
+    changed = differences(first, now()) + [name for name in old.keys() | files().keys() if old.get(name) != files().get(name)]
+    check(f"changes nothing {changed or ''}", not changed and products() == product)
+
+
+check("refuses while an assistant is connected", update(meanwhile=knock) == (1, "another window or an assistant is still using it"))
+end(assistant)
+unchanged()
+check("refuses another file than the one that was checked", update(damaged=True) == (1, "the download is damaged"))
+unchanged()
+if package.suffix == ".exe":  # what an .msi does then is in --throwaway
+    with open(APP / "step-file.ico", "rb"):  # by then the old kernel is deleted, and other files are replaced
+        check("says so when it fails halfway", update() == (1, "the installer did not finish"))
+    unchanged()
+check("updates", update() == (0, ""))
+check("which Explorer did not have to end for", holder.poll() is None)
+end(holder)
+changed = differences(first, now())
+check(f"keeps what was on {changed or ''}", not changed)
+check(f"is there once {entries()}, as the new version", len(entries()) == 1 and works().endswith(", 1 times in the PATH") and files() != old)
+new = files()
+check("removes", remove() == 0)
+gone()
+check("installs", install(ALL, desktop=True, package=older) == 0)
+code, why = update(meanwhile=knock)
+wanted, there = new if code == 0 else old, files()
+differ = [name for name in wanted.keys() | there.keys() if wanted.get(name) != there.get(name) and name != "unins000.dat"]  # Inno Setup's own list
+check(f"is one whole version if somebody opens files meanwhile, {'the new one' if code == 0 else 'the old one, because ' + why} {differ or ''}", not differ and len(entries()) == 1)
+check("removes", remove() == 0)
+gone()
 if package.suffix == ".exe":
-    print("5. into a folder that somebody uses, with a shortcut of their own on the desktop")
+    print("6. into a folder that somebody uses, with a shortcut of their own on the desktop")
     folder, shortcut = Path(os.environ["TEMP"]) / "SkimViewer check", DESKTOP / "SkimViewer.lnk"
     theirs = [folder / "kernel/mine.txt", folder / "mine.txt"] + ([] if shortcut.exists() else [shortcut])
     (folder / "kernel").mkdir(parents=True)

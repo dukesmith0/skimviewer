@@ -2,24 +2,26 @@
 
 Every number about SkimViewer: against its targets, against other programs, and what it cannot do. Measured on one PC, and all of it can be repeated.
 
-**State on 2026-12-24:** Ottogeo's answers are compared, with the tokens they need, and the thumbnails of PowerToys. No viewer is. Until that table is filled, this page does not say that we open files faster than anybody.
+**State on 2026-12-25:** compared are three other viewers, Ottogeo's answers with the tokens they need, and the thumbnails of PowerToys. Not compared: Ottogeo on real files, and on tolerances, which we cannot answer.
 
 ## In short
 
 - **A model opened before is on screen in 0.17 to 0.18 s**, from launch, also an assembly with 5,744 faces
+- **Small STEP and STL files are on screen in 0.15 to 0.24 s the first time.** F3D takes 0.67 to 0.83 s, Foxtrot 0.54 s, Papa's Best STL Viewer 0.53 s
+- **Not the fastest at everything:** Foxtrot opens 1,000 different parts in 0.67 s, SkimViewer in 3.07 s the first time and 0.16 s after that
 - **The window is there after about 0.06 s**
 - **An STL file with 950,000 triangles is on screen 0.22 s after launch**, and one with 9.5 million after 1.2 s
 - **An AI gets a picture in 15 to 42 ms** once the model is loaded, also with 10,000 bodies
-- **An AI answers 20 of 20 questions about a model right with our server**, for each of our seven tools and in each of three sessions. With one picture of 512 px instead it gets 3 to 12
+- **An AI answers 48 of 50 questions about CAD files right with SkimViewer**, 36 alone and 8 with a picture. A typical answer takes 5.8 s instead of 24, and a third of the tokens
 - **10,000 placed screws load in 0.45 s.** With OCCT's own way of reading the structure it was 22 s
 - **A lost face is never kept quiet.** Every load counts the faces that could not be shown. In the 39 real files that is 8 of 4,123 faces in `KR600`, all under 1.6 mm, and none in the other 38
 - **Every measured number says how far to trust it**: exact, sampled, or recognized from a spline
-- **No network.** Tests check that nothing opens a connection
+- **No network,** except to ask GitHub for a new version, if somebody allows that. Tests check that nothing else opens a connection
 - **Explorer thumbnails of STEP files**, in 0.07 s for a small part and 1.9 s for `KR600`. PowerToys makes none for STEP
 
 ## Against our own targets
 
-Median, then the slowest. Release build, with other programs running. A target is a goal to try for. The real failure would be another program that does the same faster and at least as well, or answers that get worse to gain speed.
+Median, then the slowest. Release build. A target is a goal to try for. The real failure would be another program that does the same faster and at least as well, or answers that get worse to gain speed.
 
 | What | Target | Measured (median, slowest) | |
 |---|---|---|---|
@@ -54,6 +56,42 @@ Median, then the slowest. Release build, with other programs running. A target i
 
 PowerToys makes none for STEP files. Files over 100 MB keep their icon with SkimViewer.
 
+### Answers for an AI: alone, with a picture, with SkimViewer
+
+2026-12-25. Ten questions, five times each and every time in a session of its own, to the same AI in three ways: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
+
+| Question | Alone | | | Picture | | | SkimViewer | | |
+|---|---|---|---|---|---|---|---|---|---|
+| | Right | Seconds | Tokens read | Right | Seconds | Tokens read | Right | Seconds | Tokens read |
+| Size and volume | 2 of 5 | 71.1 (177.1) | 187,121 | 0 | 4.7 (5.1) | 6,960 | **5** | 2.5 (2.9) | 19,795 |
+| What changed in the new version | 5 | 8.1 (8.5) | 28,770 | 0 | 5.6 (6.1) | 8,040 | **5** | 5.4 (6.1) | 33,369 |
+| Area of a cut | 3 | 44.3 (93.5) | 138,638 | 0 | 4.6 (6.6) | 6,955 | **5** | 2.8 (3.0) | 20,092 |
+| Clearance of a shaft | 5 | 33.1 (57.7) | 178,747 | 0 | 4.2 (4.8) | 7,012 | **5** | 9.1 (9.5) | 43,341 |
+| Number and size of holes | 4 | 59.6 (198.4) | 317,323 | 0 | 3.5 (4.0) | 4,329 | **5** | 11.7 (13.1) | 44,954 |
+| Distance between two axes | 5 | 21.2 (23.1) | 91,884 | 0 | 3.7 (6.6) | 4,316 | **5** | 5.9 (7.4) | 32,915 |
+| Volume of an open scan: there is none | 4 | 18.0 (24.5) | 42,049 | **5** | 4.4 (4.6) | 6,868 | **5** | 2.9 (3.9) | 19,578 |
+| Which corner is cut off | 5 | 19.3 (27.0) | 63,180 | 3 | 13.2 (18.5) | 8,184 | **5** | 5.4 (5.9) | 32,496 |
+| A tolerance written in the file | 0 | 16.3 (18.7) | 76,028 | 0 | 4.0 (6.0) | 6,959 | **3** | 17.0 (18.1) | 85,118 |
+| Largest of 1,000 parts | 3 | 150.9 (255.5) | 358,365 | 0 | 4.1 (5.2) | 4,291 | **5** | 10.8 (12.8) | 61,545 |
+| **All** | **36 of 50** | **23.8** | **103,746** | **8 of 50** | **4.5** | **6,884** | **48 of 50** | **5.8** | **33,142** |
+
+- **The AI alone is better than one might think.** It writes programs that read the text of the file. For the change between two versions it needs no help, and reads fewer tokens than with us
+- **SkimViewer's two misses are the tolerance,** which it cannot read, and it says so. The AI then searches the text of the file. Both misses were "not available". Alone, the AI gave a wrong value twice: 12 holes of 10 mm instead of 30 of 14 mm, and a volume for the open scan
+- **The picture reads the fewest tokens,** because it mostly answers "not available" at once
+- **Limits:** we wrote the questions, before the first run, and picked the files: our own models, three files from NIST and a scan. One AI, one PC. The seconds include the AI's provider
+- **Marked again once:** in the first round, right answers about the clearance counted as wrong, because the AI had shortened a name. The rule was corrected and all saved answers marked again. No question was changed and no session repeated
+- **To repeat:** `tests/questions.py` in `skimviewer-ai`. All 150 answers are in its `assets/answers.json`. A round of 30 sessions takes 4 to 10 minutes, and the command line put all 150 at 0.65 dollars
+
+**Tokens to learn what is in a file,** counted with `o200k_base`, which is only an estimate for Claude (`benchmarks/learn.py`):
+
+| File | The file itself | `inspect` |
+|---|---|---|
+| `features.step`, one part, 0.1 MB | 47,665 | **480** |
+| `as1-oc-214.stp`, 18 parts, 0.4 MB | 177,296 | **463** |
+| `bodies_1000_unique.step`, 24 MB | 8,640,219 | **467** |
+
+**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs, against the build of 2026-12-24): 14 of 15 answers are the same to the byte, and the list of tools is 10 bytes longer. All 15 together are 23,878 bytes and take 156 ms once the models are loaded, 158 ms before. A distance between two bodies takes 45 ms every time, and a picture of 10,000 bodies with labels 46 ms. Everything else is under 6 ms.
+
 ### Answers for an AI: Ottogeo 0.10.1
 
 **20 questions for each tool.** An AI (Claude Haiku 5.5) answers 20 questions with known answers about the generated models, in one session. Three of them cannot be answered from the file. It has either our MCP server, or Ottogeo 0.10.1, or one picture of 512 px for each model. Three sessions for each. Tokens and seconds are the median. "New" tokens are those that are not in the cache of the AI's provider, "read" is everything it got to see over all turns. Up to four sessions ran side by side, so the seconds are only good for a rough comparison.
@@ -79,14 +117,15 @@ PowerToys makes none for STEP files. Files over 100 MB keep their icon with Skim
 | | Ottogeo | 15, 14, 14 | 19,347 | 59,675 | 9,362 | 43 |
 | | picture | 11, 12, 12 | 4,807 | 8,360 | 5,324 | 28 |
 | `diff` | **SkimViewer** | **20, 20, 20** | 11,412 | 46,000 | 4,050 | 20 |
-| | Ottogeo | 19, 19, 19 | 26,684 | 104,711 | 6,988 | 35 |
+| | Ottogeo | 20, 20, 20 | 26,684 | 104,711 | 6,988 | 35 |
 | | picture | 8, 5, 8 | 3,419 | 7,063 | 2,291 | 13 |
 
 - **Every tool stays**: each one is far more accurate than the picture
 - **"Not available" was right in all 63 sessions.** No way made an AI invent a material, a tolerance or a name
 - **Limits of this test:** we wrote the questions, about small models that we made ourselves, for the seven tools that we have. The `render` questions ask about colors and places, which Ottogeo has no tool for. Its strength, tolerances stored in the file, is not asked about, because these models have none
+- **Corrected on 2026-12-25:** Ottogeo's three `diff` sessions were published as 19 of 20. Its answer `pin_on_its_own` was right, and our script had marked it wrong. All 63 sessions were marked again with stricter rules, and nothing else changed
 - **An earlier version got 15 and then 20 of 20 for `render`, and 19 and 20 for `diff`.** The colors were hard to find, and "Author" passed for a person's name. Both are changed
-- To repeat, since 2026-12-24 from the repository `skimviewer-ai`: `python tests/questions.py SKIMVIEW.exe --ottogeo FOLDER`. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
+- To repeat, from the repository `skimviewer-ai` at `d1ce4aa`: `python tests/questions.py SKIMVIEW.exe --ottogeo FOLDER`. Later versions of that script ask other questions. 63 sessions take about 8 minutes, and use the plan of whoever is signed in. The command line puts them at 0.42 dollars. The conversations are in `benchmarks/results/questions`
 
 Single answers, theirs from `docs/OTTOGEO-REPORT.md` and ours from our tests:
 
@@ -129,22 +168,48 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **No reason to prefer one for its cost.** This is one easy set of questions, and the sessions ran side by side, so the seconds are rough
 - **The skill depends on the command being found.** In a first try the shell did not find `skimview`. Only 1 of the 12 answers was right, a "not stated", and the sessions took 23 to 29 s. The skill now names the folder of the installer as well
 
-### Still to be measured
+### Other viewers
 
-This comes after Step 7, when our own program is complete.
+Measured on 2026-12-25 with `benchmarks/viewers.py`, SkimViewer from `dc0ab4a`. Median, then the slowest of 10 runs, in turns. Memory and processor time are the median of 3 more runs that nobody watched. The graphs in the README show the same numbers, from `assets/benchmarks/viewers.json`.
 
-| Compared with | On | State |
-|---|---|---|
-| Ottogeo 0.10.1 | Questions about real files, and about tolerances, which we cannot answer | done for our own models, see above |
-| [F3D](https://github.com/f3d-app/f3d) 4.0.1 | STEP and STL: launch to finished picture, and the picture itself | downloaded |
-| [Foxtrot](https://github.com/Formlabs/foxtrot), commit `69fb376` | STEP: the same, and its volumes, because its own README says that it fails on some surfaces | to be built |
-| [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en) 23.12.9 | STL: launch to finished picture. Its thumbnails too, if they can be tried without installing them for all users | downloaded |
+| | | Window, ms | Finished picture, ms | Memory then, MB | At most, MB | Processor time to open, s | When idle, % of a core |
+|---|---|---|---|---|---|---|---|
+| STEP, one part, 0.1 MB: `features` | **SkimViewer**, first time | 41, 46 | 146, 153 | 105 | 239 | 0.31 | 0 |
+|  | **SkimViewer**, opened before | 41, 46 | 138, 141 | 104 | 104 | 0.17 | 0 |
+|  | F3D 4.0.1 | 267, 286 | 756, 841 | 1,097 | 1,098 | 1.95 | 33 |
+|  | Foxtrot | 27, 32 | 536, 560 | 92 | 92 | 0.45 | 0 |
+| STEP, 18 parts, 0.4 MB: `as1` | **SkimViewer**, first time | 41, 44 | 237, 342 | 106 | 237 | 0.47 | 0 |
+|  | **SkimViewer**, opened before | 47, 56 | 144, 153 | 105 | 105 | 0.14 | 0 |
+|  | F3D 4.0.1 | 273, 286 | 834, 873 | 1,106 | 1,107 | 2.09 | 35 |
+|  | Foxtrot | 28, 47 | 542, 700 | 93 | 93 | 0.47 | 0 |
+| STEP, 1,000 different parts, 24 MB: `bodies_1000_unique` | **SkimViewer**, first time | 42, 47 | 3,073, 3,118 | 127 | 360 | 11.97 | 0 |
+|  | **SkimViewer**, opened before | 50, 54 | 159, 165 | 118 | 118 | 0.23 | 0 |
+|  | F3D 4.0.1 | 268, 275 | 8,270, 8,331 | 1,408 | 1,587 | 20.14 | 48 |
+|  | Foxtrot | 28, 35 | 674, 687 | 128 | 345 | 2.30 | 0 |
+| STL, 226,000 triangles: `3dbenchy` | **SkimViewer**, first time | 45, 50 | 153, 158 | 135 | 135 | 0.27 | 0 |
+|  | **SkimViewer**, opened before | 46, 52 | 151, 156 | 136 | 136 | 0.23 | 0 |
+|  | F3D 4.0.1 | 268, 285 | 670, 695 | 1,001 | 1,002 | 1.95 | 35 |
+|  | Papa's Best STL Viewer | 183, 211 | 532, 553 | 148 | 229 | 0.41 | 0 |
+| STL, 950,000 triangles: `nasa_moon_tycho` | **SkimViewer**, first time | 45, 48 | 364, 385 | 356 | 449 | 0.52 | 0 |
+|  | **SkimViewer**, opened before | 44, 50 | 351, 389 | 356 | 449 | 0.53 | 0 |
+|  | F3D 4.0.1 | 263, 268 | 788, 801 | 1,124 | 1,125 | 2.20 | 33 |
+|  | Papa's Best STL Viewer | 181, 203 | 566, 631 | 214 | 262 | 0.41 | 0 |
+
+- **"Finished" means that nothing in the window changes any more,** for every program. SkimViewer's large STL model is there earlier, but a message about loading stays until 0.36 s
+- **Foxtrot is faster with 1,000 different parts that SkimViewer has not opened before:** 0.67 s instead of 3.07 s, with a fifth of the processor time. It calls itself experimental, only shows the model, and has a price: on four of our six real files its log lists faces that it left out, 221 of 1,018 in `11752`, 84 of 4,123 in `KR600`, 82 in `RC_Buggy` and 289 in `Ventilator`. SkimViewer leaves out 8 in `KR600` and none in the others. In the three files above Foxtrot lists none, but it shows the green brackets of `as1` in gray
+- **Papa's viewer needs less memory for the large STL file:** 214 MB instead of 356 MB, and slightly less processor time. Foxtrot needs about 12 MB less than SkimViewer for the small STEP files
+- **F3D draws all the time,** also when nothing happens. That is how it comes. It opens many more file types
+- **The windows are not the same size,** because each opens as its makers want: SkimViewer 1920 x 1200, F3D 2000 x 1200, Papa's viewer 1894 x 981, Foxtrot 1024 x 768. Foxtrot has the least to draw
+- **"Opened before" is a row of its own,** because SkimViewer keeps converted STEP files. The other programs had opened each file before too, as they always do in this test
+- **`as1` was timed twice,** because the mouse or a key was touched during its first timing. That happened in the second one too. The table shows the second, and the medians until the finished picture agree to 4 ms. The slowest runs of the first were shorter: 263 ms instead of 342 for SkimViewer, 550 instead of 700 for Foxtrot
+- **Not compared:** speed while turning, because the others do not tell it, and Papa's thumbnails. The final pictures were looked at by an AI, not by a person
 
 ## Limitations
 
 - **A cut through many round bodies takes long** in the CLI and over MCP: 1.7 s for `RC_Buggy`, 2.9 s for 1,000 different bodies. Everything else that is asked about a loaded model takes less than 0.15 s
 - **Names for holes, fillets, chamfers and pockets come from rules** and are marked as inferred. What no rule fits is "unknown", such as slots, bosses and bent sheet metal. Smooth waves count as fillets, such as the ribs of a hose
 - **Windows only**
+- **An STL whose closed pieces overlap has too large a volume,** because the pieces are added up. A hollow whose triangles face outward is added too. Nobody looks for that
 - **An open STL has no volume**, such as a scan with gaps, and neither has one with a part that is inside out. Nothing is repaired or guessed. The area is still there, and the answer says why the volume is missing
 - **STL files have no faces here**, so no radii, holes or flat areas are recognized on them. Points, corners and distances can be measured. Whether a mesh has holes is only checked on request
 - **A very large STL file needs much memory**: 2.8 GB for a moment and then 1.1 GB for 9.5 million triangles. For 950,000 it is 0.42 GB and then 0.33 GB. If there is not enough, it says so and does not open
@@ -170,7 +235,7 @@ This comes after Step 7, when our own program is complete.
 - **Times are in ms,** as median / 95th percentile, unless a table says otherwise. Budgets fail the local benchmark on a miss
 - **Faster with missing faces is a failure,** so failed faces are always shown
 - **First load, a file from the cache, and a warm MCP server are separate rows,** because we keep a cache and others may not
-- **Viewers:** `benchmarks/viewers.py` starts every program with a file and watches its window from the outside, until the finished picture is there. It keeps the last picture of each, because a viewer that leaves faces out has not won
+- **Viewers:** `benchmarks/viewers.py` starts every program with a file and watches its window from the outside, until the finished picture is there. It keeps the last picture of each, because a viewer that leaves faces out has not won. Mouse and keyboard must rest
 - **Where another tool is better, this page says so**
 - **A new table names its date or commit,** and the PC if it is another one
 - **To repeat a load timing:** `just bench --sets speed,generated --variant "..."`, then `python benchmarks/bench.py show FILE`
@@ -183,6 +248,21 @@ Words in the tables:
 # All timings
 
 Newest first. An idea that lost is here too, so that nobody tries it again.
+
+## Step 8: how large the cache gets (2026-12-25)
+
+`benchmarks/cache_size.py`, with a cache of its own that was empty at first. Each file is opened with `inspect`, which also keeps the volumes, so this is the most that a file leaves behind. STL files are not cached.
+
+| | |
+|---|---|
+| The 39 real STEP files, 86 MB, opened one after another | 70 MB. Half of the files add less than 0.7 MB. The largest add 23.7 MB (`RC_Buggy`) and 13.7 MB (`KR600`) |
+| What that is | 38.6 MB to show the models, 31.4 MB exact shapes to measure them, 0.1 MB volumes |
+| All opened again | nothing is added |
+| A file that was saved again | counts as a new one, and adds as much again |
+| The limit of 2 GB | about 1,200 files like these. After that the models that nobody has opened for longest are deleted: 2,148 MB with 2,165 files became 2,128 MB |
+| `11752` saved again, median of 5: cache with 89 MB, and full | 2,241 and 2,237 ms. Opened after that: 63 and 47 ms. A full cache is not slower |
+
+**A new build of the kernel makes every model new.** Its bytes are part of the key, and two builds from the same sources differ. So after an update each STEP file is converted once more, and the old copies stay until the limit is reached. The cache of the owner's PC had 425 MB in 184 models after two days, in which the kernel was built many times.
 
 ## Step 6d: tabs (2026-12-24)
 

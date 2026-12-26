@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use skimview_core::cache::Cache;
 use skimview_core::camera::Up;
 use skimview_core::render::{Colors, Style};
+use skimview_core::Version;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,21 @@ pub struct Settings {
     /// Left, top, width and height in pixels, when not maximized.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    /// Ask GitHub for a new version at every start.
+    pub check_for_updates: bool,
+    /// What to open again after an update.
+    pub reopen: Option<Reopen>,
+}
+
+/// What was open when the app closed for an update.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reopen {
+    pub files: Vec<PathBuf>,
+    /// Which of them was shown.
+    pub tab: usize,
+    /// The one that was closed.
+    pub version: Version,
 }
 
 impl Settings {
@@ -86,7 +102,7 @@ impl Settings {
     /// Another window may have saved since this one started. Of that, only what was changed here is replaced, and where the
     /// last window was.
     fn after(&self, start: &Self, saved: Self) -> Self {
-        fn changed<T: PartialEq + Copy>(here: T, start: T, saved: T) -> T {
+        fn changed<T: PartialEq>(here: T, start: T, saved: T) -> T {
             if here == start { saved } else { here }
         }
         let mut all = Self {
@@ -102,6 +118,8 @@ impl Settings {
             no_rings: changed(self.no_rings, start.no_rings, saved.no_rings),
             copy_background: changed(self.copy_background, start.copy_background, saved.copy_background),
             dark: changed(self.dark, start.dark, saved.dark),
+            check_for_updates: changed(self.check_for_updates, start.check_for_updates, saved.check_for_updates),
+            reopen: changed(self.reopen.clone(), start.reopen.clone(), saved.reopen),
             window: self.window,
             maximized: self.maximized,
             ..saved
@@ -177,6 +195,30 @@ mod tests {
         second.clear_recent();
         second.opened(&file(40));
         assert_eq!(second.after(&start, saved).recent, [file(40)]);
+    }
+
+    #[test]
+    fn nothing_goes_online_unless_it_was_switched_on() {
+        let read = |text| serde_json::from_str::<Settings>(text).unwrap();
+        assert!(!Settings::default().check_for_updates && !read("{}").check_for_updates);
+        assert!(!read(r#"{"updates": true, "looked": 5}"#).check_for_updates, "a yes to something else, before the first release");
+        let start = Settings { check_for_updates: true, ..Default::default() };
+        let [mut first, second] = [start.clone(), start.clone()];
+        first.check_for_updates = false;
+        assert!(!second.after(&start, first.after(&start, start.clone())).check_for_updates, "another window has switched it off");
+        assert!(start.after(&Settings::default(), Settings::default()).check_for_updates);
+    }
+
+    #[test]
+    fn what_was_open_is_opened_once_after_an_update() {
+        let before = Settings::default();
+        let reopen = Some(Reopen { files: vec!["C:/a.step".into(), "C:/größe.stl".into()], tab: 1, version: [0, 1, 0] });
+        let closing = Settings { reopen: reopen.clone(), ..Default::default() };
+        let saved = closing.after(&before, before.clone());
+        assert_eq!(saved.reopen, reopen);
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&saved).unwrap()).unwrap().reopen, reopen);
+        let opened = Settings { reopen: None, ..saved.clone() };
+        assert_eq!(opened.after(&saved, saved.clone()).reopen, None);
     }
 
     #[test]

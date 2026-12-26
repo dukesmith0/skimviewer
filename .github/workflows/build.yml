@@ -1,0 +1,196 @@
+name: Build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: bash # it stops at the first command that fails, and PowerShell does not
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0 # also for the tests. Nobody debugs here, and it takes time and room in the cache
+  SKIMVIEW_ENV: C:/Miniconda/envs/skimviewer
+  SKIMVIEW_SOFTWARE: 1 # there is no graphics card
+
+jobs:
+  test:
+    # A pull request from a branch in here was built when it was pushed
+    if: &once github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &rust
+        id: rust
+        run: echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - &cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        if: github.ref_type != 'tag' # what people download is made from nothing but its sources
+        with:
+          path: |
+            C:/Miniconda/envs/skimviewer
+            C:/Miniconda/pkgs/*/info/licenses
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            benchmarks/generated/bodies_1000_unique.step
+            benchmarks/results/tools/wix
+            target/*/.fingerprint
+            target/*/build
+            target/*/deps
+          key: ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', 'justfile', 'tools/dist.ps1', 'benchmarks/generated/generate.py') }}
+      - &conda
+        name: Conda environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          PATH="$PATH:/c/Miniconda/Scripts"
+          eval "$(grep 'conda create' justfile)" # what `just setup` does, but `just` itself comes with it
+      - name: The model that git ignores # not in the job below, because nothing from the Python index should run where the installers are made
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install -q cadquery==2.8.0
+          python benchmarks/generated/generate.py "$RUNNER_TEMP/generated"
+          cp "$RUNNER_TEMP/generated/bodies_1000_unique.step" benchmarks/generated
+      - &crates
+        name: Crates
+        run: |
+          cygpath -w "$SKIMVIEW_ENV/Library/bin" "$SKIMVIEW_ENV/bin" >> "$GITHUB_PATH"
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+      - run: cargo clippy --offline --workspace --all-targets -- -D warnings
+      - run: just kernel
+      - name: Fast tests, without the clock of `just test`
+        run: cargo test --offline
+      - run: just test-visual
+      - run: just test-crashes
+
+  build:
+    if: *once
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - name: The tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - *rust
+      - *cache
+      - *conda
+      - *crates
+      - name: Inno Setup and WiX
+        run: |
+          mkdir -p "$LOCALAPPDATA/Programs"
+          cp -r "/c/Program Files (x86)/Inno Setup 6" "$LOCALAPPDATA/Programs" # where `just setup-dist` would install it with winget
+          just setup-dist
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: older
+        if: github.ref_type != 'tag'
+        with:
+          path: older
+          key: older ${{ hashFiles('installer/*', 'tools/dist.ps1', 'crates/app/src/registration.rs', 'crates/app/src/main.rs', 'crates/app/src/update.rs', 'crates/core/src/update.rs', 'crates/update/**') }}
+      - name: An older version to update from
+        if: steps.older.outputs.cache-hit != 'true'
+        run: |
+          sed -i 's/^version = .*/version = "0.0.1"/' Cargo.toml
+          just dist
+          mkdir older
+          cp target/dist/SkimViewer-setup.exe target/dist/SkimViewer.msi older
+          git checkout Cargo.toml Cargo.lock
+      - run: just dist
+      - run: just test-network
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dukesmith0/skimviewer-ai
+          path: skimviewer-ai
+          persist-credentials: false
+      - run: python skimviewer-ai/tests/connect.py target/release/skimview.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: older
+          path: older
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SkimViewer
+          path: target/dist/*.*
+
+  install:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: exe
+            files: SkimViewer/SkimViewer-setup.exe SkimViewer/SkimViewer.msi older/SkimViewer-setup.exe
+          - name: msi
+            files: SkimViewer/SkimViewer.msi SkimViewer/SkimViewer-setup.exe older/SkimViewer.msi
+          - name: msi, risky updates
+            files: SkimViewer/SkimViewer.msi SkimViewer/SkimViewer-setup.exe older/SkimViewer.msi --throwaway
+    name: install (${{ matrix.name }})
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: As somebody without admin rights
+        shell: pwsh
+        env:
+          FILES: ${{ matrix.files }}
+        run: |
+          # As on a PC that somebody uses: a server only lets administrators install an .msi, and a new user has no programs yet
+          reg add HKLM\Software\Policies\Microsoft\Windows\Installer /v DisableMSI /t REG_DWORD /d 0 /f
+          reg load HKU\new C:\Users\Default\NTUSER.DAT
+          reg add HKU\new\Software\RegisteredApplications /v Another /d Software\Another /f
+          reg unload HKU\new
+          $password = ConvertTo-SecureString "$(New-Guid)-Aa1" -AsPlainText -Force
+          New-LocalUser visitor -Password $password | Add-LocalGroupMember Users
+          # Start-Process would pass on the folders of the administrator
+          $done = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{
+            FileName = (Get-Command python).Source; Arguments = "tools/install_check.py $env:FILES"; WorkingDirectory = $PWD
+            UserName = 'visitor'; Password = $password; LoadUserProfile = $true; RedirectStandardOutput = $true; RedirectStandardError = $true
+          })
+          $errors = $done.StandardError.ReadToEndAsync() # at the same time, or a full pipe would stop both
+          $done.StandardOutput.ReadToEnd()
+          $errors.Result
+          $done.WaitForExit()
+          exit $done.ExitCode
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # makes the draft. Publishing it is for the owner alone
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Is there a release for this tag already, or a draft?
+        id: release
+        run: | # publishing a draft makes its tag, and that starts this workflow
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > releases
+          if grep -Fx "$GITHUB_REF_NAME" releases; then echo "::warning::There is one, so no draft was made. For a new one, delete it first"; else echo "none=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.release.outputs.none
+        with:
+          name: SkimViewer
+          path: dist
+      - run: cd dist && sha256sum --check SHA256SUMS.txt
+        if: steps.release.outputs.none
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.release.outputs.none
+        with:
+          subject-path: dist/*
+      - if: steps.release.outputs.none
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "SkimViewer ${GITHUB_REF_NAME#v}" --generate-notes

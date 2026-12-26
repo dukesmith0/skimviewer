@@ -75,8 +75,9 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
     } else if without_unit {
         (NOT_VERIFIED, Some("the file does not say what its numbers mean. Pass units, if somebody told you".into()))
     } else {
-        // An exact value may be equal to its limit: a hole of 8 mm keeps a limit of 8 mm.
-        let same = if model.structure.mesh { value.error } else if value.basis == Basis::Exact { 1e-6 + 1e-9 * amount.abs() } else { 0. };
+        // An exact value may be equal to its limit: a hole of 8 mm keeps a limit of 8 mm. In kg, a millionth is a part of its own.
+        let least = if limit.value == "mass_kg" { 0. } else { 1e-6 };
+        let same = if model.structure.mesh { value.error } else if value.basis == Basis::Exact { least + 1e-9 * amount.abs() } else { 0. };
         judge(amount, same, value.error, min, max)
     };
     let mut out = said(limit, result, why);

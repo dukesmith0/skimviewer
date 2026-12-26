@@ -350,6 +350,12 @@ class Distances(unittest.TestCase):
                     self.assertGreater(len(run.stdout), len(good.stdout), "both cuts have an answer")
                 else:
                     self.assertIn(b"error:", run.stderr)
+        # Ready-made triangles have no surface that could be cut.
+        mesh = self.dir / "triangles.brep"
+        KnownAnswers.triangles(self, "--exact", mesh)
+        one, two = cut(mesh, "0:0,0,1,5"), cut(mesh, "0:0,0,1,5", "0:1,0,0,2")
+        self.assertEqual((one.returncode, two.returncode), (0, 0), two)
+        self.assertGreater(len(two.stdout), len(one.stdout), "both cuts have an answer")
         broken = self.dir / "broken.brep"
         broken.write_bytes(block.read_bytes()[:500])
         for file in (self.dir / "missing.brep", broken, MODELS / "block.step"):

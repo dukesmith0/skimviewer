@@ -56,6 +56,8 @@ gp_Pln plane_of(const wchar_t* text) {
 
 // The curves where a plane cuts a body.
 ShapeMap cut(const TopoDS_Shape& body, const gp_Pln& plane) {
+  for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next())
+    if (triangles_only(TopoDS::Face(it.Current()))) throw std::runtime_error("this body has faces that are only triangles"); // Open CASCADE would crash
   BRepAlgoAPI_Section section(body, plane, false);
   section.Approximation(true);
   section.SetRunParallel(true);

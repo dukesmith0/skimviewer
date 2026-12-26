@@ -11,13 +11,27 @@
 
 - **Opens** `.step`, `.stp` and `.stl`, shows parts while the rest still loads, and opens them in a fifth of a second the next time
 - **Measures** on the exact geometry: lengths, radii, areas, distances, angles. Every number says how far to trust it
+- **Weighs parts:** the volume of the selected body, and its mass if the file states a density. If there is no volume, it says why
 - **Writes sizes on the model:** the length of an edge, both sides of a rectangular face, the diameter of a hole
 - **Cuts** along any plane, with every part filled and hatched, or shows only the cut
 - **Keeps many files open** in tabs, each with its own view. Or goes through a folder one file at a time: Preferences, Library
 - **Says what it cannot show.** Faces that fail to convert are counted and listed, never left out quietly
 - **Shows small pictures of models in Explorer,** if you switch that on
 - **Exports** STL and PNG
-- **Works offline.** It makes no network connection of any kind
+- **Works offline.** Your models never leave your PC. Only if you switch on "Automatically check for updates" in Preferences, or click "Check for updates", does it ask GitHub whether there is a new version. A new version is only downloaded if you click "Update". GitHub then sees your IP address, as every website does, and nothing about you or your files
+
+## How fast it is
+
+The same files on the same laptop, 10 runs each, all programs timed from the outside by the same script.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/time-dark.svg"><img alt="Seconds until the model is on screen, for five files, with SkimViewer, F3D, Foxtrot and Papa's Best STL Viewer. The numbers are in docs/BENCHMARKS.md" src="assets/benchmarks/time-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/memory-dark.svg"><img alt="Memory with the model open, for the same files and programs" src="assets/benchmarks/memory-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/processor-dark.svg"><img alt="Processor time to open the model, for the same files and programs" src="assets/benchmarks/processor-light.svg"></picture>
+
+- **Quiet when nothing happens:** SkimViewer uses no processor time then, and neither do Foxtrot and Papa's viewer. F3D keeps drawing, with a third to half of a core
+- **Not first everywhere:** Foxtrot opens many different parts faster the first time, but leaves out faces on some models. Papa's viewer needs less memory for a large STL file
 
 [Benchmarks](docs/BENCHMARKS.md) has all measurements, how they were made, what SkimViewer cannot do, and how it compares with other programs.
 
@@ -36,7 +50,7 @@ One page asks what you want. All of it can be changed later in SkimViewer, under
 | The command `skimview` for terminals and scripts | On. A terminal that is already open has to be started again to know it |
 | Shortcut on the desktop | Off |
 
-**Update:** close SkimViewer and start the newer installer. **Remove:** Windows Settings, Apps, Installed apps, SkimViewer.
+**Update:** click "Check for updates" under Help, then "Update". SkimViewer closes for up to a minute, and opens again with your files. The newer installer does the same. **Remove:** Windows Settings, Apps, Installed apps, SkimViewer.
 
 | Other downloads | For |
 |---|---|
@@ -100,7 +114,7 @@ skimview export  bracket.step -o bracket.stl
 
 ## For AI assistants
 
-`skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow and writes nothing. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
+`skimview mcp` is an [MCP](https://modelcontextprotocol.io) server over standard input and output. It reads only from the folders you allow, and changes none of your files. Like the app, it keeps a converted copy of each STEP file in SkimViewer's cache on your PC: at most 2 GB, and Preferences can clear it. [skimviewer-ai](https://github.com/dukesmith0/skimviewer-ai) connects it to Claude Code, Codex and others, or teaches them the command line instead.
 
 ## Future ideas
 

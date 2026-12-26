@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="700" viewBox="0 0 760 700" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img">
+<title>Processor time to open the model</title>
+<rect width="760" height="700" rx="8" fill="#ffffff"/>
+<text x="16" y="28" font-size="16" fill="#191919" font-weight="600">Processor time to open the model</text>
+<text x="16" y="48" font-size="12" fill="#666666">Seconds of work on all cores together. Less is better</text>
+<text x="16" y="83" font-size="12" fill="#191919" font-weight="600">STEP, one part, 0.1 MB</text>
+<path d="M210 94V186" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="108" font-size="12" fill="#191919">SkimViewer, first time</text>
+<path d="M210 97h64.4a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-64.4z" fill="#257de0"/>
+<text x="285.4" y="108" font-size="12" fill="#191919" font-weight="600">0.31 s</text>
+<text x="16" y="132" font-size="12" fill="#191919">SkimViewer, opened before</text>
+<path d="M210 121h33.5a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-33.5z" fill="#257de0"/>
+<text x="254.5" y="132" font-size="12" fill="#191919" font-weight="600">0.17 s</text>
+<text x="16" y="156" font-size="12" fill="#666666">F3D 4.0.1</text>
+<path d="M210 145h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#a6a6a6"/>
+<text x="647.0" y="156" font-size="12" fill="#191919">1.95 s</text>
+<text x="16" y="180" font-size="12" fill="#666666">Foxtrot</text>
+<path d="M210 169h95.2a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-95.2z" fill="#a6a6a6"/>
+<text x="316.2" y="180" font-size="12" fill="#191919">0.45 s</text>
+<text x="16" y="209" font-size="12" fill="#191919" font-weight="600">STEP, assembly of 18 parts, 0.4 MB</text>
+<path d="M210 220V312" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="234" font-size="12" fill="#191919">SkimViewer, first time</text>
+<path d="M210 223h92.7a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-92.7z" fill="#257de0"/>
+<text x="313.7" y="234" font-size="12" fill="#191919" font-weight="600">0.47 s</text>
+<text x="16" y="258" font-size="12" fill="#191919">SkimViewer, opened before</text>
+<path d="M210 247h24.8a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-24.8z" fill="#257de0"/>
+<text x="245.8" y="258" font-size="12" fill="#191919" font-weight="600">0.14 s</text>
+<text x="16" y="282" font-size="12" fill="#666666">F3D 4.0.1</text>
+<path d="M210 271h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#a6a6a6"/>
+<text x="647.0" y="282" font-size="12" fill="#191919">2.09 s</text>
+<text x="16" y="306" font-size="12" fill="#666666">Foxtrot</text>
+<path d="M210 295h92.7a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-92.7z" fill="#a6a6a6"/>
+<text x="313.7" y="306" font-size="12" fill="#191919">0.47 s</text>
+<text x="16" y="335" font-size="12" fill="#191919" font-weight="600">STEP, assembly of 1,000 different parts, 24 MB</text>
+<path d="M210 346V438" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="360" font-size="12" fill="#191919">SkimViewer, first time</text>
+<path d="M210 349h251.6a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-251.6z" fill="#257de0"/>
+<text x="472.6" y="360" font-size="12" fill="#191919" font-weight="600">12 s</text>
+<text x="16" y="384" font-size="12" fill="#191919">SkimViewer, opened before</text>
+<path d="M210 373h0.9a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-0.9z" fill="#257de0"/>
+<text x="221.9" y="384" font-size="12" fill="#191919" font-weight="600">0.23 s</text>
+<text x="16" y="408" font-size="12" fill="#666666">F3D 4.0.1</text>
+<path d="M210 397h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#a6a6a6"/>
+<text x="647.0" y="408" font-size="12" fill="#191919">20 s</text>
+<text x="16" y="432" font-size="12" fill="#666666">Foxtrot</text>
+<path d="M210 421h45.1a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-45.1z" fill="#a6a6a6"/>
+<text x="266.1" y="432" font-size="12" fill="#191919">2.30 s</text>
+<text x="16" y="461" font-size="12" fill="#191919" font-weight="600">STL, 226,000 triangles</text>
+<path d="M210 472V564" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="486" font-size="12" fill="#191919">SkimViewer, first time</text>
+<path d="M210 475h55.5a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-55.5z" fill="#257de0"/>
+<text x="276.5" y="486" font-size="12" fill="#191919" font-weight="600">0.27 s</text>
+<text x="16" y="510" font-size="12" fill="#191919">SkimViewer, opened before</text>
+<path d="M210 499h46.7a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-46.7z" fill="#257de0"/>
+<text x="267.7" y="510" font-size="12" fill="#191919" font-weight="600">0.23 s</text>
+<text x="16" y="534" font-size="12" fill="#666666">F3D 4.0.1</text>
+<path d="M210 523h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#a6a6a6"/>
+<text x="647.0" y="534" font-size="12" fill="#191919">1.95 s</text>
+<text x="16" y="558" font-size="12" fill="#666666">Papa&#x27;s Best STL Viewer</text>
+<path d="M210 547h86.4a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-86.4z" fill="#a6a6a6"/>
+<text x="307.4" y="558" font-size="12" fill="#191919">0.41 s</text>
+<text x="16" y="587" font-size="12" fill="#191919" font-weight="600">STL, 950,000 triangles</text>
+<path d="M210 598V690" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="612" font-size="12" fill="#191919">SkimViewer, first time</text>
+<path d="M210 601h97.6a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-97.6z" fill="#257de0"/>
+<text x="318.6" y="612" font-size="12" fill="#191919" font-weight="600">0.52 s</text>
+<text x="16" y="636" font-size="12" fill="#191919">SkimViewer, opened before</text>
+<path d="M210 625h99.6a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-99.6z" fill="#257de0"/>
+<text x="320.6" y="636" font-size="12" fill="#191919" font-weight="600">0.53 s</text>
+<text x="16" y="660" font-size="12" fill="#666666">F3D 4.0.1</text>
+<path d="M210 649h426.0a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-426.0z" fill="#a6a6a6"/>
+<text x="647.0" y="660" font-size="12" fill="#191919">2.20 s</text>
+<text x="16" y="684" font-size="12" fill="#666666">Papa&#x27;s Best STL Viewer</text>
+<path d="M210 673h76.1a4.0 4.0 0 0 1 4.0 4.0v6.0a4.0 4.0 0 0 1 -4.0 4.0h-76.1z" fill="#a6a6a6"/>
+<text x="297.1" y="684" font-size="12" fill="#191919">0.41 s</text>
+</svg>

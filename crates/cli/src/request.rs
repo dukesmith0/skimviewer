@@ -26,7 +26,7 @@ pub struct Inspect {
     /// What the numbers in an STL file mean: mm, cm, m or in. Only if you know. Lengths are in mm then, and otherwise in the file's own units
     #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
     pub units: Option<String>,
-    /// List one group in full: parts, bodies, features, radii or file
+    /// List one group in full: parts, bodies, features, radii, file or metadata
     #[arg(long, value_name = "GROUP", value_parser = GROUPS)]
     pub expand: Option<String>,
     /// Entries of the list. The default is 20, and an assistant gets at most 100

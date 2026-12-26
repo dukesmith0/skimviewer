@@ -19,7 +19,7 @@ Decided by the owner on 2026-12-24. Two repositories, and three things to instal
 | Repository | Holds | Installed with |
 |---|---|---|
 | `skimviewer` | Everything that runs: app, thumbnails, CLI with the MCP server in it, core, kernel, installer. One version number | One installer, later also winget. Or the portable zip |
-| `skimviewer-ai` | Only text: the MCP plugin and the CLI skill, as two separate plugins for Claude Code and Codex, the settings for other assistants, and the 20 questions | Commands in a terminal. Mostly an assistant will run them, so its README is written for one as well |
+| `skimviewer-ai` | Only text: the MCP plugin and the CLI skill, as two separate plugins for Claude Code and Codex, the settings for other assistants, and the questions that test them | Commands in a terminal. Mostly an assistant will run them, so its README is written for one as well |
 
 - **The installer is only about the viewer.** It never mentions AI. The command `skimview` is one of its checkboxes, ticked, because it does no harm to whoever never uses it
 - **The MCP plugin and the skill do not need each other,** and people take one of them. Both need SkimViewer, which does the work. They are offered as equals, the MCP server first: `docs/BENCHMARKS.md` compares them. One difference matters: the MCP server reads only the folders that were allowed, the command whatever the shell can
@@ -42,7 +42,7 @@ The targets stand beside what was measured, in the first table of `docs/BENCHMAR
 
 ### Not in version 1
 
-PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux, auto-update.
+PMI/tolerances, exploded view, controlling the open app window from MCP, editing, merging several files, STL to STEP conversion, macOS/Linux.
 
 What may come after it is at the end of section 11.
 
@@ -132,16 +132,20 @@ The rules are the owner's.
 - A crash or timeout shows a readable error and leaves the window usable.
 - Treat every input file as untrusted. Validate all sizes and offsets read from the kernel and the cache.
 
-### No network, ever
+### No network, with one exception
 
 Everything runs locally. This is a hard requirement, not a preference.
 
-- No telemetry, update checks, crash uploads, online help, web fonts or web views
+- **The exception, which people allow themselves** (the owner, 2026-12-25): `skimview-update.exe`. Everything is offline until somebody switches on "Automatically check for updates", which is off at first, or clicks "Check for updates". Then it asks GitHub for the number of the newest version, at each start or at that click. GitHub sees the IP address, as every website does, but gets no cookies and no sign-in. The app takes three numbers and a few fixed words from it, and nothing else. All other programs have no network code. `tools/network_check.py` proves that, and that nothing starts this one while the checkbox is off
+- **Updates are installed from inside the app** (the owner, 2026-12-25). The prompt offers "Update", "Later" and "Don't ask again", which switches the checkbox off. Only "Update" downloads something: the same kind of installer as before, and the list of SHA-256, from the release of this repository and nowhere else. SkimViewer closes, the installer asks nothing, and SkimViewer opens again with the same files. It never goes back to an older version. If it fails, the old version stays or comes back, and SkimViewer says why. While it installs, every program of ours that somebody starts ends at once, because the installer cannot replace one that runs. A portable copy opens the releases page instead
+- **What the SHA-256 does not do:** it finds a damaged download, and proves nothing about who made it. Whoever can change a release on GitHub can change the list too. Only a signature closes that gap, see section 10. Windows' SmartScreen says nothing here either: it looks at files that a browser marked as downloaded, and nothing marks this one
+- It only understands tags such as `v0.2.0`, with three numbers, on a published release that is not a prerelease. If the repository or the account is renamed, all older versions hear of nothing new any more: they refuse the new address on purpose
+- No telemetry, crash uploads, online help, web fonts or web views
 - MCP uses stdio only. Never add an HTTP or socket transport
 - Our processes talk over anonymous pipes. Do not open sockets, not even on localhost
 - No networking crates in the shipped dependency tree. Turn off default features that pull them in, and use `cargo deny` to ban them (reqwest, hyper, ureq, curl, native-tls, rustls, tungstenite and similar)
 - A test runs load, render, measure, MCP and app start-up, and fails if any of our processes owns a TCP or UDP endpoint
-- One exception: files the user opens from a network drive, because Windows treats them as ordinary files
+- Files the user opens from a network drive are read over the network, because Windows treats them as ordinary files
 
 Development needs the network to fetch dependencies and push to GitHub. Commit `Cargo.lock`. After the first fetch, builds and all tests must pass with `--offline`.
 
@@ -182,7 +186,7 @@ Quiet and minimal, light and dark.
 
 ### Menus
 
-From an audit that the owner asked for on 2026-12-24. All of it is built, except the switches for Windows, which come in Step 7. An icon at the end of the bar hides the sidebar.
+From an audit that the owner asked for on 2026-12-24. All of it is built. An icon at the end of the bar hides the sidebar.
 
 | File | |
 |---|---|
@@ -203,7 +207,8 @@ From an audit that the owner asked for on 2026-12-24. All of it is built, except
 | Show them in the view | Off (the owner, 2026-12-24). At the top left of the 3D view: those of the last movement, because nothing is drawn while nothing changes |
 | Copy picture: Only the model, or With the background | A PNG as large as the 3D view. Only the model: nothing behind it, and transparent there. With the background: also its color and the floor grid (the owner, 2026-12-24) |
 | Find edges and holes in STL files | Off. Only here, because it is about speed and not about looks |
-| Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | Step 7. The same switches as in the installer, see section 10 |
+| Pictures of models in Explorer; `skimview` in every terminal; make SkimViewer the default for `.step`, `.stp`, `.stl` | The same switches as in the installer, see section 10 |
+| Automatically check for updates; Check for updates | The checkbox is off at first, and then everything is offline. With it on, SkimViewer checks at each start (the owner, 2026-12-25) |
 | Cache: size, clear | |
 
 What is in Display is not repeated in Preferences. "Always start like this" and "Start with the defaults" are at the end of Display, below what they refer to.
@@ -212,10 +217,11 @@ What is in Display is not repeated in Preferences. "Always start like this" and 
 |---|---|
 | Mouse and keyboard `F1` | The same list as in the README. A test compares the two |
 | Connect an AI assistant… | One sentence to give to the assistant, with a Copy button: "Set up SkimViewer for me, following github.com/dukesmith0/skimviewer-ai" |
+| Check for updates | Works with the switch off as well, and says so if there is nothing newer or GitHub does not answer |
 | Licenses | **Required.** OCCT and LibRaw are LGPL, so people must be able to find the notices |
-| About SkimViewer | Logo and version. The project's address is text to copy, because the app never goes online |
+| About SkimViewer | Logo and version. The project's address is text to copy, because the app itself never goes online |
 
-**Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), Print (Copy picture and Export PNG do it), and Check for updates (no network, ever).
+**Left out on purpose:** Save, Undo and Edit (a viewer never changes the file), and Print (Copy picture and Export PNG do it).
 
 **Idea, not planned:** a search field above the body list. `RC_Buggy` has 211 bodies.
 
@@ -408,8 +414,9 @@ A command and its tool call the same function (`crates/cli/src/desk.rs`) and ret
 - Worked out once for each unique body, and kept in the cache. The placement in the assembly is applied afterward
 - Mass only with a density from the caller, or a material with a density in the file. The reply says which one was used. Never guess a material
 - A body with failed faces, or one that is not closed, has no volume. The reply says why
+- The app shows volume and mass of the selected body with the same code, so with the same numbers. It works them out when a body is first selected, once for each opened file, while everything else goes on. The mass is in kg also when lengths are in inches, and without a density there is no line for it. The density is in the list below it
 - STL: only if the mesh is closed and all its triangles face the same way, and marked as approximate. Otherwise only the area, with the reason
-- **Nobody tries to repair a mesh or to guess its inside** (the owner, 2026-12-24). Many STL files, such as those of a blue light scan, miss faces. What is inside is then not defined, and finding out would be slow. No gap is filled. The answer is "not available", with the reason, for the volume and for the area of a cut
+- **Nobody tries to repair a mesh or to guess its inside** (the owner, 2026-12-24). Many STL files, such as those of a blue light scan, miss faces. What is inside is then not defined, and finding out would be slow. No gap is filled. The answer is "not available", with the reason, for the volume and for the area of a cut. The volume of an STL may also be wrong in some cases, such as pieces that overlap (the owner, 2026-12-25): often it is no solid object, and this program does not have to estimate one
 
 **`render`** has a full camera: the standard views, any angle, zoom, and `fit`, which fills the picture with one body or face. The reply holds the camera settings, and passing them back gives the same picture. Transparent, hide, isolate and highlight work as in the app.
 
@@ -447,11 +454,11 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 | `SkimViewer.msi` | The same program for whoever needs an MSI, such as companies that install it on many PCs (the owner, 2026-12-24) |
 | `SkimViewer-portable.zip` | PCs where nothing may be installed |
 
-The app is 7 MB, `skimview` 6 MB, the thumbnails 1 MB and the kernel 49 MB. `SkimViewer.mcpb` for Claude Desktop belongs to `skimviewer-ai`.
+The app is 7 MB, `skimview` 6 MB, the thumbnails 1 MB and the kernel 49 MB.
 
 ### The installer
 
-One page with choices, then a progress bar, then the end. It copies everything, because the app never goes online and could not fetch a missing part later. An option only decides what is registered with Windows. Install with nothing changed gives a working viewer (the owner, 2026-12-24).
+One page with choices, then a progress bar, then the end. It copies everything, because the app itself never goes online and could not fetch a missing part later. An option only decides what is registered with Windows. Install with nothing changed gives a working viewer (the owner, 2026-12-24).
 
 | Page | What is on it |
 |---|---|
@@ -464,7 +471,7 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 - **Default program:** ProgIDs and Registered Applications capabilities for the three types. Where no program was chosen, the tick registers SkimViewer. Where one was, Windows lets only the user change it: open SkimViewer's page in the Default Apps settings (`ms-settings:defaultapps?registeredAppUser=SkimViewer`) and say what to click. Never get around that
 - **The command:** only the user's own PATH, and the uninstaller removes it
 - **One piece of code registers and unregisters,** in `skimviewer.exe`. The installer, the uninstaller, the portable version and Preferences call it. Inno Setup only copies files and asks
-- **Update:** the same installer over the old version. It asks to close SkimViewer, and assistants that are connected to it, before it changes anything. The page shows what is switched on now
+- **Update:** from inside the app, see section 3, or the newer installer over the old version. That one asks to close SkimViewer, and assistants that are connected to it, before it changes anything. The page shows what is switched on now
 - **Uninstall:** in Windows Settings under Apps. One question: delete the cache and the settings too? Preset: no
 - **The `.exe` and the `.msi` install the same files into the same place,** with the same choices. One preset differs: at a first installation the `.msi` ticks no file type. It only sees the registry, and on the owner's PC it would have taken `.step` from SolidWorks. Whoever has one and starts the other must not end up with two entries under Apps, or with one that removes the files of the other
 - **How they stay apart:** each installer says so and stops if SkimViewer came from the other one
@@ -472,14 +479,15 @@ One page with choices, then a progress bar, then the end. It copies everything, 
 - **Portable:** the same switches under Preferences. They only show what points to this very folder. After the folder was moved they are off, and one click registers the new place
 - **Licenses:** the app is MIT. OCCT is LGPL-2.1: separate DLLs beside the kernel program. `THIRD_PARTY_NOTICES.txt` in the installed folder has every license and says where the source is, also mimalloc's MIT text
 
-**Only the owner can decide:**
+**Decided by the owner on 2026-12-25, except for publishing:**
 
-| Question | Suggestion |
+| Question | Answer |
 |---|---|
-| Sign the installer? About 10 dollars a month. Without it, Windows warns at the first start | Not for the first release |
-| Publish the release. The repositories are public since 2026-12-24 | After trying the draft |
-| Builds and tests on GitHub: every push builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | After the first release, which is made by hand |
-| winget, so that `winget install` works | Later. It needs a public release |
+| Sign the installer? Without it, Windows warns at the first start | Later, through the free program for open source (SignPath Foundation) |
+| Publish the release. The repositories are public since 2026-12-24 | Open. After trying the draft |
+| Builds and tests on GitHub: every push builds and tests, a version tag makes the installers and a draft release. Speed, the owner's CAD files and looks stay on the owner's PC | Yes, now |
+| winget, so that `winget install` works | Yes, later. It needs a public release |
+| The two installers | Neither has to replace the other. They must not install twice or damage files, so each one stops if the other is installed |
 
 ### Explorer thumbnails (optional add-on)
 
@@ -501,11 +509,16 @@ For development, conda-forge has a prebuilt Windows `occt` 8.0.2 package (`novtk
 
 The finished steps are in `docs/HANDOFF.md`, and their plans in `docs/superpowers/plans`.
 
-**Step 7. Installer, file types, README, GitHub release build**, as described in section 10. The release stays a draft.
+**Step 8** (the owner, 2026-12-25), in this order:
 
-- Build, install, then check the title bar, taskbar and file icons in Explorer at 100% and 150% scaling. If Explorer shows an old icon, clear its cache before assuming the files are bad
+1. Volume and mass of the selected body in the app. Mass only with a density that is in the file
+2. The prompt for a new version: see section 3
+3. GitHub builds and tests every push. Installers for a release are made from nothing but the sources: no cache, and nothing from the Python index. They carry GitHub's attestation: `gh attestation verify FILE --repo dukesmith0/skimviewer`
+4. The comparison below together with new timings of our own, and graphs in both READMEs. Last, so that they show the program that is released
 
-**After Step 7. Comparison with other programs**, asked for by the owner, who wants our own work finished first. F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture and by the picture itself, Ottogeo by right answers, tokens and time.
+A Ponytail audit by an agent runs at the start of this step, and once more right before the release is published. Every subagent's work is reviewed before it is merged.
+
+**Comparison with other programs.** F3D, Foxtrot and Papa's Best STL Viewer by the time until the finished picture, memory, processor use and the picture itself. For AI: the AI alone, with a picture, and with SkimViewer, by right answers, seconds and tokens. The owner approved 150 sessions on their plan (10 questions, 3 ways, 5 times), after the merge. Ottogeo is left out for now (2026-12-25); its results of 2026-12-24 stay in `docs/BENCHMARKS.md`.
 Done when: `docs/BENCHMARKS.md` shows where we are better, where another program is better, and our limitations. Only measured claims.
 
 ### Future ideas
@@ -517,9 +530,7 @@ The comparison is the last planned step. Everything here comes after it, in no f
 - **Linux and macOS.** Reading, measuring and the kernel are ordinary Rust and C++. Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **PMI:** the tolerances, datums and notes that belong to the geometry of a STEP file, in the app, the CLI and over MCP. Notes on how Ottogeo reads them are in `docs/OTTOGEO-REPORT.md`
 - **`.obj` and `.3mf` files**
-- **Say when a new version is published** (the owner, 2026-12-25). A prompt with Download, Later and "Don't ask again", Help > "Check for updates", and a switch in Preferences. It asks for permission the first time. Only a small program of its own goes online, asks GitHub for the newest version number at most once a day, and sends nothing about the person or the files. App, CLI, MCP server and kernel stay without any network, and the tests go on proving it. "Download" opens the page: nothing installs itself while the installer is unsigned. This is the one exception to "No network, ever" in section 3, so that part, the README and `just test-safety` change with it. Whoever has a version without it never hears of the next one, so it is best done before the first release is published
-- **The `.exe` removes an `.msi` version by itself and goes on,** instead of asking for that. The other direction is harder, because an MSI cannot wait for another uninstaller
-- **winget, a signed installer, builds on GitHub:** see the questions in section 10
+- **winget and a signed installer:** see the table in section 10
 
 ## 12. Testing
 
@@ -596,7 +607,7 @@ Written first, and in the fast tier unless it says otherwise.
 - `check` with a failed face in the body, with a value that is only fitted and close to the limit, and with an STL whose unit nobody has given: never `pass`
 - Background: features on the speed and correctness files. Look at every kind of feature in pictures, and record the counts after the first review
 
-**Is a tool worth having?** After each tool, a background test asks 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results are in `docs/BENCHMARKS.md`.
+**Is a tool worth having?** After each tool in Step 6a, a background test asked 20 questions with known answers in three ways: with our tool, with [Ottogeo](https://github.com/mattmohandiss/cad-mcp-server), and with one 512 px image. It records accuracy, tokens and time. Three of the questions cannot be answered from the file, and the right reply to them is "not available". A feature stays only if it is more accurate than the image, or as accurate with fewer tokens. The results are in `docs/BENCHMARKS.md`.
 
 ### Other tests
 
@@ -657,7 +668,7 @@ What is not said above. The first table is the owner's, the others were decided 
 | Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved in another program has to come back first. Nothing runs while the window is idle, and a slow network drive does not stop it |
 | Reference pictures of the tests keep a white background | They were compared with other programs' pictures. The new default has a test of its own |
 | Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of all text and buttons, not of the model | egui brings it along, and it helps whoever finds 13 point text too small. It is not remembered |
-| Screen readers are not supported | It needs another library (`accesskit_winit`). Names and roles are there already |
+| Screen readers are not supported | The owner does not need them (2026-12-25). It would take another library (`accesskit_winit`). Names and roles are there already |
 | Images are 512 px by default in the CLI too, and not only over MCP. MCP allows up to 2048 px, the CLI 8192 as before | Both have to give the same answer to the same request. A person at the command line may want a large picture |
 
 ### Measuring

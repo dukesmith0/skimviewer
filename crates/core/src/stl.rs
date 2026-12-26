@@ -167,7 +167,10 @@ fn read_text(file: &[u8]) -> Result<Option<Mesh>, String> {
             *n += 1;
         } else if is("endfacet") {
             match have.take() {
-                Some(3) => mesh.add(corners),
+                Some(3) => {
+                    mesh.corners.try_reserve(3).map_err(|_| NO_ROOM)?;
+                    mesh.add(corners);
+                }
                 Some(n) => return Err(format!("line {}: a triangle has {n} corners instead of 3", line(at))),
                 None => {}
             }
@@ -269,10 +272,16 @@ fn points(corners: &[[f32; 3]]) -> Result<(Vec<u32>, usize), &'static str> {
     Ok((numbers, count))
 }
 
-/// The same triangles with their edges, and what is wrong with them.
-pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
+/// Of each triangle, one after the other.
+pub(crate) fn corners(raw: &Geometry) -> Result<Vec<[f32; 3]>, &'static str> {
     let mut corners = room(raw.indices().len())?;
     corners.extend(raw.indices().iter().map(|&i| raw.positions()[i as usize]));
+    Ok(corners)
+}
+
+/// The same triangles with their edges, and what is wrong with them.
+pub fn check(raw: &Geometry) -> Result<(Geometry, Defects), String> {
+    let corners = corners(raw)?;
     let (found, edges) = defects(&corners)?;
     Ok((body(&corners, &edges, Some(raw))?, found))
 }
@@ -411,6 +420,7 @@ pub fn defects(corners: &[[f32; 3]]) -> Result<(Defects, Vec<Line>), String> {
                 let corner = (0..3).map(|i| triangle as usize * 3 + i).find(|&i| u64::from(numbers[i]) == point);
                 corners[corner.expect("a side ends at corners of its triangle")]
             });
+            edges.try_reserve(1).map_err(|_| NO_ROOM)?;
             edges.push(ends);
         }
     }

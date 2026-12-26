@@ -35,23 +35,31 @@ The tools are not on the PATH. In Git Bash:
 | `just accept` | Saves the pictures as references. Only after looking at every one | 2 s |
 | `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format | 30 s |
 | `just test-safety` | Crashes, hangs, memory limits, damaged files, no network, licenses | 1 to 2 minutes |
+| `just test-stl` | The 12 real STL files: every fact in `expected.json`, and drawing them. Only on the owner's PC | 3 s, and a build |
 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | Lint. Must be clean | 10 s |
 | `python benchmarks/correctness_check.py` | All NIST and speed files against reviewed values. Needs the release build | 1 minute |
 | `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same result to the byte, on all files? Before a change that must not change anything | 30 s |
 | `python ../skimviewerai/tests/connect.py EXE` | Do the plugins still fit this `skimview`? After a change to a command, an option or the MCP server | seconds |
-| `python ../skimviewerai/tests/questions.py EXE --ottogeo FOLDER` | 20 questions with known answers to an AI for each MCP tool. After a change to what a tool answers. Uses the plan of whoever is signed in | 8 minutes |
+| `python ../skimviewerai/tests/questions.py NEW.exe [OLD.exe] --nist benchmarks/correctness/NIST-PMI-STEP-Files` | 10 questions to an AI, 5 times: alone, with a picture, with SkimViewer. After a change to what a tool answers. Uses the plan of whoever is signed in, so ask first | 40 minutes for all 150 sessions |
 | `just setup-dist` | One-time: Inno Setup and WiX, which make the installers (needs network) | |
 | `just dist` | What people download, in `target/dist`: both installers, the portable zip and their SHA-256 | 1 minute, and what `just build` takes |
-| `python tools/install_check.py SETUP.exe PACKAGE.msi OLDER.exe`, and once more with the `.msi` first | Installs, updates and removes SkimViewer for the signed-in user, and compares registry, PATH and folders before and after. Not while it is installed. After a change to an installer or to `registration.rs` | 1 minute |
+| `python tools/install_check.py SETUP.exe PACKAGE.msi OLDER.exe`, and once more with the `.msi` first | Installs, updates and removes SkimViewer for the signed-in user, and compares registry, PATH and folders before and after. Not while it is installed. Also the update from inside the app. After a change to an installer, `registration.rs` or `crates/update` | 1 minute |
+| `cargo test --offline --workspace --bin skimview-update -- --ignored` | Asks GitHub for a real release of another project and downloads it. Needs the network | 2 s |
 | `target\release\skimviewer.exe --register thumbnails` | Explorer shows thumbnails from this folder's release build, for the signed-in user. Without a name, all is off again. Windows keeps the DLL loaded for a while, and then it cannot be rebuilt | |
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/app.py time FILE...` | Start and reopen times of the app, processor use when idle | 20 s a file |
 | `python benchmarks/mcp_time.py FILE...` | MCP render times | 10 s a file |
+| `python benchmarks/answers.py NEW.exe [OLD.exe]` | Length and time of the MCP server's answers to 15 fixed requests, without an AI | 30 s |
+| `python benchmarks/viewers.py OUT_FOLDER RUNS NAME=PROGRAM... -- FILE...` | Other viewers and ours: time to the finished picture, memory, processor time. Opens windows, and nobody may touch the PC | 3 to 6 minutes a file |
+| `python benchmarks/learn.py EXE OUT.json`, then `python benchmarks/charts.py viewers` or `ai` | Tokens of whole files, and the graphs of both READMEs from the saved results. The start of `charts.py` says what goes in | seconds |
+| `python benchmarks/cache_size.py [FILE...]` | How large the cache gets, file by file and at its limit. Needs 2.5 GB on the disk for a moment | 1 to 2 minutes |
 | `python benchmarks/stl_time.py [RUNS] [NAME...]` | Start to first picture and memory for STL files, from the folder in `SKIMVIEW_STL`. `stress` makes one with 9.5 million triangles and deletes it | 1 minute |
 
-- **Before a merge:** `just fixtures`, clippy, the correctness check, `just test-safety`, `just test-visual`, and `just test` last and alone, because its 200 ms limit fails when the PC is busy
+- **Before a merge:** `just fixtures`, clippy, the correctness check, `just test-stl`, `just test-safety`, `just test-visual`, and `just test` last and alone, because its 200 ms limit fails when the PC is busy
 - **Run every test, build, timing and multi-line command in the background,** also the fast ones
-- **Nothing else may run during a timing.** Whoever times or builds takes `benchmarks/results/.lock` first. `bench.py` does it by itself, everything else through `python benchmarks/results/tools/locked.py LOCKFILE PROGRAM ARGS...`, which stops a program after 20 minutes (`LOCK_LIMIT`, in seconds)
+- **Nothing else may run during a timing, and the charger must be plugged in.** Whoever times or builds takes `benchmarks/results/.lock` first. `bench.py` does it by itself, everything else through `python benchmarks/results/tools/locked.py LOCKFILE PROGRAM ARGS...`, which stops a program after 20 minutes (`LOCK_LIMIT`, in seconds)
+- **GitHub runs `.github/workflows/build.yml` on every push:** lint, all tests that need no file of the owner, the installers, and installing, updating and removing them. Not the clock of `just test`, and no timings. A tag `v*` with the version of `Cargo.toml` makes a draft release. Only the owner publishes it
+- **Never run `install_check.py --throwaway` on a PC that somebody uses.** It can restart it, or leave an entry that only an administrator can remove
 - After the first fetch, everything must build and test with `--offline`
 - `SKIMVIEW_CACHE` moves the cache, `SKIMVIEW_SOFTWARE=1` draws without the graphics card
 
@@ -67,7 +75,7 @@ The tools are not on the PATH. In Git Bash:
 - Add no dependency without a one-line reason in the commit message
 - If a target cannot be met, say so with numbers. Do not lower it quietly
 - Never loosen a test, budget or reference image to get a pass. Faster with missing faces is a failure
-- No network connections of any kind in shipped code, not even localhost. MCP is stdio only
+- No network connections in shipped code, not even localhost, except in `crates/update`. MCP is stdio only
 - At most seven MCP tools: inspect, find, measure, section, check, render, diff. Each has a CLI command
   that calls the same code and returns the same JSON
 - Quality before speed: drop an experiment that loses a face, moves an ID or changes a measured value, or that makes

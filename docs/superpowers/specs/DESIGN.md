@@ -476,7 +476,7 @@ For `.stl`, `.step` and `.stp` (O). Reference: [Papa's Best STL Thumbnails](http
 Nothing here is started before the owner says so. The order is not fixed (O).
 
 - **After 0.1.1** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice
-- **The MCP server in `skimviewer-ai`** (O), so that `skimviewer` holds only the app and the CLI. This would replace "The MCP server stays inside `skimview`" in section 1. To decide first: who builds and installs it, how it keeps a model in memory between two questions, and how it gives the same answers as the CLI, with which it now shares `desk.rs` and `request.rs`
+- **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository. This replaces "The MCP server stays inside `skimview`" in section 1. Still open is how: who builds and installs it, how it keeps a model in memory between two questions, how it gives the same answers as the CLI, with which it now shares `desk.rs` and `request.rs`, and where the guard for allowed folders goes. `skimview mcp` stays until the plugins no longer use it
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
 - **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer

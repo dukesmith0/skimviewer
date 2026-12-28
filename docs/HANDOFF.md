@@ -14,7 +14,7 @@
 
 1. The owner tries the first real update from inside the app, from 0.1.0 to 0.1.1
 2. Two pull requests of Dependabot are open: Rust 1.101.0 (#2) and base64 0.23.1 (#3). GitHub has passed both. The checks before a merge that need the owner's PC come first
-3. The owner decides whether and how the MCP server moves to `skimviewer-ai` (section 11 of `DESIGN.md`)
+3. A plan for moving the MCP server to `skimviewer-ai`, for the owner to approve (section 11 of `DESIGN.md`)
 
 ## Needed from the owner
 

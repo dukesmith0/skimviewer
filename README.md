@@ -1,3 +1,4 @@
+<!-- Here: what people who use SkimViewer need, and how to build it. Not here: numbers without a graph (docs/BENCHMARKS.md), reasons (docs/superpowers/specs/DESIGN.md), connecting an assistant (skimviewer-ai). A test compares the keys with the app's list. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/skimviewer-icons/svg/logo-dark-background.svg">
@@ -11,14 +12,14 @@
 
 - **Opens** `.step`, `.stp` and `.stl`, shows parts while the rest still loads, and opens them in a fifth of a second the next time
 - **Measures** on the exact geometry: lengths, radii, areas, distances, angles. Every number says how far to trust it
-- **Weighs parts:** the volume of the selected body, and its mass if the file states a density. If there is no volume, it says why
+- **Weighs parts:** the volume of the selected body, and its mass if the file states a density. If there is none, it says why
 - **Writes sizes on the model:** the length of an edge, both sides of a rectangular face, the diameter of a hole
 - **Cuts** along any plane, with every part filled and hatched, or shows only the cut
-- **Keeps many files open** in tabs, each with its own view. Or goes through a folder one file at a time: Preferences, Library
+- **Keeps many files open** in tabs, each with its own view, or goes through a folder one file at a time (Preferences, Library)
 - **Says what it cannot show.** Faces that fail to convert are counted and listed, never left out quietly
 - **Shows small pictures of models in Explorer,** if you switch that on
 - **Exports** STL and PNG
-- **Works offline.** Your models never leave your PC. Only if you switch on "Automatically check for updates" in Preferences, or click "Check for updates", does it ask GitHub whether there is a new version. A new version is only downloaded if you click "Update". GitHub then sees your IP address, as every website does, and nothing about you or your files
+- **Works offline.** Your models never leave your PC. Only if you switch on "Automatically check for updates" or click "Check for updates" does it ask GitHub for a new version, and only "Update" downloads it. GitHub then sees your IP address, as every website does, and nothing about you or your files
 
 ## How fast it is
 
@@ -33,7 +34,7 @@ The same files on the same laptop, 10 runs each, all programs timed from the out
 - **Quiet when nothing happens:** SkimViewer uses no processor time then, and neither do Foxtrot and Papa's viewer. F3D keeps drawing, with a third to half of a core
 - **Not first everywhere:** Foxtrot opens many different parts faster the first time, but leaves out faces on some models. Papa's viewer needs less memory for a large STL file
 
-[Benchmarks](docs/BENCHMARKS.md) has all measurements, how they were made, what SkimViewer cannot do, and how it compares with other programs.
+[Benchmarks](docs/BENCHMARKS.md) has all measurements, how they were made, and what SkimViewer cannot do.
 
 ## Install
 
@@ -124,13 +125,9 @@ skimview export  bracket.step -o bracket.stl
 
 See [the questions with the right answers](docs/BENCHMARK-QUESTIONS.md) and [all numbers](docs/BENCHMARKS.md#answers-for-an-ai-alone-with-a-picture-with-skimviewer).
 
-## Future ideas
+## Not there yet
 
-- `.obj` and `.3mf` files. They do not open yet
-- Linux and macOS. Only Windows works today
-- Changing metadata, such as the author or a part's material
-- Your own accent color
-- Tolerances, datums and notes in STEP files (PMI)
+`.obj` and `.3mf` files, Linux and macOS, changing metadata, your own accent color, and tolerances, datums and notes in STEP files (PMI).
 
 ## Build it yourself
 

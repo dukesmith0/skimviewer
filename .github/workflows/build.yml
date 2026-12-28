@@ -154,11 +154,11 @@ jobs:
       matrix:
         include:
           - name: exe
-            files: SkimViewer-setup.exe SkimViewer.msi v0.1.0/SkimViewer-setup.exe
+            files: SkimViewer-setup.exe SkimViewer.msi v0.1.1/SkimViewer-setup.exe
           - name: msi
-            files: SkimViewer.msi SkimViewer-setup.exe v0.1.0/SkimViewer.msi
+            files: SkimViewer.msi SkimViewer-setup.exe v0.1.1/SkimViewer.msi
           - name: msi, risky updates
-            files: SkimViewer.msi SkimViewer-setup.exe v0.1.0/SkimViewer.msi --throwaway
+            files: SkimViewer.msi SkimViewer-setup.exe v0.1.1/SkimViewer.msi --throwaway
     name: install (${{ matrix.name }})
     steps:
       - *checkout
@@ -167,11 +167,11 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.files }}
       - name: What people have, to update from
         run: |
-          mkdir v0.1.0 && cd v0.1.0
-          for file in SkimViewer-setup.exe SkimViewer.msi; do curl -fsSLO --retry 3 "https://github.com/dukesmith0/skimviewer/releases/download/v0.1.0/$file"; done
+          mkdir v0.1.1 && cd v0.1.1
+          for file in SkimViewer-setup.exe SkimViewer.msi; do curl -fsSLO --retry 3 "https://github.com/dukesmith0/skimviewer/releases/download/v0.1.1/$file"; done
           sha256sum --check <<'END'
-          4aba882e7a1a21440bb46abb8adf95adbac3c9f854344729e108784b902c40e5  SkimViewer-setup.exe
-          fe35f29bb7a87d5bb38b6a5be3ce8742180d03852cc709556241d833cda8cd2c  SkimViewer.msi
+          6c233ce69f26cf95afdf804696d445b580a8a089a5e0bffce529df36113fb9dc  SkimViewer-setup.exe
+          3fa1b5aa30ff06d2230a9b7836fcf2c49a84e2f5713f99be30640e1a3842930a  SkimViewer.msi
           END
       - name: As somebody without admin rights
         shell: pwsh

@@ -6,14 +6,13 @@ Where the work is and what comes next, for a session with no other context. `CLA
 |---|---|
 | Folder | `skimviewer\skimviewer` on the owner's PC. Start the session in here |
 | Second repository | `..\skimviewerai`, `skimviewer-ai` on GitHub: the MCP plugin and the CLI skill |
-| Published | v0.1.0 on 2026-12-25, https://github.com/dukesmith0/skimviewer. Both repositories are public |
-| In work | Publishing v0.1.1, safe updates and releases. All of it is on `main` |
+| Published | v0.1.1 on 2026-12-26, https://github.com/dukesmith0/skimviewer. Both repositories are public |
+| In work | Nothing. `main` has the version 0.1.2, which is not released |
 
 ## Next action
 
-1. The tag `v0.1.1` on `main`, made in this folder, because `just publish` compares the draft with it. Then the notes of the draft, which the owner reads. The owner publishes the draft with `just publish 0.1.1 KEY`
-2. The owner tries the first real update, from 0.1.0
-3. The job `install` in `build.yml` updates from 0.1.1 from then on, with the two SHA-256 of its installers
+1. The owner tries the first real update from inside the app, from 0.1.0 to 0.1.1
+2. Two pull requests of Dependabot are open: Rust 1.101.0 (#2) and base64 0.23.1 (#3). GitHub has passed both. The checks before a merge that need the owner's PC come first
 
 On GitHub, `main` only takes commits on which the jobs `test`, `build`, `use` and `install` have passed, in `skimviewer-ai` the job `connect`. So everything goes there through a pull request: see "How a version is made" in section 10 of `DESIGN.md`.
 

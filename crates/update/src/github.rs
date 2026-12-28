@@ -110,6 +110,7 @@ pub fn sum(list: &[u8], file: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::install::{Installer, sha256};
+    use crate::signature::{KEYS, signed_sum};
 
     #[test]
     #[ignore = "asks GitHub, and downloads 40 MB"]
@@ -117,9 +118,9 @@ mod tests {
         let new = newest(REPOSITORY).unwrap().unwrap();
         assert!(new >= [0, 1, 0], "{new:?}");
         let get = |file: &str, most| download(REPOSITORY, new, file, most);
-        let list = get(SUMS, 1 << 16).unwrap();
+        let (list, signature) = (get(SUMS, 1 << 16).unwrap(), get(SIGNATURE, 1 << 10).unwrap());
         for installer in [Installer::Exe, Installer::Msi] {
-            assert_eq!(sha256(&get(installer.file(), LARGEST).unwrap()), sum(&list, installer.file()).unwrap());
+            assert_eq!(sha256(&get(installer.file(), LARGEST).unwrap()), signed_sum(&KEYS, &list, installer.file(), new, &signature).unwrap());
         }
         assert!(get(Installer::Msi.file(), 1 << 20).unwrap_err().contains("larger"));
         assert!(get("there is no such file", 1 << 20).unwrap_err().contains("404"));

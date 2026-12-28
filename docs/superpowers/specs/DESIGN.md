@@ -498,7 +498,7 @@ Decided by the owner on 2026-12-25, for everything after 0.1.1: **`main` is the 
 2. A tag `v0.1.1` on `main` builds the installers again, from nothing but the sources: no cache, nothing from the Python index, every tool with a fixed version. They are tested in other jobs, which cannot change them: all files of NIST, the plugins of `skimviewer-ai`, installing, updating from the published version, removing
 3. The result is a draft, with notes that are written for people and that the owner reads first, and with GitHub's proof of where it was built (`gh attestation verify FILE --repo dukesmith0/skimviewer`)
 4. The owner publishes it with `just publish 0.1.1 KEY`. That checks that the draft comes from the commit that the tag has on the owner's PC, signs it, and checks the signature as the program will. Nothing else publishes. A published release cannot be changed
-5. The job `install` in `build.yml` gets the new version and its two SHA-256, so that it updates from what people have by then
+5. The job `install` in `build.yml` gets the new version and its two SHA-256, so that it updates from what people have by then. `Cargo.toml` gets the next version
 
 Version 0.1.0 was published by hand, and its files came from a build of the branch instead of the tag. That is why there is a command for it now.
 

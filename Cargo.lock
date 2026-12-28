@@ -2104,7 +2104,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skimview"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64",
  "clap",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "skimview-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "skimview-thumbnail"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "skimview-core",
  "windows",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "skimview-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "skimview-core",
  "windows",
@@ -2150,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "skimviewer"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "egui",

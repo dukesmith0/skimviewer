@@ -154,7 +154,7 @@
 - **conda checks the SHA-256 in an explicit list** (`conda list --explicit --sha256`): a wrong last digit stops it with ChecksumMismatchError. A sum of the wrong length is not a test of that
 - **On GitHub a job that is skipped by `if:` counts as passed,** and a workflow that is skipped by a path filter is waited for forever. A check that `main` asks for has to run for every pull request
 - **GitHub lets a pull request use the caches of `main`, but `main` never those of a pull request.** So `main` has to build too
-- **A squash merge on GitHub takes the address of the account as the author,** not the one set here, and refuses the no-reply one in `gh pr merge --author-email` ("Invalid email address"). Check the account setting "Keep my email addresses private" first
+- **A squash merge on GitHub takes the address of the account as the author,** not the one set here. `gh pr merge --author-email` with the no-reply address prevents that, but GitHub refuses it ("Invalid email address") while the account setting "Keep my email addresses private" is off
 
 ## Testing and measuring
 

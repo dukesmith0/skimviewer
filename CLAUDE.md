@@ -85,7 +85,7 @@ GitHub runs `.github/workflows/build.yml` for every pull request, and `main` onl
 
 **Never in git**
 
-- `benchmarks/speed`, `benchmarks/correctness`, `benchmarks/stl`, `benchmarks/results`, or any other CAD file of the owner. All but `results` are read-only
+- `benchmarks/speed`, `benchmarks/correctness`, `benchmarks/stl`, `benchmarks/results`, or any other CAD file of the owner. They have no backup, so copy one before changing it
 - The keys that sign updates. Never ask for them or open them
 
 **Code**
@@ -101,7 +101,8 @@ GitHub runs `.github/workflows/build.yml` for every pull request, and `main` onl
 
 **Quality before speed**
 
-- Never loosen a test, budget or reference image to get a pass. If one is wrong, say why and ask
+- If a change is meant to alter what a test checks, such as a text or a button, change the test with it, also its expected values, and say which and why in the pull request
+- Never loosen a test, budget or reference image only to get a pass. If one is wrong, say why and ask
 - If a target cannot be met, say so with numbers
 - Drop an experiment that loses a face, moves an ID, changes a measured value, or makes answers longer or harder for an AI to read
 - An idea is adopted only if it wins by more than runs differ from each other. Repeat the main claims of an agent's report first

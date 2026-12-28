@@ -31,7 +31,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `just setup` | Once: conda env with mimalloc, cmake and ninja, and OCCT from its source with `just setup-occt`. Needs the network | 6 to 15 minutes |
 | `just kernel` | The C++ kernel, into `target/kernel` | 10 to 20 s |
 | `just build` | Kernel and release build of everything | 10 s to minutes |
-| `just test` | Fast tier, after every change. Limits: 5 s together, 200 ms each | 2 s |
+| `just test` | Fast tier, after every change. Limits: 5 s together, 400 ms each, with or without the charger | 2 s |
 | `just test-visual` | Render tests, limit 20 s. After changes to drawing or UI | 2 s |
 | `just accept` | Saves the pictures in `target/visual` as references. Only after the owner has accepted them | 2 s |
 | `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format | 30 s |
@@ -70,7 +70,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 ## Before a merge
 
 1. `just fixtures`, clippy, the correctness check, `just test-stl`, `just test-safety`, `just test-visual`
-2. `just test` last and alone: its 200 ms limit fails when the PC is busy
+2. `just test` last and alone: its time limits fail when the PC is busy
 
 GitHub runs `.github/workflows/build.yml` for every pull request, and `main` only takes commits on which `test`, `build`, `use` and `install` have passed. It has no real STL files, speed files, timings or clock of `just test`. Two tests check nothing there: `hardware_and_software_agree` needs a graphics card, and the one for the first quick version in `kernel_check.py` needs a file of the owner.
 

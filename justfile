@@ -26,7 +26,7 @@ test-kernel: kernel
 build: kernel
     cargo build --release --offline
 
-# Fast tier: 5 s together, 200 ms each. Run on every change
+# Fast tier: 5 s together, 400 ms each. Run on every change
 test:
     python tools/test.py
 

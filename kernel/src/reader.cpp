@@ -73,6 +73,8 @@
 #include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_ShapeAspect.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
+#include <StepShape_ClosedShell.hxx>
+#include <StepShape_ConnectedFaceSet.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
 #include <StepShape_DimensionalLocation.hxx>
 #include <StepShape_DimensionalSize.hxx>
@@ -81,6 +83,7 @@
 #include <StepShape_FaceBound.hxx>
 #include <StepShape_FaceSurface.hxx>
 #include <StepShape_ManifoldSolidBrep.hxx>
+#include <StepShape_OpenShell.hxx>
 #include <StepShape_OrientedFace.hxx>
 #include <StepShape_ShapeDefinitionRepresentation.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
@@ -139,6 +142,10 @@ template <class T> occ::handle<T> as(const occ::handle<Standard_Transient>& e) {
 
 template <class... T> bool is_any(const occ::handle<Standard_Transient>& e) {
   return (e->IsKind(STANDARD_TYPE(T)) || ...);
+}
+
+template <class... T> bool is_exactly(const occ::handle<Standard_Transient>& e) {
+  return (e->IsInstance(STANDARD_TYPE(T)) || ...);
 }
 
 struct Units {
@@ -790,12 +797,27 @@ private:
     return false;
   }
 
+  // How many faces a shell lists that are not in the file, or are of a type that nobody knows.
+  static int missing_faces(const occ::handle<Standard_Transient>& entity) {
+    if (!is_exactly<StepShape_ClosedShell, StepShape_OpenShell, StepShape_ConnectedFaceSet>(entity)) return 0; // an oriented shell only repeats them
+    const auto shell = as<StepShape_ConnectedFaceSet>(entity);
+    int missing = 0;
+    for (int i = 1; i <= shell->NbCfsFaces(); i++) {
+      const auto face = shell->CfsFacesValue(i);
+      const auto turned = as<StepShape_OrientedFace>(face);
+      missing += face.IsNull() || (!turned.IsNull() && turned->FaceElement().IsNull());
+    }
+    return missing;
+  }
+
   // OCCT leaves out a face or a whole solid that it cannot read, and carries on. Find the body it belongs to.
   void count_lost_faces() {
     bool gave_up = false;
+    std::vector<std::pair<occ::handle<Standard_Transient>, int>> incomplete;
     std::unordered_set<const TopoDS_TShape*> bad;
     for (int i = 1; i <= model_->NbEntities(); i++) {
       gave_up = gave_up || gave_up_on(model_->Value(i));
+      if (const int missing = missing_faces(model_->Value(i))) incomplete.push_back({model_->Value(i), missing});
       if (const auto face = as<StepShape_FaceSurface>(model_->Value(i)); misses_boundary(face))
         if (const TopoDS_Shape shape = shape_of(face); !shape.IsNull()) bad.insert(shape.TShape().get());
     }
@@ -803,11 +825,9 @@ private:
       for (TopExp_Explorer face(body.shape, TopAbs_FACE); !bad.empty() && face.More(); face.Next())
         if (bad.contains(face.Current().TShape().get())) body.bad_faces.insert(face.Current().TShape().get());
 
-    for (int i = 1; i <= model_->NbEntities(); i++) {
-      const occ::handle<Standard_Transient> face = model_->Value(i);
-      if (as<StepVisual_TessellatedFace>(face).IsNull() && (as<StepShape_Face>(face).IsNull() || !as<StepShape_OrientedFace>(face).IsNull())) continue;
-      if (!gave_up && !shape_of(face).IsNull()) continue;
-      std::vector<occ::handle<Standard_Transient>> above{face};
+    // `count` faces that `start` is or lists. If it was read, they are only lost with a solid that was not.
+    const auto lose = [&](const occ::handle<Standard_Transient>& start, int count, bool read) {
+      std::vector<occ::handle<Standard_Transient>> above{start};
       std::unordered_set<Entity> seen;
       int* lost = nullptr;
       for (size_t next = 0; next < above.size() && lost != &out_.lost_faces; next++)
@@ -815,11 +835,18 @@ private:
           if (!as<StepShape_ShapeRepresentation>(it.Value()).IsNull()) lost = &out_.lost_faces; // so it is meant to be seen
           else if (seen.insert(it.Value().get()).second && !as<StepRepr_RepresentationItem>(it.Value()).IsNull()) above.push_back(it.Value());
         }
-      if (!lost || std::any_of(above.begin(), above.end(), [&](const auto& entity) { return has_exact_version(entity); })) continue;
-      if (!shape_of(face).IsNull() && std::none_of(above.begin(), above.end(), [&](const auto& entity) { return gave_up_on(entity); })) continue;
+      if (!lost || std::any_of(above.begin(), above.end(), [&](const auto& entity) { return has_exact_version(entity); })) return;
+      if (read && std::none_of(above.begin(), above.end(), [&](const auto& entity) { return gave_up_on(entity); })) return;
       for (const auto& entity : above)
         if (const auto body = body_of_.find(shape_of(entity).TShape().get()); body != body_of_.end()) lost = &out_.bodies[body->second].lost_faces;
-      ++*lost;
+      *lost += count;
+    };
+    for (const auto& [shell, missing] : incomplete) lose(shell, missing, false);
+    for (int i = 1; i <= model_->NbEntities(); i++) {
+      const occ::handle<Standard_Transient> face = model_->Value(i);
+      if (as<StepVisual_TessellatedFace>(face).IsNull() && (as<StepShape_Face>(face).IsNull() || !as<StepShape_OrientedFace>(face).IsNull())) continue;
+      const bool read = !shape_of(face).IsNull();
+      if (gave_up || !read) lose(face, 1, read);
     }
   }
 

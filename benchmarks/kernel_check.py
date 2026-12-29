@@ -113,7 +113,7 @@ class KnownAnswers(unittest.TestCase):
         self.assertEqual(got["bodies"], 1)
         self.assertGreaterEqual(got["failed_faces"], 1)
 
-    def changed_block(self, *changes, extra="", model="block.step"):
+    def changed_file(self, *changes, extra="", model="block.step"):
         """A model with some of its lines replaced."""
         text = (MODELS / model).read_text()
         for old, new in changes:
@@ -123,7 +123,10 @@ class KnownAnswers(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder)
         file = folder / "changed.step"
         file.write_text(text.replace("ENDSEC;\nEND-ISO", extra + "ENDSEC;\nEND-ISO"))
-        run = bench(file)
+        return file
+
+    def changed_block(self, *changes, **options):
+        run = bench(self.changed_file(*changes, **options))
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
@@ -131,6 +134,42 @@ class KnownAnswers(unittest.TestCase):
         got = self.changed_block(("#17 = ADVANCED_FACE('',(#18),#32,.F.);", "#17 = ADVANCED_FACE('',(#18),#9000,.F.);"),
                                  extra="#9000 = BOUNDED_SURFACE('');\n")
         self.assertEqual((got["faces"], got["failed_faces"]), (6, 1))
+
+    def test_a_face_that_is_not_in_the_file_counts_as_failed(self):
+        face, shell, solid = "#331 = ADVANCED_FACE('',(#332),#72,.F.);\n", "#16 = CLOSED_SHELL(", "#15 = MANIFOLD_SOLID_BREP('',#16);"
+        turned = ("'',(#17,#137,#237,#284,#331,#338)", "'',(#17,#137,#237,#284,#9000,#338)")
+        for name, changes, extra in (
+            ("not there", [(face, "")], ""),
+            ("of a type that nobody knows", [(face, face.replace("ADVANCED_FACE", "SOMETHING_NEW_FACE"))], ""),
+            ("not there, and listed the other way round", [(face, ""), turned], "#9000 = ORIENTED_FACE('',*,#331,.F.);\n"),
+            ("there, but listed the other way round, which OCCT cannot read", [turned], "#9000 = ORIENTED_FACE('',*,#331,.F.);\n"),
+            ("not there, in an open shell", [(face, ""), (shell, "#16 = OPEN_SHELL("), (solid, "#15 = SHELL_BASED_SURFACE_MODEL('',(#16));")], ""),
+        ):
+            with self.subTest(name):
+                got = self.changed_block(*changes, extra=extra)
+                self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 6, 1))
+
+        # One face of a hollow, and two of another body. The first two bodies have 12 faces, the core has 6.
+        names = {body["name"]: i for i, body in enumerate(self.structure(MODELS / "nested_boxes.step")["bodies"])}
+        file = self.changed_file(("#543 = ADVANCED_FACE('',(#544),#456,.T.);\n", ""), ("#1365,#1485,", "#9001,#9002,"), model="nested_boxes.step")
+        lost = dict.fromkeys(names.values(), 0)
+        for kind, data in self.records(file):
+            if kind == 2:
+                body, stage, *_, faces = struct.unpack_from("<5I", data)
+                lost[body] = sum(struct.unpack_from("<I", data, 104 + 128 * i + 24)[0] & 1 for i in range(faces))
+        self.assertEqual(sorted(lost.values()), [0, 1, 2], (names, lost))
+
+    def records(self, file):
+        run = subprocess.run([KERNEL, "load", file], capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        at = 0
+        while at < len(run.stdout):
+            kind, length = struct.unpack_from("<II", run.stdout, at)
+            yield kind, run.stdout[at + 8:at + 8 + length]
+            at += 8 + length
+
+    def structure(self, file):
+        return next(json.loads(data) for kind, data in self.records(file) if kind == 1)
 
     def test_an_edge_without_a_curve_does_not_lose_the_rest(self):
         got = self.changed_block(("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"))

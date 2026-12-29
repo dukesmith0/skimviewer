@@ -224,7 +224,6 @@ impl Main {
         open.letters(app);
         let mut screen = open.screen.take().expect("put back below");
         let input = open.input.take_egui_input(&open.window);
-        let mut changed = app.document.as_ref().is_some_and(|d| d.scene.changed());
         let mut ask = None;
         let ctx = open.input.egui_ctx().clone();
         let output = ctx.run_ui(input, |ui| ask = ui::show(ui, app, &mut screen.renderer).or(ask));
@@ -248,8 +247,7 @@ impl Main {
         let mut drawn = Ok(());
         let picture = match &mut app.document {
             Some(document) if !document.too_large => {
-                changed |= document.scene.changed() || open.drawn != Some(view);
-                if changed {
+                if document.scene.changed() || open.drawn != Some(view) {
                     drawn = screen.renderer.draw(&mut document.scene, &view).map(drop);
                     document.too_large = drawn.is_err();
                 }

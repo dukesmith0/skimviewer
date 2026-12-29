@@ -85,6 +85,7 @@
 - **Ask the graphics card where something is, not the triangles.** The depth under the mouse is one read. But the answer waits for the picture before it, so do not ask while zooming
 - **A size from `Geometry::bounds` is in the numbers of the file.** An STL in meters is placed 1,000 times larger, so its hatching was too fine to see. `size` in `render.rs` counts the placement
 - **What arrives after a picture must ask for a new one.** The exact lines of a cut stayed invisible until something else moved. Tests that call `Renderer::draw` never see that, so `Scene::changed` has its own
+- **Asking what is under the mouse prepares the scene as a picture does.** "Prepared" is not "drawn": the old picture stayed on the screen, and Export PNG saved it under the new name. `Prepared::drawn` tells them apart
 
 ## App window (egui 0.38.1)
 

@@ -10,7 +10,7 @@
 
 - **Small files are on screen in 0.15 to 0.24 s the first time.** F3D takes 0.67 to 0.83 s, Foxtrot 0.54 s, Papa's Best STL Viewer 0.53 s
 - **Not the fastest at everything:** Foxtrot opens 1,000 different parts in 0.67 s, SkimViewer in 3.07 s the first time and 0.16 s after that
-- **An AI answers questions about CAD files in 0.41 of the time with SkimViewer, and with a third fewer tokens,** but not more often right: 56 of 70, and 58 alone. It loses on a tolerance, and on a hole that only moved
+- **An AI answers questions about CAD files in 0.40 of the time with SkimViewer, and with a third fewer tokens,** but not more often right: 56 of 70, and 58 alone. It loses on a tolerance, and on a hole that only moved
 - **Lost faces are counted:** 8 of 4,123 in `KR600`, all under 1.6 mm, and none in the other 38 real files
 - **Explorer thumbnails** come 9 to 24 times faster than from PowerToys, which makes none for STEP
 
@@ -76,7 +76,7 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 
 [The questions, word for word, with the right answers](BENCHMARK-QUESTIONS.md#version-2).
 
-- **Faster and with fewer tokens, but not more often right.** Question by question, an answer with SkimViewer takes 0.41 of the seconds (0.29 to 0.58) and 0.66 of the tokens (0.52 to 0.83). In brackets is where the true value lies with a certainty of 95 %, for questions like these. It is faster on average for all 14, and needs fewer tokens for 12. 56 and 58 right answers show no difference, in either direction
+- **Faster and with fewer tokens, but not more often right.** Question by question, an answer with SkimViewer takes 0.40 of the seconds (0.28 to 0.58) and 0.66 of the tokens (0.52 to 0.83). In brackets is where the true value lies with a certainty of 95 %, for questions like these. It is faster on average for all 14, and needs fewer tokens for 12. 56 and 58 right answers show no difference, in either direction
 - **SkimViewer loses question 13.** It cannot read tolerances. It lists both groups of four holes with their right sizes, and the AI took the first every time, although 0.425 inch cannot be one of its holes of 0.281 inch. Alone, the AI found the tolerance in the text of the file, every time
 - **On question 6 it is worse than the marks say.** Alone, the AI always noticed that something had moved by 3 mm, but only once called it a hole. Read more kindly, it would have up to 61 right answers. With SkimViewer it said three times of five that the supplier was right: `diff` names a moved hole only by the numbers of its faces, and `find` shows three of the six places without saying so
 - **It wins where a program would have to be written:** the thickness of the wall, where the AI alone twice missed a cut corner, and the weight. For small STL files it saves time, but hardly any tokens

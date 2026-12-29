@@ -2,6 +2,7 @@
 //! The comments are the help of both. What the server's instructions say once for all of its tools is `help =`, which only
 //! the command line shows.
 
+use crate::desk::USUAL_LIST;
 use clap::Args;
 use rmcp::schemars;
 use rmcp::schemars::JsonSchema;
@@ -18,9 +19,12 @@ use std::str::FromStr;
 
 const FILE: &str = "The file: .step, .stp or .stl";
 const ITEM: &str = "A body b3, a face b3.f17, an edge b3.e5, a point of an edge (b3.e5.start, .end, .middle or .center), or any point in mm, such as 10,20,30";
-const LIMIT: &str = "Entries to list. The default is 20. A list of metadata can end earlier";
 const FROM: &str = "The first entry to list, counted from 1";
 const STL_UNITS: &str = "For an STL file: what its numbers mean. Only if somebody told you. Lengths are in mm then, and otherwise in file units";
+
+fn entries() -> String {
+    format!("Entries to list. The default is {USUAL_LIST}")
+}
 
 /// The view that shows four in one picture.
 pub const FOUR: &str = "four";
@@ -36,7 +40,7 @@ pub struct Inspect {
     /// One group in full: parts, bodies, features, radii, file, or metadata: everything the file says in words, like notes, approvals, revisions, dates, people, materials and custom properties
     #[arg(long, value_name = "GROUP", value_parser = GROUPS)]
     pub expand: Option<String>,
-    #[arg(long, value_name = "N", requires = "expand", help = LIMIT)]
+    #[arg(long, value_name = "N", requires = "expand", help = entries() + ". A list of metadata can end earlier")]
     pub limit: Option<usize>,
     #[arg(long, value_name = "N", requires = "expand", help = FROM)]
     pub from: Option<usize>,
@@ -71,7 +75,7 @@ pub struct Find {
     /// hole, fillet, chamfer, pocket or unknown, by rules of geometry. Not with type, radius or next_to
     #[arg(long, value_name = "NAME", value_parser = FEATURES, conflicts_with_all = ["type", "radius", "next_to"])]
     pub feature: Option<String>,
-    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
+    #[arg(long, value_name = "N", help = entries())]
     pub limit: Option<usize>,
     #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,
@@ -108,7 +112,7 @@ pub struct Section {
     pub body: Option<String>,
     #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
+    #[arg(long, value_name = "N", help = entries())]
     pub limit: Option<usize>,
     #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,
@@ -123,7 +127,7 @@ pub struct Diff {
     pub new: PathBuf,
     #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
+    #[arg(long, value_name = "N", help = entries())]
     pub limit: Option<usize>,
     #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,

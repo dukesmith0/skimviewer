@@ -86,7 +86,7 @@ fn main() -> ExitCode {
     match run(&cli.command, cli.json) {
         Ok(code) => code.into(),
         Err(message) => {
-            eprintln!("error: {message}");
+            tell(&format!("error: {message}"));
             ExitCode::FAILURE
         }
     }
@@ -137,11 +137,16 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
     if json {
         return print(&facts.to_string()).map(|()| code);
     }
-    people::complaints(&facts, all).iter().for_each(|line| eprintln!("{line}"));
+    people::complaints(&facts, all).iter().for_each(|line| tell(line));
     if !quiet {
         print(&people::text(&facts))?;
     }
     Ok(code)
+}
+
+/// A message for people. `eprintln!` would end the program with 101 if nobody listens, and the exit code still counts.
+fn tell(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 fn print(text: &str) -> Result<(), String> {
@@ -188,12 +193,17 @@ mod tests {
             "find a.step --type hole",
             "find a.step --body body",
             "inspect a.step --expand everything",
+            "inspect a.step --limit 1",
+            "inspect a.step --from 2",
+            "find a.step --radius 0",
+            "find a.step --radius=-3",
+            "find a.step --radius nan",
             "nonsense",
         ] {
             let error = Cli::try_parse_from(["skimview"].into_iter().chain(bad.split(' '))).err().expect(bad);
             assert_eq!(error.exit_code(), 2, "{bad}");
         }
-        for good in ["render a.step -o a.png --camera -30,20 --hide b3,b4 --section -1,0,0,-5", "render a.step -o a.png --camera 1,2,3,4,5,6 --background #10a0FF", "measure a.stl -3,0,0 b1 --units mm"] {
+        for good in ["render a.step -o a.png --camera -30,20 --hide b3,b4 --section -1,0,0,-5", "render a.step -o a.png --camera 1,2,3,4,5,6 --background #10a0FF", "measure a.stl -3,0,0 b1 --units mm", "inspect a.step --expand parts --limit 1 --from 2", "find a.step --radius 0.5"] {
             assert!(Cli::try_parse_from(["skimview"].into_iter().chain(good.split(' '))).is_ok(), "{good}");
         }
     }

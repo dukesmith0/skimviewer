@@ -2,7 +2,7 @@
 //! both call these, so that they give the same answers.
 
 use crate::folders::Folders;
-use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, Render, hex};
+use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, NO_RADIUS, Render, hex};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::check::{self, Limit};
@@ -170,6 +170,9 @@ impl Desk {
         }
         if ask.feature.as_deref().is_some_and(|f| !FEATURES.contains(&f)) {
             return Err(format!("The feature is one of {}", FEATURES.join(", ")));
+        }
+        if ask.radius.is_some_and(|r| r.is_nan() || r <= 0.) {
+            return Err(NO_RADIUS.into());
         }
         let bend = |name: &str| [Bend::Convex, Bend::Concave, Bend::Tangent, Bend::Unknown].into_iter().find(|b| b.name() == name).ok_or_else(|| format!("The edge is one of {}", Bend::NAMES.join(", ")));
         let bend = ask.edge.as_deref().map(bend).transpose()?;

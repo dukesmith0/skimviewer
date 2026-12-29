@@ -204,6 +204,7 @@ fn mistakes_are_explained_and_do_not_end_the_conversation() {
         assert!(error.contains(message), "{arguments}: {error}");
     }
     assert!(session.error("inspect", json!({"file": "block.skim", "expand": "bodies", "from": 7})).contains("only 1"));
+    assert!(session.error("find", json!({"file": "block.skim", "radius": 0})).contains("above 0"));
     assert!(session.error("inspect", json!({"file": "block.skim", "expand": "holes"})).contains("parts, bodies"));
     // Wrong names and types, and things that are not even JSON.
     for (tool, arguments) in [("render", json!({"file": "block.skim", "viev": "top"})), ("render", json!({"file": 3})), ("render", json!({})), ("explode", json!({}))] {

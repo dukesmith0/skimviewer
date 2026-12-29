@@ -49,6 +49,21 @@ fn a_face_in_the_plane_belongs_to_what_is_cut_away() {
     assert!(cut_some(&block, [0., 0., 1., high], Some(7), 0..9).unwrap_err().contains("No body b8"));
 }
 
+/// The bodies are cubes around the origin: b1 is 60 wide, and b3 is 20.
+#[test]
+fn the_range_is_that_of_what_was_asked_for() {
+    let mut boxes = model("nested_boxes");
+    let ask = |boxes: &Model, body| cut_some(boxes, [0., 0., 1., 40.], body, 0..9).unwrap_err();
+    let error = ask(&boxes, Some(2));
+    assert!(error.ends_with("b3 goes from -10 to 10 mm"), "{error}");
+    // What is not shown is cut all the same. A picture before may leave only b3 shown, and so may the file.
+    for instance in &Scene::of(&boxes).instances[..2] {
+        boxes.structure.nodes[instance.node].hidden = true;
+    }
+    let error = ask(&boxes, None);
+    assert!(error.ends_with("the model goes from -30 to 30 mm"), "{error}");
+}
+
 #[test]
 fn a_mirrored_and_larger_copy() {
     let mirrored = DAffine3 { translation: dvec3(100., 0., 0.), ..DAffine3::from_scale(dvec3(-2., 2., 2.)) };

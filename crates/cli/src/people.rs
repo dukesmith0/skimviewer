@@ -49,8 +49,7 @@ fn line(fields: &Map<String, Value>, units: &str) -> String {
 
 fn plain(name: &str, value: &Value, units: &str) -> String {
     let one = |value: &Value| match value {
-        // Names come from the file. Control characters in them could rewrite the terminal, and line breaks forge lines.
-        Value::String(text) => text.replace(char::is_control, " "),
+        Value::String(text) => clean(text),
         Value::Number(n) => number(n.as_f64().unwrap_or(f64::NAN), 6),
         Value::Object(fields) => line(fields, units),
         other => other.to_string(),
@@ -62,8 +61,13 @@ fn plain(name: &str, value: &Value, units: &str) -> String {
     }
 }
 
+/// Names and values come from the file. Control characters in them could rewrite the terminal, and line breaks forge lines.
+fn clean(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 fn label(name: &str) -> String {
-    name.trim_end_matches("_degrees").trim_end_matches("_kg").replace('_', " ")
+    clean(name.trim_end_matches("_degrees").trim_end_matches("_kg")).replace('_', " ")
 }
 
 fn unit(name: &str, units: &str) -> String {
@@ -105,6 +109,15 @@ mod tests {
     fn numbers_get_their_units_and_names_cannot_forge_lines() {
         let facts = json!({ "units": "mm", "hash": "x", "area": 2.5, "angle_degrees": 90, "size": [1, 2, 3], "faces": [{ "id": "b1.f1", "name": "a\nb\u{1b}[2J", "axis": [0, 0, 1] }], "file": { "unit": "inch" } });
         let expected = "angle             90°\narea              2.5 mm²\nfaces\n  b1.f1       axis 0, 0, 1  name a b [2J\nfile\n  unit              inch\nsize              1 x 2 x 3 mm";
+        assert_eq!(text(&facts), expected);
+    }
+
+    /// The names of custom properties are written by whoever made the file, as their values are.
+    #[test]
+    fn a_name_cannot_forge_lines_either() {
+        let forged = json!({ "\u{1b}[2J\nresult pass": "x" });
+        let facts = json!({ "list": [{ "properties": forged }], "properties": forged });
+        let expected = "list\n  properties  [2J result pass x\nproperties\n   [2J result pass  x";
         assert_eq!(text(&facts), expected);
     }
 

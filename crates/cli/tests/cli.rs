@@ -171,6 +171,19 @@ fn wrong_usage_exits_with_2() {
     assert_eq!(run(&["nonsense"]).status.code(), Some(2)); // more of them in main.rs, without starting a process for each
 }
 
+/// Whoever started us may not listen, as with `2>&-`. The exit code is all that a script then has.
+#[test]
+fn nobody_has_to_read_the_messages() {
+    let path = pyramid("closed");
+    for (args, code) in [(vec!["inspect", "no such file.skim"], 1), (vec!["check", path.to_str().unwrap(), "--value", "bodies", "--min", "2"], 3)] {
+        let (read, write) = std::io::pipe().unwrap();
+        drop(read);
+        let out = Command::new(env!("CARGO_BIN_EXE_skimview")).args(&args).env("SKIMVIEW_SOFTWARE", "1").stderr(write).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn render_writes_a_png_and_describes_it() {
     let path = std::env::temp_dir().join(format!("skimview größe {}.png", std::process::id()));

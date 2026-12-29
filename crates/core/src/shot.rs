@@ -116,8 +116,8 @@ fn range(letter: &str, count: usize) -> String {
 }
 
 /// The offsets at which a plane in this direction touches the first and the last corner of what is shown.
-pub fn reach(scene: &Scene, section: &Section) -> [f64; 2] {
-    let at = scene.points(&[]).into_iter().map(|p| p.dot(section.normal()));
+pub fn reach(scene: &Scene, section: &Section, of: &[Id]) -> [f64; 2] {
+    let at = scene.points(of).into_iter().map(|p| p.dot(section.normal()));
     at.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], v| [low.min(v), high.max(v)])
 }
 
@@ -176,7 +176,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     scene.set_show(Show { hidden, highlighted: shot.highlight.clone(), ..Default::default() });
 
     if let Some(section) = shot.section {
-        let [low, high] = reach(scene, &section);
+        let [low, high] = reach(scene, &section, &[]);
         if low >= section.offset {
             let [low, high] = [low, high].map(|v| annotate::number(v, 3));
             return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} {units}. What lies beyond the offset is removed."));

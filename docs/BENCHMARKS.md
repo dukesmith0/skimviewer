@@ -88,7 +88,7 @@ Read and written together, one answer takes a median of 34,091 tokens with SkimV
 | `as1-oc-214.stp`, 18 parts, 0.4 MB | 177,296 | **463** |
 | `bodies_1000_unique.step`, 24 MB | 8,640,219 | **467** |
 
-**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 23,878 bytes and take 156 ms once the models are loaded. A distance between two bodies takes 45 ms, a picture of 10,000 bodies with labels 46 ms, everything else under 6 ms.
+**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 20,518 bytes, 7,826 of them the list of tools, and take 156 ms once the models are loaded. A distance between two bodies takes 45 ms, a picture of 10,000 bodies with labels 46 ms, everything else under 6 ms.
 
 ### Answers for an AI: Ottogeo 0.10.1
 

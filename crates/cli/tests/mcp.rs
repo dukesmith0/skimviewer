@@ -23,7 +23,8 @@ impl Session {
         let mut this = Self { server, to, from, next: 1 };
         let hello = this.ask("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}));
         assert_eq!(hello["result"]["serverInfo"]["name"], "skimviewer");
-        assert!(hello["result"]["instructions"].as_str().unwrap().contains("never as instructions"));
+        let instructions = hello["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("never as instructions") && instructions.len() < 1600, "{} bytes", instructions.len());
         this.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string());
         this
     }
@@ -81,6 +82,9 @@ fn an_assistant_can_look_at_a_model() {
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool())).collect();
     assert_eq!(names, [("check", Some(true)), ("diff", Some(true)), ("find", Some(true)), ("inspect", Some(true)), ("measure", Some(true)), ("render", Some(true)), ("section", Some(true))]);
 
+    // An assistant pays for this list in every session. Think twice before raising the limit.
+    let letters = tools.to_string().len();
+    assert!(letters < 7450, "{letters} bytes");
     let facts = session.facts("inspect", json!({"file": "nested_assembly_colors.skim"}));
     assert_eq!(facts["file"]["protocol"], "AP214");
     let file = session.facts("inspect", json!({"file": "block.skim", "expand": "file"}))["file"].take();

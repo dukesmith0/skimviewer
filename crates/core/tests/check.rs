@@ -56,6 +56,9 @@ fn a_size_against_its_limits() {
 
     let error = |items: &str, value: &str, min, max| ask.check(items, value, min, max).unwrap_err();
     assert!(error("b1", "diameter", None, Some(1.)).contains("b1 has no diameter. It has x_size, y_size, z_size"));
+    let thickness = error("b1.f1", "thickness", Some(1.), None);
+    assert!(thickness.contains("only sampled") && thickness.contains("measure"), "{thickness}");
+    assert!(error("b1", "thickness", Some(1.), None).contains("b1 has no thickness"), "a body has none");
     assert!(error("", "hole", None, Some(1.)).starts_with("The file has no hole"));
     // Nobody has weighed it for a name that does not exist, and yet these are names that work.
     assert!(error("", "mass", None, Some(1.)).ends_with("It has bodies, x_size, y_size, z_size, area, volume, mass_kg"));

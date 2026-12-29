@@ -51,7 +51,7 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 
 ### Answers for an AI: alone, with a picture, with SkimViewer
 
-2026-12-25. Ten questions, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
+2026-12-25. Version 1 of the questions: ten, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
 
 | Question | Alone | | | Picture | | | SkimViewer | | |
 |---|---|---|---|---|---|---|---|---|---|

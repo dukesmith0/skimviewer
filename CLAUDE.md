@@ -41,7 +41,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `python benchmarks/correctness_check.py` | NIST and speed files against reviewed values. Needs the release build. `--only correctness` leaves out the speed files, `--program FOLDER` takes an unpacked release | 1 minute |
 | `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same bytes on all files? For a change that must not change anything | 30 s |
 | `python ../skimviewerai/tests/connect.py EXE` | Do the plugins still fit this `skimview`? After a change to a command, an option or the MCP server | seconds |
-| `python ../skimviewerai/tests/questions.py NEW.exe [OLD.exe] --nist benchmarks/correctness/NIST-PMI-STEP-Files` | The AI test. After a change to what a tool answers. Uses the plan of whoever is signed in, so ask first | 40 minutes for all 150 sessions |
+| `python ../skimviewerai/tests/questions.py NEW.exe [OLD.exe] --nist benchmarks/correctness/NIST-PMI-STEP-Files` | The AI test. After a change to what a tool answers. Uses the plan of whoever is signed in, so ask first | About an hour for all 210 sessions |
 
 **Releases** ("How a version is made" in section 10 of `DESIGN.md`):
 

@@ -42,6 +42,7 @@ Found on the way, not approved yet.
 **CLI and assistants**
 - `skimview diff` without `--json` does not warn of missing faces in the old file
 - `--expand file --from 99` ignores the 99, and MCP ignores `limit` and `from` without `expand`
+- `--fields id,mass_kg` leaves out why a body has no mass
 - A list that was cut short does not always say how to get the rest. `at` does not say how many places it left out
 - `--json` leaves DEL and U+0080 to U+009F as they are. Text turns `_` into a space
 - `charts.py ai` would mix results of two versions of the questions

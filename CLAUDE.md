@@ -33,7 +33,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `just build` | Kernel and release build of everything | 10 s to minutes |
 | `just test` | Fast tier, after every change. Limits: 5 s together, 400 ms each, with or without the charger | 2 s |
 | `just test-visual` | Render tests, limit 20 s. After changes to drawing or UI | 2 s |
-| `just accept` | Saves the pictures in `target/visual` as references. Only after the owner has accepted them | 2 s |
+| `just accept` | Redraws the reference pictures in `crates/core/tests/reference`, not those in `target/visual`. Only after the owner has accepted them | 2 s |
 | `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format | 30 s |
 | `just test-safety` | Crashes, hangs, memory limits, damaged files, known answers of the kernel, no network, licenses | 1 to 2 minutes |
 | `just test-stl` | The 12 real STL files against `expected.json`, and drawing them. Only on the owner's PC | 3 s, and a build |

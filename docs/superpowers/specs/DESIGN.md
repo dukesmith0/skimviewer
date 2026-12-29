@@ -405,17 +405,17 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 
 | Name | Rule |
 |---|---|
-| Hole | Cylinder faces around one axis with the material outside, all the way round. Through or blind, by what closes the ends |
+| Hole | Cylinder faces around one axis with the material outside, all the way round. Through or blind, by what closes the ends. If something stands on the axis there and is at least half as high as the hole is deep, it is a groove around a boss, and "unknown" |
 | Fillet | A round face that is tangent to the faces on both long sides |
 | Chamfer | A narrow flat or cone face between two faces, at a convex edge with each, where these two would otherwise meet |
-| Pocket | A floor whose whole outline rises into walls at concave edges, or at fillets |
+| Pocket | A floor whose whole outline rises into walls at concave edges, or at fillets. The outline gives the depth, not an island |
 | Unknown | No rule fits, or more than one does |
 
 Each has its face IDs, its sizes and the reason, such as "cylinder, material outside, full turn, both ends open". The name is "inferred", the sizes are marked as in `measure`.
 
 **`section`** gives for every body the outlines (how many, how long together), and the area, size and place of the cut. Lines and circles are exact, anything else is sampled.
 
-**`diff`** compares by geometry, not by IDs, which change. It counts bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went.
+**`diff`** compares by geometry, not by IDs, which change. It counts bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went. Two exports of the same part have no difference (O). An STL file is compared as a surface, because other mesh settings give it other triangles.
 
 **Thickness** in `measure` goes from up to 50 places of a face through the material, square to the face, and gives the least and the most. It comes from the triangles, so it is sampled. A thinner place in between can be missed, and the reply says how many places were looked at.
 
@@ -534,7 +534,7 @@ In `benchmarks/`. The owner supplied them.
 | `KR600_R2830-4.stp`, 12 MB | Large bodies. 60 bodies, 4,123 faces |
 | `RC_Buggy_2_front_suspension.stp`, 14.6 MB | Real assembly. 211 bodies, 91 unique, 5,744 faces |
 
-**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 12 small models, not the three large ones.
+**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 22 small models, not the three large ones.
 
 | Model | Tests |
 |---|---|
@@ -546,6 +546,9 @@ In `benchmarks/`. The owner supplied them.
 | `nested_assembly_colors` | Tree, names, colors, and a sub-assembly placed twice, once rotated |
 | `features` | A through, a blind and a stepped hole, a fillet, a chamfer, a pocket, a boss that must not become a hole, and a shape that must stay "unknown" |
 | `halves` | A drilled hole in two halves and a pocket that is round everywhere, as CAD programs export them |
+| `dimple` and `dome`, `twist_left` and `twist_right` | Two versions whose faces have the same areas and the same ends of their edges |
+| `grooves` | Round grooves that must not become holes, a blind hole with pins around its middle, a pocket with islands, one cut into a step, and a stepped hole with rounded edges |
+| `floors` | Blind holes with a mark, a ring or a groove in the floor, which stay holes, and grooves around a boss with a step, a long chamfer or half the depth |
 | `plate_5000_holes`, 21 MB | 5,006 faces on one body. Defeats OCCT. Only in the background, with the memory limit on |
 | `screws_10000`, 6 MB | One part placed 10,000 times |
 | `bodies_1000_unique`, 24 MB | 1,000 different bodies: streaming |
@@ -669,7 +672,8 @@ What is not said above.
 | The lines and faces of a cut can be clicked only while the cut faces the viewer | From behind, the model hides them |
 | Arrow and rings are always in front of the model, and equally large on the screen (O) | As in Unity. Inside the model nobody could grab them |
 | Every separate area of a cut is a face of its own, `b3.s1`, made from the cut's lines (O) | OCCT's own way took three times as long as finding the lines |
-| Where a face lies in the plane, what counts is the material just behind the plane | That is what the picture shows, and "Align to a face" always makes this case |
+| Only material on both sides of the plane is cut (O). A face that lies in the plane is neither hatched nor counted | That is how a drawing shows a section. "Align to a face" therefore hatches nothing on that face |
+| A face lies in the plane if it is nearer than 2.5e-7 of half the model's size, and never less than 1e-7 mm | Positions have 32 bits. Turned models were at most 1.2e-7 off on the graphics card. A face that is truly beside the plane must not count |
 | Without faces from the kernel, a click on a cut selects the body | In an STL, while the lines are on their way, and where they do not close |
 | The edges of an STL are numbered by place, not by the order in the file | The app sorts the triangles and the CLI does not. `b1.e5` has to be the same in both |
 | A cut through an STL is filled if the mesh is closed, also when nobody asked for edges and holes | The section works that out by itself, much faster |
@@ -684,6 +688,8 @@ What is not said above.
 | Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
 | An assistant gets at most 100 entries of a list. The command line has no such limit. For both, a list of metadata ends before 20,000 letters and says where to go on | Long answers cost tokens. A script may want everything, but a note can be as long as a book |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
+| Then the volume, the side of a round face that the material is on, the middle of a curved face and that of its edges must be the same too, within what other triangles can change | A dimple and a dome have all the rest in common |
+| Two STL files are the same if every corner and the middle of every triangle of one lies on the other, facing the same way. On a curve, where triangles meet at less than 30°, it may lie up to three times as far away as an arc of that bend would. On a flat face, and everywhere if both have the same number of triangles, 1/100,000 of the largest coordinate. The volumes may differ by what the triangles of curves can cut off. If the triangles differ, `note` says how far apart the surfaces are | Two exports of one part have no difference (O), also with other mesh settings or six digits. The same settings give the same number of triangles, so an edit is all that can have moved them |
 | Curved faces that no rule fits are listed as "unknown" with the reason, also a boss, a pin or the outside of a pipe | Never a guess |
 | A `check` of the whole file never passes if a part is missing from it, and says which | The volume of the rest once passed |
 | A value that is not exact never passes a `check` for being equal to the limit | Nobody knows that of an approximation |

@@ -3,7 +3,7 @@
 mod common;
 
 use bytemuck::{Zeroable, bytes_of};
-use common::{cubes, mesh, model, placed, without_face};
+use common::{cubes, mesh, mesh_of, model, placed, without_face};
 use glam::{DAffine3, DQuat, DVec3, dvec3};
 use serde_json::{Value, json};
 use skimview_core::cut::report;
@@ -40,15 +40,66 @@ fn flat_walls_are_exact() {
 }
 
 #[test]
-fn a_face_in_the_plane_belongs_to_what_is_cut_away() {
+fn only_what_has_material_on_both_sides_is_cut() {
     let block = model("block"); // 10 x 20 x 30, and z starts at one of its faces
     let [low, high] = [block.summary.envelope.unwrap()[0][2], block.summary.envelope.unwrap()[1][2]];
-    // What is kept lies below the plane. At the upper face that is the block, and at the lower one it is nothing.
-    assert_eq!(cut(&block, [0., 0., 1., high])["area"], 200.);
+    for (offset, side) in [low, high].into_iter().flat_map(|z| [(z, 1.), (-z, -1.)]) {
+        let error = cut_some(&block, [0., 0., side, offset], None, 0..9).unwrap_err();
+        assert!(error.contains("cuts nothing"), "{error}");
+    }
     let error = cut_some(&block, [0., 0., 1., low], None, 0..9).unwrap_err();
-    assert!(error.contains("cuts nothing") && error.ends_with(&format!("from {low} to {high} mm")), "{error}");
+    assert!(error.ends_with(&format!("from {low} to {high} mm")), "{error}");
     assert!(cut_some(&block, [0., 0., 1., high + 1.], None, 0..9).is_err());
     assert!(cut_some(&block, [0., 0., 1., high], Some(7), 0..9).unwrap_err().contains("No body b8"));
+}
+
+/// The plate is 20 high, and a pin of radius 5 goes on to 28. Whichever side is kept, only the pin is cut at z = 20.
+#[test]
+fn a_plate_with_a_pin_is_cut_at_its_top() {
+    let turn = DAffine3::from_rotation_translation(DQuat::from_rotation_y(0.5) * DQuat::from_rotation_x(0.8), dvec3(7., -3., 40.));
+    let mirror = DAffine3 { translation: dvec3(100., 0., 0.), ..DAffine3::from_scale(dvec3(-2., 2., 2.)) };
+    let circle = 25. * std::f64::consts::PI;
+    for (what, world, scale) in [("as it is", DAffine3::IDENTITY, 1.), ("turned", turn, 1.), ("mirrored", mirror, 2.)] {
+        let plate = placed("features", &[world]);
+        let inside_out = mesh_of(&plate, |corners| corners.as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(0, 1)));
+        for (kind, model) in [("exact", &plate), ("STL", &mesh_of(&plate, |_| ())), ("STL inside out", &inside_out)] {
+            // Rounding can leave a face this far from the plane.
+            for (side, beside) in [(1., 0.), (-1., 0.), (1., 1e-6), (-1., 1e-6)] {
+                let normal = world.transform_vector3(DVec3::Z * side).normalize();
+                let at = |z: f64| [normal.x, normal.y, normal.z, normal.dot(world.transform_point3(DVec3::Z * z))];
+                let pin = cut(model, at(20. + beside));
+                let [area, length] = ["area", "length"].map(|v| pin[v].as_f64().unwrap_or_else(|| panic!("{what} {kind}: {pin}")));
+                assert!((0.97..1.).contains(&(area / scale / scale / circle)) && (0.98..1.).contains(&(length / scale / (10. * std::f64::consts::PI))), "{what} {kind} {side}: {pin}");
+                assert_eq!((&pin["basis"], &pin["list"][0]["outlines"]), (&json!("sampled"), &json!(1)), "{what} {kind} {side}");
+                for z in [0., 28.] {
+                    assert!(cut_some(model, at(z), None, 0..9).unwrap_err().contains("cuts nothing"), "{what} {kind} {side} at {z}");
+                }
+            }
+        }
+    }
+}
+
+/// Where a face ends in the plane, the material beside it is cut, and nothing at all where two parts only touch.
+#[test]
+fn steps_and_stacks() {
+    // The floor of the hollow in b1: the wall goes on, from 60 to 50 mm.
+    let boxes = model("nested_boxes");
+    for plane in [[0., 0., 1., -25.], [0., 0., -1., 25.]] {
+        let floor = cut(&boxes, plane);
+        assert_eq!((&floor["area"], &floor["length"], &floor["basis"], &floor["list"][0]["outlines"]), (&json!(1100.), &json!(440.), &json!("exact"), &json!(2)));
+    }
+    let stack = placed("block", &[DAffine3::IDENTITY, DAffine3::from_translation(DVec3::Z * 30.)]);
+    for (side, model) in [1., -1.].into_iter().flat_map(|side| [(side, model("nested_assembly_colors")), (side, stack.clone()), (side, mesh_of(&stack, |_| ()))]) {
+        let top = if model.structure.mesh || model.geometry.len() == 1 { 15. } else { 2.5 }; // pins on brackets
+        assert!(cut_some(&model, [0., 0., side, top * side], None, 0..9).unwrap_err().contains("cuts nothing"));
+    }
+    // What a plane only touches from below: a round side along a line, a ball in a point, and a ring along a circle.
+    for (name, plane) in [("cylinder", [1., 0., 0., 5.]), ("sphere", [0., 0., 1., 12.]), ("torus", [0., 0., 1., 5.])] {
+        assert!(cut_some(&model(name), plane, None, 0..9).unwrap_err().contains("cuts nothing"), "{name}");
+    }
+    // Of an open body, the outline is what still crosses the plane.
+    let open = cut(&without_face("nested_boxes", 0), [0., 0., 1., -25.]);
+    assert!(open["area"].as_str().unwrap().contains("holes") && open["length"].as_f64().unwrap() <= 440., "{open}");
 }
 
 /// The bodies are cubes around the origin: b1 is 60 wide, and b3 is 20.
@@ -156,7 +207,7 @@ fn what_cannot_be_known_is_said() {
     let open = cut(&without_face("block", 2), [1., 1., 1., 0.]);
     assert!(open["area"].as_str().unwrap().contains("holes") && open["list"][0]["area"].as_str().unwrap().contains("holes") && open["length"].is_number(), "{open}");
     // An STL has triangles only.
-    let block = cut(&mesh("block", 0), [0., 0., 1., 15.]);
+    let block = cut(&mesh("block", 0), [0., 0., 1., 10.]);
     assert_eq!((&block["area"], &block["basis"]), (&json!(200.), &json!("sampled")));
 }
 

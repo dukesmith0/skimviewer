@@ -2,7 +2,7 @@
 
 use crate::model::Geometry;
 use std::fmt::{Display, Formatter};
-use glam::{DAffine3, DVec2, DVec3};
+use glam::{DAffine3, DVec2, DVec3, Vec3};
 
 /// How a cut is drawn, wherever the plane is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -21,13 +21,15 @@ pub struct Section {
     normal: DVec3,
     /// How far the plane is from the origin, along the normal.
     pub offset: f64,
+    /// What is nearer to the plane than this lies in it. `Scene::level` knows it.
+    pub beside: f64,
     pub look: Look,
 }
 
 /// As the kernel reads it.
 impl Display for Section {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{},{},{},{}", self.normal.x, self.normal.y, self.normal.z, self.offset)
+        write!(f, "{},{},{},{},{}", self.normal.x, self.normal.y, self.normal.z, self.offset, self.beside)
     }
 }
 
@@ -37,7 +39,7 @@ impl Section {
         let normal = normal.into();
         let largest = normal.abs().max_element();
         let normal = (normal / largest).try_normalize().filter(|_| largest.is_finite() && offset.is_finite())?;
-        Some(Self { normal: straight(normal), offset, look: Look::default() })
+        Some(Self { normal: straight(normal), offset, beside: 0., look: Look::default() })
     }
 
     /// Through this point.
@@ -90,7 +92,7 @@ impl Section {
     pub fn seen_from(&self, world: &DAffine3) -> Self {
         let normal = world.matrix3.transpose() * self.normal;
         let length = normal.length();
-        Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, ..*self }
+        Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, beside: self.beside / length, ..*self }
     }
 
     /// Two directions in the plane, both of length 1. The first is level, so that they turn together with the plane and
@@ -132,6 +134,18 @@ pub fn closed(g: &Geometry) -> bool {
         [(a, b), (b, c), (c, a)]
     });
     !triangles.is_empty() && sides.filter(|(a, b)| a != b).fold(0, |all, (a, b)| all ^ mix(a.wrapping_add(b))) == 0
+}
+
+/// Whether the triangles of a closed mesh are the wrong way round, so that its volume is below zero.
+pub fn inward(g: &Geometry) -> bool {
+    let positions = g.positions();
+    let Some(first) = positions.first().map(|p| Vec3::from(*p).as_dvec3()) else { return false };
+    let (triangles, _) = g.indices().as_chunks::<3>();
+    let volume = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| Vec3::from(positions[i as usize]).as_dvec3() - first);
+        a.dot(b.cross(c))
+    };
+    triangles.iter().map(volume).sum::<f64>() < 0.
 }
 
 /// Spreads every bit over all others (the last step of SplitMix64).

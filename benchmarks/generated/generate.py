@@ -208,6 +208,15 @@ single("features_v2.step", make_plate(hole=4.5, deep=7, dimple=False), "plate wi
        changes_from="features.step", changed_features=[["through hole", {"diameter": 8, "depth": 20}, {"diameter": 9, "depth": 20}],
                                                       ["pocket", {"length": 20, "width": 12, "depth": 6}, {"length": 20, "width": 12, "depth": 7}]])
 
+# Pairs in which every face has the same area and the same ends of its edges
+cap = PI * 16 * 14 / 3  # 4 mm of a ball of 6 mm
+flat = lambda: cq.Workplane().box(40, 30, 10, centered=(True, True, False))
+single("dimple.step", flat().cut(at(0, 0, 12).sphere(6)), "plate", faces=7, envelope_mm=[40, 30, 10], volume_mm3=12000 - cap)
+single("dome.step", flat().union(at(0, 0, 8).sphere(6)), "plate", faces=7, envelope_mm=[40, 30, 14], volume_mm3=12000 + cap)
+for name, turn in (("twist_left", -90), ("twist_right", 90)):
+    single(f"{name}.step", cq.Workplane().polygon(4, 20 * math.sqrt(2)).twistExtrude(40, turn), "column", faces=6,
+           envelope_mm=[20 * math.sqrt(2)] * 2 + [40], volume_mm3=20 * 20 * 40)
+
 # As many programs write it: a drilled hole in two halves, also its tip, and a pocket whose corners are pieces of a ball
 halves = (cq.Workplane().box(40, 40, 20, centered=(True, True, False))
           .cut(at(6, 0).rect(20, 10).extrude(-6).edges("|Z or <Z").fillet(2)))
@@ -220,6 +229,55 @@ single("halves.step", halves, "block in halves",
        features=[{"feature": "blind hole", "count": 1, "diameter": 6, "depth": 10, "tip_angle_degrees": 118, "at": [-12, 0, 20]},
                  {"feature": "pocket", "count": 1, "length": 20, "width": 10, "depth": 6, "at": [6, 0, 14]},
                  {"feature": "fillet", "count": 12, "radius": 2}])
+
+# What only looks like a hole or has more than one height: two round grooves, one with rounded corners, a blind hole with seven
+# pins around its middle, a pocket with two islands, a pocket that is
+# cut into a step, and a stepped hole with rounded edges in a part that is round and rounded too
+disc = lambda x, y, z, r, height: at(x, y, z).circle(r).extrude(height)
+soft_groove = disc(-20, 12, 15, 11, 5).cut(disc(-20, 12, 15, 5, 5)).faces("<Z").edges().fillet(1)
+grooves = (cq.Workplane().box(120, 60, 20, centered=(True, True, False)).union(at(50, 0).rect(20, 60).extrude(4))
+           .cut(disc(-45, 12, 17, 10, 3).cut(disc(-45, 12, 17, 7, 3))).cut(soft_groove)
+           .cut(disc(-45, -15, 15, 8, 5).cut(at(-45, -15, 15).polarArray(5.5, 0, 360, 7).circle(1.5).extrude(3)))
+           .cut(at(-10, -15, 14).rect(30, 20).extrude(6)).union(at(-15, -15, 14).rect(4, 4).extrude(2)).union(at(-2, -15, 14).rect(5, 5).extrude(6))
+           .cut(at(40, 0, 12).rect(20, 16).extrude(12)))
+arc = lambda r, z, x, y: (r + x * 0.5**0.5, z + y * 0.5**0.5)  # the middle of a quarter circle
+stepped = (cq.Workplane("XZ").moveTo(3.25, -6).lineTo(7.25, -6).threePointArc(arc(7.25, -5.25, 0.75, -0.75), (8, -5.25)).lineTo(8, 20).lineTo(5, 20)
+           .lineTo(5, 9).threePointArc(arc(4, 9, 1, -1), (4, 8)).lineTo(3.25, 8).threePointArc(arc(3.25, 7.25, -0.75, 0.75), (2.5, 7.25))
+           .lineTo(2.5, -5.25).threePointArc(arc(3.25, -5.25, -0.75, -0.75), (3.25, -6)).close().revolve(360, (0, 0, 0), (0, 1, 0)))
+grooves = grooves.cut(disc(15, 15, 0, 8, 20)).union(stepped.translate((15, 15, 0)))
+round_off = lambda r, away, inner: 2 * PI * (away * (1 - PI / 4) * r**2 + inner * (5 / 6 - PI / 4) * r**3)
+single("grooves.step", grooves, "plate with grooves and islands",
+       faces=9 + 4 + 6 + (2 + 7 * 2) + 15 + 5 + 9, envelope_mm=[120, 60, 30],
+       volume_mm3=120 * 60 * 20 + 20 * 60 * 4 - PI * 51 * 3 - PI * (96 * 5 - 32 * (1 - PI / 4)) - PI * (64 * 5 - 7 * 1.5**2 * 3)
+       - (30 * 20 * 6 - 16 * 2 - 25 * 6) - 16 * (20 * 8 + 10 * 4)
+       + PI * (64 * 6 - 25 * 12 - 6.25 * 14) + round_off(1, 5, -1) - round_off(0.75, 2.5 + 2.5, 2) - round_off(0.75, 8, -1),
+       features=[{"feature": "blind hole", "count": 1, "diameter": 16, "depth": 5, "at": [-45, -15, 20]},
+                 {"feature": "pocket", "count": 1, "length": 30, "width": 20, "depth": 6, "at": [-10, -15, 14]},
+                 {"feature": "pocket", "count": 1, "length": 20, "width": 16, "at": [40, 0, 12]},
+                 # Not right, but how it is: behind a rounded edge, the two steps are not seen as one hole.
+                 {"feature": "blind hole", "count": 1, "diameter": 10, "at": [15, 15, 20]},
+                 {"feature": "through hole", "count": 1, "diameter": 5, "at": [15, 15, 7.25]},
+                 {"feature": "fillet", "count": 3, "radius": 1}, {"feature": "fillet", "count": 3, "radius": 0.75}])
+
+# Four blind holes with something low on their floor or a groove in it, and three round grooves around a boss: with a step, with a
+# long chamfer, and of half the depth
+ring = lambda x, y, z, r, inner, height: disc(x, y, z, r, height).cut(disc(x, y, z, inner, height))
+floors = (cq.Workplane().box(150, 90, 40, centered=(True, True, False))
+          .cut(disc(-55, 22, 10, 10, 30).cut(disc(-55, 22, 10, 2, 0.5)))
+          .cut(disc(-18, 22, 28, 15, 12)).cut(ring(-18, 22, 27.7, 15, 13, 0.3))
+          .cut(disc(20, 22, 10, 10, 30).cut(ring(20, 22, 10, 8, 6, 0.5)))
+          .cut(disc(55, 22, 10, 10, 30)).cut(ring(55, 22, 8, 10, 7, 2))
+          .cut(disc(-55, -22, 30, 10, 10).cut(disc(-55, -22, 30, 8, 4)).cut(disc(-55, -22, 34, 5, 6)))
+          .cut(disc(-18, -22, 30, 10, 10).cut(disc(-18, -22, 30, 7, 4)).cut(at(-18, -22, 34).circle(7).workplane(offset=6).circle(3).loft()))
+          .cut(disc(20, -22, 30, 10, 10).cut(disc(20, -22, 30, 7, 5))))
+single("floors.step", floors, "block with floors",
+       faces=6 + 4 + 4 + 6 + 4 + 6 + 5 + 4, envelope_mm=[150, 90, 40],
+       volume_mm3=150 * 90 * 40 - PI * (100 * 30 - 4 * 0.5) - PI * (225 * 12 + 56 * 0.3) - PI * (100 * 30 - 28 * 0.5) - PI * (100 * 30 + 51 * 2)
+       - PI * (100 * 10 - 64 * 4 - 25 * 6) - PI * (100 * 10 - 49 * 4 - 79 * 2) - PI * (100 * 10 - 49 * 5),
+       features=[{"feature": "blind hole", "count": 2, "diameter": 20, "depth": 30}, {"feature": "blind hole", "count": 1, "diameter": 30, "depth": 12.3, "at": [-18, 22, 40]},
+                 {"feature": "blind hole", "count": 1, "diameter": 20, "depth": 32, "at": [55, 22, 40]},
+                 # The inside of the low ring is one of its own.
+                 {"feature": "blind hole", "count": 1, "diameter": 12, "depth": 0.5, "at": [20, 22, 10.5]}])
 
 # --- Tree, names, colors, nested and rotated instances ----------------------------------------
 d = Doc()

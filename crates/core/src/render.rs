@@ -1,7 +1,7 @@
 //! Draws a model with Direct3D 11, to a texture of its own.
 
 use crate::camera::{Camera, corners, extent};
-use crate::model::{Face, Geometry, Id, Instance, Model, Structure};
+use crate::model::{FACE_KINDS, Face, Geometry, Id, Instance, Model, Structure};
 use crate::section::{self, Look, Section};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{DMat3, DVec2, DVec3, IVec2, Mat4, Vec3};
@@ -190,7 +190,8 @@ struct Frame {
     paint: [f32; 4],
     outlined: u32,
     flat_faces: u32,
-    unused: [u32; 2],
+    beside: f32,
+    outward: f32,
 }
 
 /// Covers one body's cut.
@@ -315,6 +316,10 @@ struct Prepared {
     center: DVec3,
     /// Around every visible instance: its middle and radius.
     balls: Vec<Option<(DVec3, f64)>>,
+    /// From the center to the end of the model.
+    reach: f64,
+    /// What is nearer to the section than this lies in it.
+    beside: f64,
     cuts: Option<Cuts>,
     /// Whether a picture shows this. It is also made when somebody only asks what is under the mouse.
     drawn: bool,
@@ -337,15 +342,9 @@ impl Prepared {
         self.cuts.as_ref().filter(|_| view.section.is_some()).map_or(&self.all, |cuts| &cuts.sides[0])
     }
 
-    /// The section's normal and offset, relative to the center. A little further into what is kept, so that a face
-    /// that lies in the plane is cut away on every graphics card, and does not flicker.
+    /// The section's normal and offset, relative to the center.
     fn cut(&self, section: &Section) -> (DVec3, f64) {
-        (section.normal(), -section.above(self.center) - self.reach() * 1e-6)
-    }
-
-    /// From the center to the end of the model.
-    fn reach(&self) -> f64 {
-        self.balls.iter().flatten().map(|(middle, radius)| middle.distance(self.center) + radius).fold(0., f64::max)
+        (section.normal(), -section.above(self.center))
     }
 }
 
@@ -361,6 +360,8 @@ pub struct Scene {
     bounds: Vec<Option<(DVec3, DVec3)>>,
     /// Whether a body has an inside. Worked out when it is cut for the first time.
     closed: Vec<Option<bool>>,
+    /// Whether all triangles of an STL are the wrong way round. Worked out for its first section.
+    inward: Option<bool>,
     loaded: Vec<Option<Loaded>>,
     /// Bodies to upload before the next picture.
     waiting: BTreeSet<usize>,
@@ -389,7 +390,7 @@ impl Scene {
         let show = Show { hidden: instances.iter().map(|i| i.hidden).collect(), ..Default::default() };
         let count = structure.bodies.len();
         let loaded = (0..count).map(|_| None).collect();
-        Self { placed, outline: BTreeMap::new(), geometry: vec![None; count], bounds: vec![None; count], closed: vec![None; count], loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, mesh: structure.mesh, instances }
+        Self { placed, outline: BTreeMap::new(), geometry: vec![None; count], bounds: vec![None; count], closed: vec![None; count], inward: None, loaded, waiting: BTreeSet::new(), show, prepared: None, device: None, mesh: structure.mesh, instances }
     }
 
     pub fn of(model: &Model) -> Self {
@@ -404,6 +405,7 @@ impl Scene {
         if body < self.geometry.len() {
             self.bounds[body] = geometry.bounds();
             self.closed[body] = None;
+            self.inward = None;
             self.geometry[body] = Some(geometry);
             self.waiting.insert(body);
             self.prepared = None;
@@ -458,6 +460,7 @@ impl Scene {
         let through = view.camera.point(pixel, view.width, view.height);
         // An edge lies on the faces it belongs to, so only what is clearly nearer hides it.
         let two_pixels = 2. * view.camera.height / f64::from(view.height);
+        let section = view.section.map(|mut s| { s.offset += self.beside(); s });
         let hidden = |at: DVec2, point: DVec3| front(at).and_then(|face| self.hit(face, point, toward, view.section)).is_some_and(|hit| (hit - point).dot(toward) > two_pixels);
         let mut best: Option<(f64, Pick)> = None;
         for (body, face) in faces {
@@ -469,7 +472,7 @@ impl Scene {
                 let points = &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize];
                 for pair in points.windows(2).filter(|pair| near(pair)) {
                     let pair = [pair[0], pair[1]].map(|p| world.transform_point3(g.origin() + DVec3::from(p.map(f64::from))));
-                    let Some([from, to]) = view.section.map_or(Some(pair), |s| s.kept(pair)) else { continue };
+                    let Some([from, to]) = section.map_or(Some(pair), |s| s.kept(pair)) else { continue };
                     let [a, b] = [from, to].map(|p| view.camera.pixel(p, view.width, view.height));
                     let along = ((pixel - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
                     let (at, point) = (a.lerp(b, along), from.lerp(to, along));
@@ -503,6 +506,27 @@ impl Scene {
         }
     }
 
+    /// What is nearer to a section than this lies in it: in the picture, for the numbers and for the kernel. As little as 32 bits
+    /// allow. With them, the card puts a point of a face at most half as far beside it.
+    pub fn beside(&self) -> f64 {
+        if let Some(prepared) = &self.prepared {
+            return prepared.beside;
+        }
+        let boxes = self.instances.iter().filter_map(|i| Some((self.bounds[i.body]?, i.world)));
+        let all = extent(boxes.flat_map(|((low, high), world)| corners(low, high).map(|p| world.transform_point3(p))));
+        all.map_or(0., |(low, high)| {
+            // The numbers in an STL file count from its origin, and those of the others from the middle of each body.
+            let far = if self.mesh { low.abs().max(high.abs()).max_element() } else { 0. };
+            (2.5e-7 * far.max(low.distance(high) / 2.)).max(1e-7) // OCCT sees no less
+        })
+    }
+
+    /// The same section, which knows what lies in it.
+    pub fn level(&self, mut section: Section) -> Section {
+        section.beside = self.beside();
+        section
+    }
+
     /// Where the line of sight through `through` first meets what is left of this face.
     pub fn hit(&self, (body, face): (u32, u32), through: DVec3, toward_viewer: DVec3, section: Option<Section>) -> Option<DVec3> {
         let away = |s: Section, along: f64| s.above(through + toward_viewer * along);
@@ -516,7 +540,7 @@ impl Scene {
         let (triangles, _) = g.indices()[face.first_index as usize..][..face.index_count as usize].as_chunks::<3>();
         let near = self.near(body, through, toward_viewer.any_orthonormal_pair().into(), 0.);
         let distances = triangles.iter().filter(|t| near(&t.map(|i| g.positions()[i as usize]))).filter_map(|t| crossing(t.map(point), toward_viewer));
-        distances.filter(|&d| section.is_none_or(|s| away(s, d) <= 0.)).max_by(f64::total_cmp).map(|d| through + toward_viewer * d)
+        distances.filter(|&d| section.is_none_or(|s| away(s, d) <= self.beside())).max_by(f64::total_cmp).map(|d| through + toward_viewer * d)
     }
 
     /// The face that the section makes at this point of it, once the kernel has sent its outline.
@@ -607,10 +631,11 @@ pub struct Renderer {
     surface_vs: ID3D11VertexShader,
     screen_vs: ID3D11VertexShader,
     edge_vs: ID3D11VertexShader,
-    surface_ps: ID3D11PixelShader,
-    id_ps: ID3D11PixelShader,
-    layers_ps: ID3D11PixelShader,
-    ghost_ps: ID3D11PixelShader,
+    /// These four once more for an STL with a section.
+    surface_ps: [ID3D11PixelShader; 2],
+    id_ps: [ID3D11PixelShader; 2],
+    layers_ps: [ID3D11PixelShader; 2],
+    ghost_ps: [ID3D11PixelShader; 2],
     blend_ps: ID3D11PixelShader,
     floor_ps: ID3D11PixelShader,
     edge_ps: ID3D11PixelShader,
@@ -755,10 +780,10 @@ impl Renderer {
                 surface_vs: made(|o| d.CreateVertexShader(shader!("surface_vs"), None, Some(o)))?,
                 screen_vs: made(|o| d.CreateVertexShader(shader!("screen_vs"), None, Some(o)))?,
                 edge_vs: made(|o| d.CreateVertexShader(shader!("edge_vs"), None, Some(o)))?,
-                surface_ps: made(|o| d.CreatePixelShader(shader!("surface_ps"), None, Some(o)))?,
-                id_ps: made(|o| d.CreatePixelShader(shader!("id_ps"), None, Some(o)))?,
-                layers_ps: made(|o| d.CreatePixelShader(shader!("layers_ps"), None, Some(o)))?,
-                ghost_ps: made(|o| d.CreatePixelShader(shader!("ghost_ps"), None, Some(o)))?,
+                surface_ps: [made(|o| d.CreatePixelShader(shader!("surface_ps"), None, Some(o)))?, made(|o| d.CreatePixelShader(shader!("mesh_surface_ps"), None, Some(o)))?],
+                id_ps: [made(|o| d.CreatePixelShader(shader!("id_ps"), None, Some(o)))?, made(|o| d.CreatePixelShader(shader!("mesh_id_ps"), None, Some(o)))?],
+                layers_ps: [made(|o| d.CreatePixelShader(shader!("layers_ps"), None, Some(o)))?, made(|o| d.CreatePixelShader(shader!("mesh_layers_ps"), None, Some(o)))?],
+                ghost_ps: [made(|o| d.CreatePixelShader(shader!("ghost_ps"), None, Some(o)))?, made(|o| d.CreatePixelShader(shader!("mesh_ghost_ps"), None, Some(o)))?],
                 blend_ps: made(|o| d.CreatePixelShader(shader!("blend_ps"), None, Some(o)))?,
                 floor_ps: made(|o| d.CreatePixelShader(shader!("floor_ps"), None, Some(o)))?,
                 edge_ps: made(|o| d.CreatePixelShader(shader!("edge_ps"), None, Some(o)))?,
@@ -846,20 +871,27 @@ impl Renderer {
         }
         let (mut first_vertex, mut first_index) = (0, 0);
         let (mut face_of, mut colors) = (Vec::<u32>::new(), Vec::<u32>::new());
-        let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 2]>::new());
+        let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 3]>::new());
         let mut starts = Vec::new();
         for g in bodies {
             starts.push((first_vertex as i32, first_index as u32, colors.len() as u32, segments.len() as u32));
             face_of.resize(first_vertex + g.positions().len(), 0);
+            let mut looks = vec![Vec3::ZERO; g.edges().len()];
             for (f, face) in g.faces().iter().enumerate() {
                 for &i in &g.indices()[face.first_index as usize..][..face.index_count as usize] {
                     face_of[first_vertex + i as usize] = f as u32;
                 }
                 colors.push(face.color);
+                if let ("plane", Some(&corner)) = (FACE_KINDS[face.kind as usize], g.indices().get(face.first_index as usize)) {
+                    let normal = Vec3::from(g.normals()[corner as usize]);
+                    g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().for_each(|&e| looks[e as usize] += normal);
+                }
             }
-            for (e, edge) in g.edges().iter().enumerate() {
+            // shortcut: not for an STL, which does not know its flat faces. Of what is cut away, edges in the plane are left there
+            for ((e, edge), look) in g.edges().iter().enumerate().zip(looks) {
                 let first = points.len() as u32 + edge.first_point;
-                segments.extend((1..edge.point_count).map(|i| [first + i - 1, e as u32]));
+                let look = look.normalize_or_zero().to_array().iter().rev().fold(0, |all, v| all << 10 | (v * 511.) as i32 as u32 & 1023);
+                segments.extend((1..edge.point_count).map(|i| [first + i - 1, e as u32, look]));
             }
             points.extend_from_slice(g.edge_points());
             first_vertex += g.positions().len();
@@ -971,7 +1003,8 @@ impl Renderer {
             let (low, high) = extent(corners(low, high).map(|p| instance.world.transform_point3(p)))?;
             Some(((low + high) / 2., low.distance(high) / 2.))
         };
-        let balls = scene.instances.iter().zip(&scene.show.hidden).map(ball).collect();
+        let balls: Vec<_> = scene.instances.iter().zip(&scene.show.hidden).map(ball).collect();
+        let reach = balls.iter().flatten().map(|(middle, radius)| middle.distance(center) + radius).fold(0., f64::max);
         let all = self.drawn(scene, |_| true)?;
         scene.prepared = Some(Prepared {
             instances: self.table(&data)?,
@@ -980,6 +1013,8 @@ impl Renderer {
             all,
             center,
             balls,
+            reach,
+            beside: scene.beside(),
             cuts: None,
             drawn: false,
         });
@@ -1007,13 +1042,13 @@ impl Renderer {
         if cuts.traced() == scene.outline.len() {
             return Ok(());
         }
-        let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 2]>::new());
+        let (mut points, mut segments) = (Vec::<[f32; 3]>::new(), Vec::<[u32; 3]>::new());
         let (mut bodies, mut pieces) = (Vec::new(), Vec::new());
         for (&id, (_, g)) in scene.outline.iter().filter(|(id, _)| !scene.show.hidden[**id as usize]) {
             let (instance, first_segment) = (&scene.instances[id as usize], segments.len());
             for (e, edge) in (0..).zip(g.edges()) {
                 let first = points.len() as u32 + edge.first_point;
-                segments.extend((1..edge.point_count).map(|i| [first + i - 1, e]));
+                segments.extend((1..edge.point_count).map(|i| [first + i - 1, e, 0]));
             }
             points.extend(g.edge_points().iter().map(|p| (instance.world.transform_point3(g.origin() + DVec3::from(p.map(f64::from))) - center).as_vec3().to_array()));
             let size = size(&scene.bounds, instance) as f32;
@@ -1030,9 +1065,12 @@ impl Renderer {
     fn cut(&self, scene: &mut Scene, section: &Section) -> Result<()> {
         let plane = (section.normal(), section.offset);
         let Some(center) = scene.prepared.as_ref().filter(|p| p.cuts.as_ref().is_none_or(|c| c.plane != plane)).map(|p| p.center) else { return Ok(()) };
-        let cut = scene.prepared.as_ref().expect("just looked").cut(section);
+        let prepared = scene.prepared.as_ref().expect("just looked");
+        let (cut, beside, reach) = (prepared.cut(section), prepared.beside, prepared.reach);
         let axes = section.axes();
-        let reach = scene.prepared.as_ref().expect("just looked").reach();
+        if let (true, None, Some(Some(mesh))) = (scene.mesh, scene.inward, scene.geometry.first()) {
+            scene.inward = Some(section::inward(mesh));
+        }
         let mut found: Vec<(u32, [DVec2; 2])> = Vec::new();
         let mut bodies = [Vec::new(), Vec::new()];
         let mut sides = vec![[true; 2]; scene.instances.len()];
@@ -1040,9 +1078,21 @@ impl Renderer {
             let instance = &scene.instances[i];
             let (Some((low, high)), Some(geometry), false) = (scene.bounds[instance.body], &scene.geometry[instance.body], scene.show.hidden[i]) else { continue };
             let points = corners(low, high).map(|p| instance.world.transform_point3(p) - center);
-            let kept = points.iter().filter(|p| p.dot(cut.0) <= cut.1).count();
-            if kept == 0 || kept == points.len() {
-                sides[i] = [kept > 0, kept == 0];
+            let height = |p: &DVec3| p.dot(cut.0) - cut.1;
+            let (mut below, mut above) = (points.iter().any(|p| height(p) < -beside), points.iter().any(|p| height(p) > beside));
+            // Seen from any other direction than its own axes, a box is larger than what is in it.
+            let mut own = section.seen_from(&instance.world);
+            if below && above && own.normal().abs().max_element() < 1. - 1e-12 {
+                own.offset -= own.normal().dot(geometry.origin());
+                let (normal, offset) = (own.normal().as_vec3(), own.offset as f32);
+                let beside = (beside / instance.world.matrix3.x_axis.length()) as f32;
+                let all = geometry.positions();
+                // A few first: near one end of a large STL, almost all points are on one side.
+                let reaches = |side: f32| all.iter().step_by(997).chain(all).any(|p| (Vec3::from(*p).dot(normal) - offset) * side > beside);
+                (below, above) = (reaches(-1.), reaches(1.));
+            }
+            sides[i] = [below || !above, above || !below];
+            if !below || !above {
                 continue;
             }
             bodies[0].push(i as u32);
@@ -1064,7 +1114,8 @@ impl Renderer {
             let instance = &scene.instances[i as usize];
             let to_f32 = |v: DVec3| v.as_vec3().to_array();
             caps.push(Cap {
-                corner: to_f32(cut.0 * cut.1 + axes[0] * low.x + axes[1] * low.y),
+                // Below the faces that lie in the plane.
+                corner: to_f32(cut.0 * (cut.1 - beside) + axes[0] * low.x + axes[1] * low.y),
                 color: scene.inner_color(instance),
                 across: to_f32(axes[0] * (high.x - low.x)),
                 id: i,
@@ -1426,7 +1477,8 @@ impl Renderer {
             paint: if view.section.is_some_and(|s| s.look.contrast) { solid(view.palette.cut) } else { [0.; 4] },
             outlined: view.outline.into(),
             flat_faces: scene.mesh.into(),
-            unused: [0; 2],
+            beside: prepared.beside as f32,
+            outward: if scene.inward == Some(true) { -1. } else { 1. },
             floor: view.floor.map_or([[0.; 4]; 2], |f| floor_lines(&f, view).map(|line| line.map(|v| v as f32))),
         };
         // SAFETY: the buffer is exactly one `Frame` long.
@@ -1449,13 +1501,13 @@ impl Renderer {
         }
     }
 
-    unsafe fn surfaces(&self, scene: &Scene, prepared: &Prepared, drawn: &Drawn, sight: &Sight, pixel_shader: &ID3D11PixelShader) {
+    unsafe fn surfaces(&self, scene: &Scene, prepared: &Prepared, drawn: &Drawn, sight: &Sight, pixel_shader: &[ID3D11PixelShader; 2]) {
         let c = &self.context;
         // SAFETY: the strides match the layouts, and every range was computed from the uploaded data.
         unsafe {
             c.IASetInputLayout(&self.surface_layout);
             c.VSSetShader(&self.surface_vs, None);
-            c.PSSetShader(pixel_shader, None);
+            c.PSSetShader(&pixel_shader[usize::from(scene.mesh && sight.section.is_some())], None);
             self.runs(scene, prepared, (&drawn.order, &drawn.runs), |body, run| self.triangles(scene, body, run, sight));
         }
     }

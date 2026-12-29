@@ -198,7 +198,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
 
     if let Some(section) = shot.section {
         let [low, high] = reach(scene, &section, scene.visible(), "what is shown")?;
-        if low >= section.offset {
+        if low >= section.offset - 1e-6 * (high - low) {
             let [low, high] = [low, high].map(|v| annotate::number(v, 3));
             return Err(format!("The section cuts everything away. In this direction what is shown goes from {low} to {high} {units}. What lies beyond the offset is removed."));
         }
@@ -236,7 +236,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
         // One can see through everything, so whatever is inside the picture is visible.
         for (i, seen) in seen.iter_mut().enumerate().filter(|(i, _)| !scene.show().hidden[*i]) {
             let points = scene.points(&[Id::Body(i as u32)]);
-            let kept = shot.section.is_none_or(|s| points.iter().any(|p| s.above(*p) < 0.));
+            let kept = shot.section.is_none_or(|s| points.iter().any(|p| s.above(*p) < -scene.beside()));
             let on_screen = points.into_iter().map(|p| camera.axes.transpose() * (p - camera.target));
             let (half, aspect) = (camera.height / 2., view.aspect());
             *seen = kept && extent(on_screen).is_some_and(|(low, high)| low.x < half * aspect && high.x > -half * aspect && low.y < half && high.y > -half);

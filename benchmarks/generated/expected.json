@@ -323,6 +323,50 @@
       ]
     ]
   },
+  "dimple.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 7,
+    "envelope_mm": [
+      40,
+      30,
+      10
+    ],
+    "volume_mm3": 11765.427748531962
+  },
+  "dome.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 7,
+    "envelope_mm": [
+      40,
+      30,
+      14
+    ],
+    "volume_mm3": 12234.572251468038
+  },
+  "twist_left.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 6,
+    "envelope_mm": [
+      28.284271247461902,
+      28.284271247461902,
+      40
+    ],
+    "volume_mm3": 16000
+  },
+  "twist_right.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 6,
+    "envelope_mm": [
+      28.284271247461902,
+      28.284271247461902,
+      40
+    ],
+    "volume_mm3": 16000
+  },
   "halves.step": {
     "bodies": 1,
     "unique_bodies": 1,
@@ -362,6 +406,135 @@
         "feature": "fillet",
         "count": 12,
         "radius": 2
+      }
+    ]
+  },
+  "grooves.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 64,
+    "envelope_mm": [
+      120,
+      60,
+      30
+    ],
+    "volume_mm3": 139343.53462528388,
+    "features": [
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 16,
+        "depth": 5,
+        "at": [
+          -45,
+          -15,
+          20
+        ]
+      },
+      {
+        "feature": "pocket",
+        "count": 1,
+        "length": 30,
+        "width": 20,
+        "depth": 6,
+        "at": [
+          -10,
+          -15,
+          14
+        ]
+      },
+      {
+        "feature": "pocket",
+        "count": 1,
+        "length": 20,
+        "width": 16,
+        "at": [
+          40,
+          0,
+          12
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 10,
+        "at": [
+          15,
+          15,
+          20
+        ]
+      },
+      {
+        "feature": "through hole",
+        "count": 1,
+        "diameter": 5,
+        "at": [
+          15,
+          15,
+          7.25
+        ]
+      },
+      {
+        "feature": "fillet",
+        "count": 3,
+        "radius": 1
+      },
+      {
+        "feature": "fillet",
+        "count": 3,
+        "radius": 0.75
+      }
+    ]
+  },
+  "floors.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 39,
+    "envelope_mm": [
+      150,
+      90,
+      40
+    ],
+    "volume_mm3": 496652.9328842988,
+    "features": [
+      {
+        "feature": "blind hole",
+        "count": 2,
+        "diameter": 20,
+        "depth": 30
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 30,
+        "depth": 12.3,
+        "at": [
+          -18,
+          22,
+          40
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 20,
+        "depth": 32,
+        "at": [
+          55,
+          22,
+          40
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 12,
+        "depth": 0.5,
+        "at": [
+          20,
+          22,
+          10.5
+        ]
       }
     ]
   },

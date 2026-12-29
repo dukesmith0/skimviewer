@@ -19,7 +19,8 @@ cbuffer Frame : register(b0) {
     float4 cut_paint;              // of all cuts, or without alpha that of each body
     uint outlined;                 // what is highlighted has the accent's color and thick lines around it, and is not only tinted
     uint flat_faces;               // the normal of a triangle is that of its first corner
-    uint2 unused;
+    float beside;                  // what is nearer to the plane than this lies in it, in mm
+    float outward;                 // -1 if all triangles of an STL are the wrong way round
 };
 
 struct Instance {
@@ -36,7 +37,7 @@ StructuredBuffer<Instance> instances : register(t0);
 StructuredBuffer<uint2> highlights : register(t1);   // instance ID, and face, or edge (top bit), or edge of such a face (second bit)
 StructuredBuffer<uint> face_colors : register(t2);   // 0: use the instance's color
 StructuredBuffer<float3> edge_points : register(t3);
-StructuredBuffer<uint2> segments : register(t4);     // first of its two points, and edge
+StructuredBuffer<uint3> segments : register(t4);     // first of its two points, edge, and where the flat faces beside it look
 
 struct Cap {                       // a rectangle that covers a body's cut
     float3 corner; uint color;
@@ -79,19 +80,26 @@ struct Surface {
     nointerpolation float3 first : FIRST; // the normal of the first corner
     nointerpolation float4 color : COLOR;
     nointerpolation uint2 id : ID;
+    nointerpolation float lean : LEAN;    // of the first corner
     float kept : SV_ClipDistance;
 };
 
-float kept(float3 p) { return cut.w - dot(cut.xyz, p); }
+// From 1 for what faces the side that is cut away to -1 for what faces the other one.
+float lean(float3 normal) { return outward * dot(cut.xyz, normal) * rsqrt(max(dot(normal, normal), 1e-30)); }
+
+// Each surface is moved by `beside` times its lean. So one that lies in the plane stays if material is behind it, and goes
+// if it belongs to what is cut away. Walls end at the plane.
+float kept(float3 p, float lean) { return cut.w - dot(cut.xyz, p) + beside * lean; }
 
 Surface surface_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
     Instance i = instances[index];
     Surface o;
     float3 at = place(i, position);
     o.position = mul(clip, float4(at, 1));
-    o.kept = kept(at);
     float3 n = float3(dot(i.row0.xyz, normal), dot(i.row1.xyz, normal), dot(i.row2.xyz, normal));
     o.normal = o.first = mul((float3x3)view, n);
+    o.lean = lean(n);
+    o.kept = kept(at, flat_faces ? 1 : o.lean); // the other corners of an STL's triangle may have the normal of another one
     uint own = (i.state & 8) ? 0 : face_colors[i.first_face + face];
     float4 color = unpack(own ? own : i.color);
     bool highlighted = (i.state & 1) || ((i.state & 2) && listed(i.id, face));
@@ -133,6 +141,12 @@ float seen_through(Surface i) { return i.color.a * lerp(0.55, 0.16, sqrt(abs(nor
 
 float4 ghost_ps(Surface i) : SV_Target { return float4(light(i.color.rgb, facing(i)), seen_through(i)); }
 
+// With a section, for an STL. Not for all, because the card is slower if a surface can have holes.
+void trim(Surface i) { if (i.kept + beside * (i.lean - 1) < 0) discard; }
+float4 mesh_surface_ps(Surface i) : SV_Target { trim(i); return surface_ps(i); }
+uint2 mesh_id_ps(Surface i) : SV_Target { trim(i); return id_ps(i); }
+float4 mesh_ghost_ps(Surface i) : SV_Target { trim(i); return ghost_ps(i); }
+
 // Weighted blended transparency (McGuire and Bavoil 2013): any number of layers in any order.
 struct Layers { float4 sum : SV_Target0; float hidden : SV_Target1; };
 
@@ -144,6 +158,8 @@ Layers layers_ps(Surface i) {
     o.hidden = alpha;
     return o;
 }
+
+Layers mesh_layers_ps(Surface i) { trim(i); return layers_ps(i); }
 
 float4 screen_vs(uint v : SV_VertexID) : SV_Position { return float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1); }
 
@@ -168,18 +184,21 @@ float4 floor_ps(float4 at : SV_Position) : SV_Target {
 struct Inside {
     float4 position : SV_Position;
     sample float kept : KEPT;
+    nointerpolation float lean : LEAN;
     float all : SV_CullDistance;      // triangles that are cut away as a whole
 };
 
 Inside inside_vs(float3 position : POSITION, float3 normal : NORMAL, uint face : FACE, uint index : INSTANCE) {
-    float3 at = place(instances[index], position);
+    Instance i = instances[index];
+    float3 at = place(i, position);
     Inside o;
     o.position = mul(clip, float4(at, 1));
-    o.kept = o.all = kept(at);
+    o.kept = o.all = kept(at, 1);
+    o.lean = lean(float3(dot(i.row0.xyz, normal), dot(i.row1.xyz, normal), dot(i.row2.xyz, normal)));
     return o;
 }
 
-void inside_ps(Inside i) { if (i.kept < 0) discard; }
+void inside_ps(Inside i) { if (i.kept + beside * (i.lean - 1) < 0) discard; }
 
 struct CapPoint {
     float4 position : SV_Position;
@@ -228,7 +247,7 @@ struct Line {
 // Two triangles per piece of an edge, so that edges have the same width on every screen.
 Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     Instance i = instances[index];
-    uint2 segment = segments[i.first_segment + v / 6];
+    uint3 segment = segments[i.first_segment + v / 6];
     float3 from = place(i, edge_points[segment.x]);
     float3 to = place(i, edge_points[segment.x + 1]);
     float4 a = mul(clip, float4(from, 1));
@@ -254,7 +273,10 @@ Line edge_vs(uint v : SV_VertexID, uint index : INSTANCE) {
     at.z = max(at.z - edge_bias * (highlighted ? 2 : 1), 0);
     Line o;
     o.position = at;
-    o.kept = kept((corner & 1) ? to : from);
+    // One that lies in the plane goes together with the faces beside it.
+    float3 look = (int3(segment.z << 22, segment.z << 12, segment.z << 2) >> 22) / 511.0;
+    look = float3(dot(i.row0.xyz, look), dot(i.row1.xyz, look), dot(i.row2.xyz, look));
+    o.kept = kept((corner & 1) ? to : from, lean(look) < -0.01 ? -1 : 1);
     // Edges of parts only a few pixels across would cover them completely.
     float fade = saturate((i.size * pixels_per_mm - 8) / 40);
     o.color = meant ? accent : float4(edge.rgb, (outline ? 1 : edge_strength) * fade);

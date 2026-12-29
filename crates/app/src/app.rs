@@ -1226,6 +1226,7 @@ impl App {
         let mut cuts: Vec<(usize, Section)> = Vec::new();
         let mut bodies: Vec<Vec<u32>> = Vec::new();
         let mut known = HashMap::new(); // most of a thousand screws are cut in the same way
+        let section = document.scene.level(section);
         for id in document.scene.cuts().0.iter().map(|id| id.body()).filter(|b| !document.scene.outline.contains_key(b)) {
             let instance = &document.scene.instances[id as usize];
             let plane = section.seen_from(&instance.world);

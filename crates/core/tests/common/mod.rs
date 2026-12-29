@@ -1,6 +1,9 @@
 use glam::DAffine3;
+use skimview_core::camera::Camera;
 use skimview_core::load::Kernel;
 use skimview_core::model::{FACE_FAILED, Face, Geometry, Header, Model, Node, aligned};
+use skimview_core::render::{CAP, Palette, Renderer, Scene, Style, View};
+use skimview_core::section::Section;
 use skimview_core::stl;
 use std::path::Path;
 
@@ -19,9 +22,15 @@ pub fn exported(model: &Model) -> Vec<u8> {
 /// A saved model as it would be after a trip through an STL file, without some of its triangles.
 #[allow(dead_code)] // not every test program uses it
 pub fn mesh(name: &str, without: usize) -> Model {
-    let mut mesh = stl::read(&exported(&model(name))).unwrap();
-    mesh.corners.drain(..without * 3);
-    let mut model = Model::new(mesh.structure(name));
+    mesh_of(&model(name), |corners| _ = corners.drain(..without * 3))
+}
+
+/// Every body of a model as it would be after a trip through an STL file, with other triangles.
+#[allow(dead_code)] // not every test program uses it
+pub fn mesh_of(model: &Model, change: impl FnOnce(&mut Vec<[f32; 3]>)) -> Model {
+    let mut mesh = stl::read(&exported(model)).unwrap();
+    change(&mut mesh.corners);
+    let mut model = Model::new(mesh.structure("mesh"));
     model.geometry[0] = Some(mesh.body().unwrap());
     model
 }
@@ -104,4 +113,17 @@ pub fn nodes(places: &[DAffine3]) -> Vec<Node> {
         Node { body: 0, transform: Some(std::array::from_fn(|i| if i % 4 == 3 { t[i / 4] } else { m[i / 4][i % 4] })), ..Default::default() }
     };
     places.iter().map(node).collect()
+}
+
+/// The filled area of each body's cut in mm², counted in pixels, looking straight at the plane.
+#[allow(dead_code)] // not every test program uses it
+pub fn cut_areas(model: &Model, section: Section) -> Vec<f64> {
+    let (toward, mut scene) = (section.normal(), Scene::of(model));
+    let mut camera = Camera::angles(toward.x.atan2(-toward.y).to_degrees(), toward.z.asin().to_degrees());
+    camera.fit(scene.points(&[]), 1.);
+    let view = View { camera, width: 1600, height: 1600, style: Style::Solid, edges: true, palette: Palette::default(), scale: 1., floor: None, section: Some(section), hovered: None, outline: true };
+    let ids = Renderer::new(true).unwrap().ids(&mut scene, &view).unwrap();
+    let mut out = vec![0.; scene.instances.len()];
+    ids.iter().flatten().filter(|(_, face)| *face == CAP).for_each(|(body, _)| out[body as usize] += (camera.height / 1600.).powi(2));
+    out
 }

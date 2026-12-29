@@ -239,14 +239,14 @@ impl Mesh {
 }
 
 /// Rust ends the program if there is no memory for a `Vec`, unless it is asked in this way.
-fn room<T>(length: usize) -> Result<Vec<T>, &'static str> {
+pub(crate) fn room<T>(length: usize) -> Result<Vec<T>, &'static str> {
     let mut list = Vec::new();
     list.try_reserve_exact(length).map_err(|_| NO_ROOM)?;
     Ok(list)
 }
 
 /// For each corner, the number of its point. Equal points get the same number. Also how many points there are.
-fn points(corners: &[[f32; 3]]) -> Result<(Vec<u32>, usize), &'static str> {
+pub(crate) fn points(corners: &[[f32; 3]]) -> Result<(Vec<u32>, usize), &'static str> {
     const NONE: u32 = u32::MAX;
     // A table of our own, because it has to hold millions of points. The start is random, so that nobody can make a
     // file in which all points end up in the same place.

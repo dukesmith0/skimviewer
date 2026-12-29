@@ -8,10 +8,10 @@ use crate::features::{connected, triangles, wide};
 use crate::load::{self, Kernel};
 use crate::mass::Mass;
 use crate::measure::{Basis, scale};
-use crate::model::{Edge, FACE_KINDS, Geometry, Id, Instance, Model};
+use crate::model::{EDGE_KINDS, Edge, FACE_KINDS, Geometry, Id, Instance, Model};
 use crate::render::Scene;
 use crate::reply::{cut as shortened, rounded, short};
-use crate::section::{Section, closed};
+use crate::section::{Section, closed, inward};
 use crate::shot;
 use glam::DVec3;
 use serde_json::{Value, json};
@@ -36,57 +36,90 @@ struct Cut {
     size: f64,
 }
 
-/// `None` if the plane does not touch the body, or only lies on it from outside.
+/// `None` if no material lies on both sides of the plane. A face that lies in the plane is not cut.
 fn through(g: &Geometry, instance: &Instance, body: u32, section: &Section, mesh: bool) -> Option<Cut> {
     let at = |i: u32| instance.world.transform_point3(g.origin() + wide(g.positions()[i as usize]));
     let normal = section.normal();
     let (low, high) = g.positions().iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(wide(*p)), h.max(wide(*p))));
-    // As in a picture, a face that lies in the plane belongs to what is cut away. The points are only good to seven digits.
     let size = low.distance(high) * scale(&instance.world);
-    let slack = 1e-6 * size;
+    let slack = section.beside;
+    let beyond = |side: f64| g.indices().iter().any(|&i| section.above(at(i)) * side > slack);
+    if !beyond(1.) || !beyond(-1.) {
+        return None;
+    }
     let mirrored = instance.world.matrix3.determinant() < 0.;
     let bits = |i: u32| g.positions()[i as usize].map(|v| (v + 0.).to_bits());
 
     let mut numbers = HashMap::new();
     let mut ends: Vec<DVec3> = Vec::new();
     let mut pieces: Vec<[usize; 2]> = Vec::new();
-    let (mut basis, mut round) = (if mesh { Basis::Sampled } else { Basis::Exact }, false);
+    let mut flush: Vec<[usize; 2]> = Vec::new(); // from one corner in the plane to another
+    // Around the triangles that lie in the plane, the wrong way round: those that face what is cut away, and the others.
+    let mut bare: [Vec<[usize; 2]>; 2] = Default::default();
+    let (mut basis, mut round, mut curved) = (if mesh { Basis::Sampled } else { Basis::Exact }, false, [false; 2]);
     for face in g.faces() {
-        let before = pieces.len();
+        let before = pieces.len() + flush.len();
         for triangle in triangles(g, face) {
             let points = triangle.map(at);
             let height = points.map(|p| section.above(p));
-            let up = height.map(|h| h > -slack);
+            let up = height.map(|h| h >= -slack);
+            let level = height.map(|h| h.abs() <= slack);
+            // Where the plane goes through a side, or a corner that lies in it. Every triangle there has the same number for that.
+            let mut meet = |a: usize, b: usize| {
+                let top = if up[a] { a } else { b };
+                let (a, b) = if level[top] { (top, top) } else { (a, b) };
+                let (from, to) = (bits(triangle[a]), bits(triangle[b]));
+                *numbers.entry([from.min(to), from.max(to)]).or_insert_with(|| {
+                    ends.push(if a == b { points[a] } else { points[a].lerp(points[b], (height[a] / (height[a] - height[b])).clamp(0., 1.)) });
+                    ends.len() - 1
+                })
+            };
+            if level == [true; 3] {
+                let [a, b, c] = [0, 1, 2].map(|i| meet(i, i));
+                let side = usize::from((normal.dot((points[1] - points[0]).cross(points[2] - points[0])) > 0.) == mirrored);
+                bare[side].extend(if mirrored { [[a, b], [b, c], [c, a]] } else { [[b, a], [c, b], [a, c]] });
+                curved[side] |= g.face_edges()[face.first_edge as usize..][..face.edge_count as usize].iter().any(|&e| EDGE_KINDS[g.edges()[e as usize].kind as usize] != "line");
+                continue;
+            }
             let alone = match up {
                 [a, b, c] if a == b && b == c => continue,
                 [a, b, _] if a == b => 2,
                 [a, _, c] if a == c => 1,
                 _ => 0,
             };
-            // Where the plane goes through a side. Its two triangles have the same number for that.
-            let mut meet = |a: usize, b: usize| {
-                let (from, to) = (bits(triangle[a]), bits(triangle[b]));
-                *numbers.entry([from.min(to), from.max(to)]).or_insert_with(|| {
-                    ends.push(points[a].lerp(points[b], (height[a] / (height[a] - height[b])).clamp(0., 1.)));
-                    ends.len() - 1
-                })
-            };
-            let (first, second) = (meet(alone, (alone + 1) % 3), meet(alone, (alone + 2) % 3));
-            pieces.push(if up[alone] == mirrored { [second, first] } else { [first, second] });
+            let others = [(alone + 1) % 3, (alone + 2) % 3];
+            let [first, second] = others.map(|other| meet(alone, other));
+            let piece = if up[alone] == mirrored { [second, first] } else { [first, second] };
+            if level[alone] || others.iter().all(|&i| level[i]) { flush.push(piece) } else { pieces.push(piece) }
         }
-        if pieces.len() > before {
+        if pieces.len() + flush.len() > before {
             basis = basis.max(Basis::of(face.flags));
             round |= FACE_KINDS[face.kind as usize] != "plane";
         }
     }
-    let mut groups = connected(ends.len(), pieces.iter().map(|[a, b]| (*a, *b)));
+    let area = |pieces: &[[usize; 2]]| pieces.iter().map(|p| p.map(|i| ends[i] - ends[0])).map(|[a, b]| normal.dot(a.cross(b)) / 2.).sum::<f64>();
+    let side = usize::from(mesh && inward(g)); // all of its triangles may be the wrong way round
+    round |= curved[side];
+    // What is below the plane, without what ends there. Two pieces that run to and fro between the same points are no border.
+    flush.append(&mut bare[side]);
+    let way = |[a, b]: [usize; 2]| b.cmp(&a) as i32;
+    let mut net: HashMap<[usize; 2], i32> = HashMap::new();
+    flush.iter().for_each(|&[a, b]| *net.entry([a.min(b), a.max(b)]).or_default() += way([a, b]));
+    flush.retain(|&[a, b]| {
+        let left = net.get_mut(&[a.min(b), a.max(b)]).expect("just counted");
+        let stays = *left * way([a, b]) > 0;
+        *left -= if stays { way([a, b]) } else { 0 };
+        stays
+    });
+    pieces.append(&mut flush);
+    let area = if mesh { area(&pieces).abs() } else { area(&pieces) };
+    let connected = connected(ends.len(), pieces.iter().map(|[a, b]| (*a, *b)));
+    let mut groups: Vec<usize> = pieces.iter().map(|[a, _]| connected[*a]).collect();
     groups.sort_unstable();
     groups.dedup();
     let pieces: Vec<[DVec3; 2]> = pieces.into_iter().map(|p| p.map(|i| ends[i])).collect();
-    let around = *ends.first()?;
-    let area: f64 = pieces.iter().map(|[a, b]| normal.dot((a - around).cross(b - around)) / 2.).sum();
-    let area = if mesh { area.abs() } else { area }; // all of its triangles may be the wrong way round
-    let (low, high) = ends.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
+    pieces.first()?;
+    let (low, high) = pieces.as_flattened().iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
     let length = pieces.iter().map(|[a, b]| a.distance(*b)).sum();
     let ask = round && basis != Basis::Sampled;
     Some(Cut { body, pieces, outlines: groups.len(), length, area, low, high, basis: if round { Basis::Sampled } else { basis }, round: ask, size })
@@ -157,6 +190,7 @@ pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Mod
     if let Some(b) = body {
         shot::check(model, scene, Id::Body(b))?;
     }
+    let section = &scene.level(*section);
     let bodies = (0..).zip(&scene.instances).filter(|(b, _)| body.is_none_or(|only| only == *b));
     let mut cuts: Vec<Cut> = bodies.filter_map(|(b, i)| through(scene.geometry(b)?, i, b, section, model.structure.mesh)).collect();
     if cuts.is_empty() {

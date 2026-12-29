@@ -218,6 +218,8 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **Lengths on flat parts of 10 m and more are good to 7 digits,** such as 0.0002 mm on 12,345 mm
 - **Tolerances and datums in a STEP file (PMI) are not read,** only the notes, and those only if the file has them as text and not just as lines. Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
+- **`diff` can miss a dent and a bump that change places within one spline face,** and says "same"
+- **`diff` of two STL files with different numbers of triangles can miss an edit that is smaller than the steps of their curves.** It says how far apart the surfaces are then. With equal numbers it sees every edit larger than six digits. If one was exported in steps over 30°, or with a broken mesh, it can say "changed" for an unchanged part. So it did for 1 of 150 random parts, exported in steps of 17° and of 6°
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)
 - **A body that the file hides comes last.** Who shows it while the file still loads waits longer
 - **A face that could only be converted with coarser triangles** can be up to 10 times further off than `check` assumes, but only in the size of a turned body or a distance marked "sampled". Nothing marks such a face yet
@@ -353,8 +355,8 @@ Whole program of the CLI from start to exit, model and volumes already in the ca
 
 | Model | Through holes | Blind holes | Pockets | Fillets | Chamfers | Unknown |
 |---|---|---|---|---|---|---|
-| KR600_R2830-4.stp | 83 | 70 | 8 | 543 | 6 | 845 |
-| RC_Buggy_2_front_suspension.stp | 218 | 114 | 53 | 2,564 | 350 | 2,696 |
+| KR600_R2830-4.stp | 83 | 62 | 8 | 543 | 6 | 853 |
+| RC_Buggy_2_front_suspension.stp | 218 | 78 | 53 | 2,564 | 350 | 2,732 |
 | 11752.stp | 91 | 2 | | 104 | 12 | 326 |
 | as1-oc-214.stp | 22 | | | | | 13 |
 | nist_ctc_02_asme1_rc.stp | 10 | 74 | 3 | 128 | | 35 |

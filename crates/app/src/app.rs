@@ -2523,7 +2523,7 @@ pub mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let files = ["a.stl", "b.stl"].map(|name| folder.join(name));
         for (file, name) in files.iter().zip(["block", "torus"]) {
-            std::fs::write(file, stl::write(&model(name), None).unwrap()).unwrap();
+            std::fs::write(file, stl::write(&model(name), &[0]).unwrap()).unwrap();
         }
         let mut app = app();
         app.settings.snap = true;

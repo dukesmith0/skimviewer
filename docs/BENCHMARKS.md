@@ -354,9 +354,9 @@ Whole program of the CLI from start to exit, model and volumes already in the ca
 
 | Model | Through holes | Blind holes | Pockets | Fillets | Chamfers | Unknown |
 |---|---|---|---|---|---|---|
-| KR600_R2830-4.stp | 83 | 70 | 8 | 543 | 6 | 845 |
-| RC_Buggy_2_front_suspension.stp | 218 | 114 | 53 | 2,564 | 350 | 2,696 |
-| 11752.stp | 91 | 2 | | 104 | 12 | 326 |
+| KR600_R2830-4.stp | 83 | 62 | 8 | 543 | 6 | 853 |
+| RC_Buggy_2_front_suspension.stp | 218 | 78 | 53 | 2,564 | 350 | 2,732 |
+| 11752.stp | 91 | | | 104 | 12 | 328 |
 | as1-oc-214.stp | 22 | | | | | 13 |
 | nist_ctc_02_asme1_rc.stp | 10 | 74 | 3 | 128 | | 35 |
 | nist_ftc_10_asme1_rb.stp | 22 | 8 | 1 | 104 | | 7 |

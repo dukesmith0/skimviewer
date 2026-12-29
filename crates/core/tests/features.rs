@@ -66,6 +66,14 @@ fn each_feature_has_its_name_and_sizes() {
         list
     };
     assert!(check("halves").iter().all(|f| f["feature"] != "unknown"));
+    // What stands in the middle of a round groove cannot be drilled away. Pins beside the middle can stay in a hole, and the round
+    // outside of a part, where rounded edges lead from the floor of a stepped hole, is no boss in it.
+    let list = check("grooves");
+    let around: Vec<&Value> = list.iter().filter(|f| f["why"] == "round inside, around a boss").collect();
+    assert_eq!(around.iter().map(|f| f["count"].as_u64().unwrap()).sum::<u64>(), 2, "{list:#?}");
+    // Islands do not change the depth, and a step in the outline does.
+    let depth = |length: u32| &list.iter().find(|f| f["length"] == length).unwrap()["depth"];
+    assert_eq!((depth(30), depth(20)), (&json!(6), &json!([8, 12])));
     let list = check("features");
     // A hole goes down into the plate, and has the reason beside its name.
     let hole = list.iter().find(|f| f["diameter"] == 8).unwrap();

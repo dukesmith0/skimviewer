@@ -260,19 +260,67 @@ impl Body<'_> {
 
     /// Degrees around the axis that these faces cover.
     fn turn(&self, round: &Round) -> f64 {
+        let points = |triangle: &[u32; 3]| triangle.map(|i| wide(self.g.positions()[i as usize]));
+        self.covered(round, round.faces.iter().flat_map(|f| triangles(self.g, &self.g.faces()[*f as usize])).map(points))
+    }
+
+    /// These faces and all that one reaches from them.
+    fn spread(&self, mut all: BTreeSet<u32>, to: impl Fn(u32, Bend) -> bool) -> BTreeSet<u32> {
+        let mut next = Vec::from_iter(all.iter().copied());
+        while let Some(f) = next.pop() {
+            next.extend(self.beside(f).filter(|b| to(b.0, b.2.bend)).map(|b| b.0).filter(|f| all.insert(*f)));
+        }
+        all
+    }
+
+    /// Something stands on the axis at the end that these faces close, so that this is a groove around it. `up` is the way out,
+    /// `open` how far that is, and `radius` that of the hole at its floor.
+    fn boss(&self, round: &Round, up: DVec3, open: f64, radius: f64, bore: &[u32], closing: &[u32]) -> bool {
+        let height = |p: DVec3| (p - round.point).dot(up);
+        let away = |p: DVec3| p - round.point - up * height(p);
+        let low = closing.iter().flat_map(|f| self.points(*f)).map(|(p, _)| height(p)).fold(f64::INFINITY, f64::min);
+        // What stands there is cut a little above the floor. Rounded edges can lead to other sides of the part, which are not in the hole.
+        let level = low + 0.01 * (open - low);
+        let cut = |f: u32| {
+            triangles(self.g, &self.g.faces()[f as usize]).iter().filter_map(move |triangle| {
+                let p = triangle.map(|i| wide(self.g.positions()[i as usize]));
+                let normal: DVec3 = triangle.iter().map(|i| wide(self.g.normals()[*i as usize])).sum();
+                let mut ends = [(0, 1), (1, 2), (2, 0)].into_iter().map(|(a, b)| (p[a], p[b])).filter(|(a, b)| (height(*a) > level) != (height(*b) > level)).map(|(a, b)| a.lerp(b, (level - height(a)) / (height(b) - height(a))));
+                let [a, b] = [ends.next()?, ends.next()?];
+                let outward = (normal - up * normal.dot(up)).normalize_or_zero().dot(away(a + b - round.point).normalize_or_zero()) > 0.1;
+                (outward && away(a).length().max(away(b).length()) < radius - 1e-4).then_some([a, b, b])
+            })
+        };
+        let near = |f: u32| self.points(f).any(|(p, _)| away(p).length() < radius);
+        let inner = self.spread(closing.iter().copied().collect(), |f, bend| matches!(bend, Bend::Concave | Bend::Tangent) && !bore.contains(&f) && near(f));
+        let floor = |f: u32| self.kind(f) == "plane" && self.normal(f).cross(up).length() < 1e-4;
+        let mut standing: BTreeSet<u32> = inner.into_iter().filter(|f| !floor(*f)).collect();
+        // One thing at a time. It takes up less than half a turn if it is beside the axis. A round boss can have slits.
+        let mut thing: BTreeSet<u32> = standing.iter().copied().filter(|f| self.round(*f).is_some_and(|r| !r.inside && r.kind != "sphere" && r.coaxial(round))).collect();
+        while let Some(&any) = standing.first() {
+            let whole = self.spread(if thing.is_empty() { BTreeSet::from([any]) } else { thing }, |f, _| standing.contains(&f));
+            if self.covered(round, whole.iter().flat_map(|f| cut(*f))) > 180. {
+                return true;
+            }
+            standing.retain(|f| !whole.contains(f));
+            thing = BTreeSet::new();
+        }
+        false
+    }
+
+    /// Degrees around the axis that these triangles cover.
+    fn covered(&self, round: &Round, triangles: impl Iterator<Item = [DVec3; 3]>) -> f64 {
         let first = round.axis.any_orthonormal_vector();
         let second = round.axis.cross(first);
         let angle = |p: DVec3| (p - round.point).dot(second).atan2((p - round.point).dot(first)).to_degrees();
         let mut seen = [false; 360];
-        for &f in &round.faces {
-            for triangle in triangles(self.g, &self.g.faces()[f as usize]) {
-                let [a, b, c] = triangle.map(|i| angle(wide(self.g.positions()[i as usize])));
-                let turned = |v: f64| (v - a + 540.).rem_euclid(360.) - 180.;
-                let (from, to) = (turned(b).min(turned(c)).min(0.), turned(b).max(turned(c)).max(0.));
-                // A little less than it is. Otherwise two slits would close.
-                for degree in (a + from + 0.01).floor() as i32..=(a + to - 0.01).floor() as i32 {
-                    seen[degree.rem_euclid(360) as usize] = true;
-                }
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(angle);
+            let turned = |v: f64| (v - a + 540.).rem_euclid(360.) - 180.;
+            let (from, to) = (turned(b).min(turned(c)).min(0.), turned(b).max(turned(c)).max(0.));
+            // A little less than it is. Otherwise two slits would close.
+            for degree in (a + from + 0.01).floor() as i32..=(a + to - 0.01).floor() as i32 {
+                seen[degree.rem_euclid(360) as usize] = true;
             }
         }
         seen.iter().filter(|s| **s).count() as f64
@@ -432,7 +480,7 @@ fn holes(body: &Body, rounds: &[Round], round_of: &[Option<usize>]) -> Vec<Featu
             Unclear,
         }
         let mut ends = [End::Nothing; 2];
-        let (mut floors, mut flat) = (Vec::new(), true);
+        let (mut closing, mut flat) = (Vec::new(), true);
         for tip in parts.iter().filter(|r| r.is_tip()) {
             ends[usize::from(tip.ends[1] < tip.ends[0])] = End::Closed;
         }
@@ -447,8 +495,8 @@ fn holes(body: &Body, rounds: &[Round], round_of: &[Option<usize>]) -> Vec<Featu
                 Bend::Tangent if beside.is_some_and(|r| !r.inside && r.kind == "torus") => End::Open,
                 _ => End::Unclear,
             };
-            if found == End::Closed && body.kind(other) == "plane" {
-                floors.push(other);
+            if found == End::Closed {
+                closing.push(other);
             }
             flat &= to - from < 1e-3;
             // A hole that comes in from the side does not open the end.
@@ -463,9 +511,16 @@ fn holes(body: &Body, rounds: &[Round], round_of: &[Option<usize>]) -> Vec<Featu
         if ends.iter().any(|e| matches!(e, End::Nothing | End::Unclear)) || closed == 2 {
             return body.unknown(faces, if closed == 2 { "round inside and closed at both ends" } else { "round inside, but its ends do not tell whether it goes through" });
         }
-        faces.extend(floors);
+        // How far out the upper and the lower end are.
+        let width = |up: bool| parts.iter().filter(|r| if up { r.high >= high - 1e-4 } else { r.low <= low + 1e-4 }).map(|r| r.ends[usize::from(up)]).fold(0., f64::max);
+        let (up, open) = if ends[0] == End::Closed { (axis, high) } else { (-axis, -low) };
+        let around_boss = body.boss(parts[0], up, open, width(ends[1] == End::Closed), &faces, &closing);
+        faces.extend(closing.into_iter().filter(|f| body.kind(*f) == "plane"));
         faces.sort_unstable();
         faces.dedup();
+        if around_boss {
+            return body.unknown(faces, "round inside, around a boss");
+        }
 
         let bores: Vec<&&Round> = parts.iter().filter(|r| r.kind == "cylinder").collect();
         let (start, end) = parts.iter().filter(|r| !r.is_tip()).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), r| (l.min(r.low), h.max(r.high)));
@@ -489,7 +544,6 @@ fn holes(body: &Body, rounds: &[Round], round_of: &[Option<usize>]) -> Vec<Featu
             }
         }
         // From the open end. If both are, from the wider one.
-        let width = |up: bool| parts.iter().filter(|r| if up { r.high >= high - 1e-4 } else { r.low <= low + 1e-4 }).map(|r| r.ends[usize::from(up)]).fold(0., f64::max);
         let from_top = if closed == 1 { ends[1] == End::Open } else { width(true) >= width(false) - 1e-4 };
         let fitted = parts.iter().any(|r| r.fitted);
         Feature {
@@ -644,7 +698,20 @@ fn pocket(body: &Body, rounds: &[Round], round_of: &[Option<usize>], bored: &[bo
         let (low, high) = ground_faces.iter().flat_map(|f| body.points(*f)).map(|(p, _)| p.dot(d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
         high - low
     };
-    let heights: Vec<f64> = walls.iter().map(|w| height(*w) - ground).collect();
+    // Only the outline tells the depth, and not an island. It has the point that is farthest out.
+    let edges = &body.around[floor as usize];
+    let mut corner = HashMap::new();
+    let ends = edges.iter().enumerate().flat_map(|(i, e)| {
+        let Edge { first_point, point_count, .. } = body.g.edges()[*e as usize];
+        [first_point, first_point + point_count - 1].map(|p| (i, body.g.edge_points()[p as usize].map(f32::to_bits)))
+    });
+    let pairs: Vec<_> = ends.map(|(i, p)| (i, *corner.entry(p).or_insert(i))).collect();
+    let line = connected(edges.len(), pairs);
+    let out = |i: &usize| body.line(edges[*i]).map(|p| p.dot(along)).fold(f64::NEG_INFINITY, f64::max);
+    let farthest = (0..edges.len()).max_by(|a, b| out(a).total_cmp(&out(b)))?;
+    let outline: BTreeSet<u32> = body.beside(floor).zip(&line).filter(|(_, l)| **l == line[farthest]).map(|(b, _)| b.0).collect();
+    let outline = body.spread(outline, |f, _| walls.contains(&f) || corners.contains(&f));
+    let heights: Vec<f64> = walls.iter().filter(|w| outline.contains(w)).map(|w| height(*w) - ground).collect();
     let (least, most) = heights.iter().fold((f64::INFINITY, 0.), |(l, h): (f64, f64), v| (l.min(*v), h.max(*v)));
     let mut sizes = vec![("length", extent(along)), ("width", extent(normal.cross(along))), ("depth", least)];
     if most - least > 1e-3 {

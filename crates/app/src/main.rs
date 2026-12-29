@@ -17,7 +17,7 @@ mod window;
 use app::App;
 use egui::ViewportId;
 use registration::{Registration, Switches};
-use settings::Settings;
+use settings::{Saved, Settings};
 use skimview_core::PRODUCT;
 use skimview_core::load::Kernel;
 use skimview_core::model::Id;
@@ -68,8 +68,7 @@ enum Happened {
 
 struct Main {
     app: App,
-    /// As they were when this window opened.
-    settings: Settings,
+    saved: Saved,
     proxy: EventLoopProxy<Happened>,
     /// Started before the window, because it takes as long.
     renderer: Option<JoinHandle<windows::core::Result<Renderer>>>,
@@ -168,7 +167,7 @@ fn main() {
         }
     }
     app.open(files);
-    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), handed: None, next: None, closing };
+    let mut main = Main { app, saved: Saved::new(settings), proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), handed: None, next: None, closing };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -301,18 +300,19 @@ impl Main {
             Some(what) => self.choose_target(what),
             None => {}
         }
-        self.remember();
         if good && self.app.loading.is_none() {
             self.app.look_at_start();
         }
     }
 
-    /// What the next start of the app and other windows have to know at once.
-    fn remember(&mut self) {
-        let (before, now) = (&mut self.settings, &self.app.settings);
-        if (before.library, before.check_for_updates, &before.reopen) != (now.library, now.check_for_updates, &now.reopen) {
-            now.save(before);
-            (before.library, before.check_for_updates, before.reopen) = (now.library, now.check_for_updates, now.reopen.clone());
+    /// Where the window is. Minimized, it keeps what it was before.
+    fn note_place(&mut self) {
+        let Some(open) = self.open.as_ref().filter(|open| open.window.is_minimized() != Some(true)) else { return };
+        let settings = &mut self.app.settings;
+        settings.maximized = open.window.is_maximized();
+        if let (false, Ok(at)) = (settings.maximized, open.window.outer_position()) {
+            let size = open.window.inner_size();
+            settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
         }
     }
 
@@ -475,6 +475,10 @@ impl ApplicationHandler<Happened> for Main {
             self.app.look_for_changes();
         }
         match &event {
+            WindowEvent::Focused(false) => {
+                self.note_place();
+                self.saved.save_changes(&mut self.app.settings);
+            }
             WindowEvent::CloseRequested => return events.exit(),
             WindowEvent::RedrawRequested => {
                 self.take(events);
@@ -496,8 +500,18 @@ impl ApplicationHandler<Happened> for Main {
             WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true) if open.dark.is_some() => open.title_bar(),
             _ => {}
         }
+        let Some(open) = &mut self.open else { return };
         if open.input.on_window_event(&open.window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
             open.window.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.note_place();
+        self.saved.look(&mut self.app.settings, Instant::now());
+        // A picture that is wanted later is asked for again by the one that comes with this.
+        if let Some(due) = self.saved.due.filter(|due| !matches!(events.control_flow(), ControlFlow::WaitUntil(at) if at <= *due)) {
+            events.set_control_flow(ControlFlow::WaitUntil(due));
         }
     }
 
@@ -505,14 +519,10 @@ impl ApplicationHandler<Happened> for Main {
         self.closing.store(true, Ordering::Relaxed);
         self.handed = None;
         self.app.finish_saving();
-        let Some(open) = &self.open else { return };
-        let settings = &mut self.app.settings;
-        settings.maximized = open.window.is_maximized();
-        if let (false, Ok(at)) = (settings.maximized || open.window.is_minimized() == Some(true), open.window.outer_position()) {
-            let size = open.window.inner_size();
-            settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
+        if self.open.is_some() {
+            self.note_place();
+            self.saved.save(&mut self.app.settings);
         }
-        settings.save(&self.settings);
     }
 }
 

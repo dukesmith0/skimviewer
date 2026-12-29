@@ -241,7 +241,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 **Bottom bar:** pointer with a menu (Select, drag to rotate; Pan, Shift + drag; Zoom to box), Measure, and an in/mm switch that updates every number at once.
 - All tools are line icons in one style and the text's color: a pointer, a hand, a dashed box, a ruler. The button shows the active tool, and name and key appear under the mouse. Views, Section and Display match: a cube, a cube with a cut, an eye
 
-**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
+**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. Settings, recent files and place are saved 2 s after the last change, when the window loses the focus, and when it closes. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
 **Views:** Home (`4`), Fit (`F`), a clickable cube with faces, edges and corners, "Keep cube". Shift + arrows go to the cube's next view: from the front, right shows the edge between front and right, and up from there the corner with the top.
 
@@ -612,6 +612,7 @@ What is not said above.
 | In the app, a selected face or body is only tinted, a little darker than what is under the mouse (O) | For people who cannot tell the colors apart, the tree and the table say what is selected |
 | In pictures of CLI and MCP, what is highlighted gets thicker lines around it, at most 500 | Whoever gets only the picture must not depend on color. The graphics card looks for each line |
 | Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved elsewhere has to come back first. Nothing runs while idle, and a slow network drive stops nothing |
+| Everything is saved soon after a change, not only at the end. Of what another window has saved, only what was changed here is replaced | Windows can shut down without the app hearing of it (winit 0.30) |
 | Reference pictures of the tests keep a white background | They were compared with other programs' pictures |
 | Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of text and buttons. It is not remembered | egui brings it along, and it helps whoever finds 13 point text too small |
 | No support for screen readers (O) | It would take another library (`accesskit_winit`). Names and roles are there already |

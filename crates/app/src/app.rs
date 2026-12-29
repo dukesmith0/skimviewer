@@ -262,6 +262,7 @@ pub struct Tab {
     document: Option<Document>,
     loading: Option<Loading>,
     error: Option<String>,
+    unread: bool,
     camera: Camera,
     gliding: Option<Glide>,
     touched: bool,
@@ -292,6 +293,7 @@ impl Tab {
             document: None,
             loading: None,
             error: None,
+            unread: false,
             camera: home(up),
             gliding: None,
             touched: false,
@@ -338,6 +340,8 @@ pub struct App {
     pub document: Option<Document>,
     pub loading: Option<Loading>,
     pub error: Option<String>,
+    /// The file could not be read. An error can also be about something else, such as an export.
+    unread: bool,
     pub camera: Camera,
     pub gliding: Option<Glide>,
     /// The user has moved the camera. Until then it follows the model.
@@ -427,6 +431,7 @@ impl App {
             document: None,
             loading: None,
             error: None,
+            unread: false,
             camera: home(settings.display.up),
             gliding: None,
             touched: false,
@@ -498,7 +503,7 @@ impl App {
         }
         let Some(first) = first else { return };
         self.go(first);
-        if self.error.is_some() && self.loading.is_none() {
+        if self.unread && self.loading.is_none() {
             self.reload(); // it may be there now
         }
     }
@@ -513,10 +518,11 @@ impl App {
     /// Exchanges what is on the screen with what a tab has.
     fn swap(&mut self, tab: usize) {
         use std::mem::swap;
-        let Tab { path: _, number: _, looked: _, document, loading, error, camera, gliding, touched, fitted, measurement, section, hub, put_away, tracing, traced, untraced, selection, asleep } = &mut self.tabs[tab];
+        let Tab { path: _, number: _, looked: _, document, loading, error, unread, camera, gliding, touched, fitted, measurement, section, hub, put_away, tracing, traced, untraced, selection, asleep } = &mut self.tabs[tab];
         swap(document, &mut self.document);
         swap(loading, &mut self.loading);
         swap(error, &mut self.error);
+        swap(unread, &mut self.unread);
         swap(camera, &mut self.camera);
         swap(gliding, &mut self.gliding);
         swap(touched, &mut self.touched);
@@ -558,7 +564,7 @@ impl App {
         self.count += 1;
         self.tabs[tab].looked = self.count;
         self.new_texts = true;
-        if self.document.is_none() && self.loading.is_none() && self.error.is_none() {
+        if self.document.is_none() && self.loading.is_none() && !(self.unread && self.error.is_some()) {
             self.reload();
         }
         self.find_edges(); // the option may have been switched on in another tab
@@ -664,7 +670,7 @@ impl App {
 
     /// While nothing else is being read: the next file that is not there yet, so that it is when somebody goes to it.
     fn read_ahead(&mut self) {
-        let fresh = |t: &Tab| t.document.is_none() && t.error.is_none() && t.asleep.is_none();
+        let fresh = |t: &Tab| t.document.is_none() && !(t.unread && t.error.is_some()) && t.asleep.is_none();
         let next = (1..self.tabs.len()).map(|i| (self.tab + i) % self.tabs.len()).find(|&t| fresh(&self.tabs[t]));
         let Some(next) = next.filter(|_| self.loading.is_none() && self.tabs.iter().all(|t| t.loading.is_none())) else { return };
         if self.tabs.iter().flat_map(|t| &t.document).map(Document::weight).sum::<usize>() <= self.room / 2 {
@@ -730,7 +736,7 @@ impl App {
             document.count_failed(); // it stays on screen as far as it got
             document.complete |= document.model.check_complete().is_ok(); // an STL that was still being sorted
         }
-        self.error = None;
+        (self.error, self.unread) = (None, false);
         self.loading = Some(Loading { path, messages, arrived: false, stamp: None });
     }
 
@@ -928,7 +934,7 @@ impl App {
                 }
                 Message::Done(Err(error)) => {
                     self.loading = None;
-                    self.error = Some(error);
+                    (self.error, self.unread) = (Some(error), true);
                     self.new_texts = true;
                     if let (true, Some(document)) = (arrived, &mut self.document) {
                         document.count_failed();
@@ -2332,6 +2338,46 @@ pub mod tests {
         assert!(app.document.is_none() && app.loading.is_some());
         until(&mut app, |a| a.loading.is_none());
         assert_eq!((app.camera, app.section, app.document.as_ref().unwrap().model.structure.file.unit.as_str()), (camera, section, "in"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// STL files, because these need no kernel. The failure arrives while the tab on the screen is still being read.
+    #[test]
+    fn a_failed_export_leaves_no_tab_empty() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-failed-export-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["a.stl", "b.stl"].map(|name| folder.join(name));
+        for (file, name) in files.iter().zip(["block", "torus"]) {
+            std::fs::write(file, stl::write(&model(name), None).unwrap()).unwrap();
+        }
+        let mut app = app();
+        app.settings.snap = true;
+        app.room = 0; // each tab is read when somebody goes to it
+        app.open(files.to_vec());
+        until(&mut app, |a| a.loading.is_none());
+        app.save(folder.join("no/such/folder.stl"), || Ok(vec![1]));
+        app.go(1);
+        let _slow = opening(&mut app, files[1].to_str().unwrap());
+        until(&mut app, |a| a.error.is_some());
+        assert!(app.error.as_ref().unwrap().contains("cannot write") && app.document.is_none());
+        app.go(0);
+        app.go(1);
+        assert!(app.document.is_some() || app.loading.is_some(), "nobody reads it any more");
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!(shown(&app), files[1].to_str().unwrap());
+        // Nor is a file read again because something else went wrong, but it is if it was damaged.
+        app.error = Some("Explorer does not start".into());
+        app.open(vec![files[1].clone()]);
+        assert!(app.loading.is_none());
+        std::fs::write(&files[0], "solid").unwrap();
+        app.go(0);
+        until(&mut app, |a| a.loading.is_none());
+        assert!(app.error.is_some() && app.document.is_none());
+        app.go(1);
+        app.go(0);
+        assert!(app.loading.is_none(), "it says why, and is not read at every visit");
+        app.open(vec![files[0].clone()]);
+        assert!(app.loading.is_some());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

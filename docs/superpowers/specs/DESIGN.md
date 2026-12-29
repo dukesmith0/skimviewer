@@ -415,7 +415,7 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 
 **`section`** gives for every body the outlines (how many, how long together), and the area, size and place of the cut. Lines and circles are exact, anything else is sampled.
 
-**`diff`** compares by geometry, not by IDs, which change. It counts bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went.
+**`diff`** compares by geometry, not by IDs, which change. It counts bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went. Two exports of the same part have no difference (O). An STL file is compared as a surface, because other mesh settings give it other triangles.
 
 **Thickness** in `measure` goes from up to 50 places of a face through the material, square to the face, and gives the least and the most. It comes from the triangles, so it is sampled. A thinner place in between can be missed, and the reply says how many places were looked at.
 
@@ -534,7 +534,7 @@ In `benchmarks/`. The owner supplied them.
 | `KR600_R2830-4.stp`, 12 MB | Large bodies. 60 bodies, 4,123 faces |
 | `RC_Buggy_2_front_suspension.stp`, 14.6 MB | Real assembly. 211 bodies, 91 unique, 5,744 faces |
 
-**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 12 small models, not the three large ones.
+**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 20 small models, not the three large ones.
 
 | Model | Tests |
 |---|---|
@@ -546,6 +546,7 @@ In `benchmarks/`. The owner supplied them.
 | `nested_assembly_colors` | Tree, names, colors, and a sub-assembly placed twice, once rotated |
 | `features` | A through, a blind and a stepped hole, a fillet, a chamfer, a pocket, a boss that must not become a hole, and a shape that must stay "unknown" |
 | `halves` | A drilled hole in two halves and a pocket that is round everywhere, as CAD programs export them |
+| `dimple` and `dome`, `twist_left` and `twist_right` | Two versions whose faces have the same areas and the same ends of their edges |
 | `plate_5000_holes`, 21 MB | 5,006 faces on one body. Defeats OCCT. Only in the background, with the memory limit on |
 | `screws_10000`, 6 MB | One part placed 10,000 times |
 | `bodies_1000_unique`, 24 MB | 1,000 different bodies: streaming |
@@ -684,6 +685,8 @@ What is not said above.
 | Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
 | An assistant gets at most 100 entries of a list. The command line has no such limit. For both, a list of metadata ends before 20,000 letters and says where to go on | Long answers cost tokens. A script may want everything, but a note can be as long as a book |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
+| Then the volume, the side of a round face that the material is on, the middle of a curved face and that of its edges must be the same too, within what other triangles can change | A dimple and a dome have all the rest in common |
+| Two STL files are the same if every corner and the middle of every triangle of one lies on the other, facing the same way. On a curve, where triangles meet at less than 30°, it may lie up to three times as far away as an arc of that bend would. On a flat face, and everywhere if both have the same number of triangles, 1/100,000 of the largest coordinate. The volumes may differ by what the triangles of curves can cut off. If the triangles differ, `note` says how far apart the surfaces are | Two exports of one part have no difference (O), also with other mesh settings or six digits. The same settings give the same number of triangles, so an edit is all that can have moved them |
 | Curved faces that no rule fits are listed as "unknown" with the reason, also a boss, a pin or the outside of a pipe | Never a guess |
 | A `check` of the whole file never passes if a part is missing from it, and says which | The volume of the rest once passed |
 | A value that is not exact never passes a `check` for being equal to the limit | Nobody knows that of an approximation |

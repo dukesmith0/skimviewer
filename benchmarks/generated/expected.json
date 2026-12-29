@@ -323,6 +323,50 @@
       ]
     ]
   },
+  "dimple.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 7,
+    "envelope_mm": [
+      40,
+      30,
+      10
+    ],
+    "volume_mm3": 11765.427748531962
+  },
+  "dome.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 7,
+    "envelope_mm": [
+      40,
+      30,
+      14
+    ],
+    "volume_mm3": 12234.572251468038
+  },
+  "twist_left.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 6,
+    "envelope_mm": [
+      28.284271247461902,
+      28.284271247461902,
+      40
+    ],
+    "volume_mm3": 16000
+  },
+  "twist_right.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 6,
+    "envelope_mm": [
+      28.284271247461902,
+      28.284271247461902,
+      40
+    ],
+    "volume_mm3": 16000
+  },
   "halves.step": {
     "bodies": 1,
     "unique_bodies": 1,

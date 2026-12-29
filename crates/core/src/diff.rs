@@ -3,8 +3,9 @@
 
 use crate::features::{Feature, connected, triangles, wide};
 use crate::inspect::{self, Matter};
+use crate::mass::Mass;
 use crate::measure::{Basis, scale};
-use crate::model::{EDGE_KINDS, FACE_FAILED, FACE_KINDS, Geometry, Id, Model};
+use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_FAILED, FACE_KINDS, FACE_ROUGH_AREA, Face, Geometry, Id, Model};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short};
 use glam::DVec3;
@@ -12,6 +13,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// One of the two files.
 pub struct Side<'a> {
@@ -31,8 +33,90 @@ struct Look {
     high: DVec3,
     /// Area, radius and second radius.
     sizes: [f64; 3],
-    /// Of the triangles, whatever their order. Only for an STL file, where there is nothing else to compare.
-    mesh: u64,
+    /// The area is not exact. Then that of the triangles counts too.
+    rough: bool,
+    triangles: f64,
+    /// Whether the material is around it, as in a hole. Only of a round face, and only if the body has an inside.
+    inside: Option<bool>,
+    /// The middle of a curved face, and three places along each of its edges.
+    middle: Option<Near>,
+    edges: Vec<Near>,
+}
+
+/// A point that was worked out from triangles or their sides, and how far away the real one can be.
+#[derive(Clone, Copy)]
+struct Near(DVec3, f64);
+
+impl Near {
+    fn meets(self, other: Self, slack: f64) -> bool {
+        self.0.distance(other.0) <= self.1 + other.1 + slack
+    }
+}
+
+/// The area of the triangles, and the middle of a curved face.
+fn middle(g: &Geometry, f: &Face) -> (f64, Option<Near>) {
+    let (mut area, mut sum, mut off) = (0., DVec3::ZERO, 0.);
+    let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+    for t in triangles(g, f) {
+        let ([a, b, c], [m, n, o]) = (t.map(|i| wide(g.positions()[i as usize])), t.map(|i| wide(g.normals()[i as usize])));
+        let size = (b - a).cross(c - a).length() / 2.;
+        let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let bend = m.distance(n).max(n.distance(o)).max(o.distance(m));
+        area += size;
+        sum += (a + b + c) * size / 3.;
+        // An arc is an eighth of its length times its bend away from the straight line. Twice that, to be sure.
+        off += size * longest * bend / 4.;
+        (low, high) = (low.min(a).min(b).min(c), high.max(a).max(b).max(c));
+    }
+    // What the triangles lack in area can all be on one side, and coarse ones can have too much on the other.
+    let lacking = 3. * (f.area / area - 1.).abs() * low.distance(high);
+    (area, (area > 0. && FACE_KINDS[f.kind as usize] != "plane").then(|| Near(g.origin() + sum / area, off / area + lacking)))
+}
+
+/// A quarter, a half and three quarters along an edge. The line through its points is shorter than the edge by some length.
+/// If all of that is missing between two points, the edge can leave the line there by no more than this.
+fn along(g: &Geometry, edge: &Edge) -> Vec<Near> {
+    const PARTS: [f64; 3] = [0.25, 0.5, 0.75];
+    if EDGE_KINDS[edge.kind as usize] == "line" {
+        return PARTS.map(|part| Near(DVec3::from(edge.start).lerp(edge.end.into(), part), 0.)).into();
+    }
+    if edge.flags & FACE_APPROXIMATE != 0 {
+        return vec![];
+    }
+    let points = &g.edge_points()[edge.first_point as usize..][..edge.point_count as usize];
+    let pieces = || points.windows(2).map(|p| (wide(p[0]), wide(p[1])));
+    let line: f64 = pieces().map(|(a, b)| a.distance(b)).sum();
+    let missing = (edge.length - line).abs();
+    let at = |part: f64| {
+        let mut left = line * part;
+        let (a, b) = pieces().find(|(a, b)| {
+            left -= a.distance(*b);
+            left <= 0.
+        })?;
+        let piece = a.distance(b);
+        let place = if piece > 0. { b + (a - b) * (-left / piece) } else { b };
+        Some(Near(g.origin() + place, (missing * (piece / 2. + missing)).sqrt() + missing))
+    };
+    PARTS.into_iter().filter_map(at).collect()
+}
+
+/// Whether the material is around a cylinder, cone, sphere or torus.
+fn inside(g: &Geometry, f: &Face) -> Option<bool> {
+    let kind = FACE_KINDS[f.kind as usize];
+    if matches!(kind, "freeform" | "plane") || f.index_count == 0 {
+        return None;
+    }
+    let (origin, axis) = (DVec3::from(f.origin) - g.origin(), DVec3::from(f.axis));
+    let out = |&i: &u32| {
+        let from = wide(g.positions()[i as usize]) - origin;
+        let away = from - axis * from.dot(axis);
+        wide(g.normals()[i as usize]).dot(match kind {
+            "sphere" => from,
+            "torus" => from - away.normalize_or_zero() * f.radius,
+            _ => away,
+        })
+    };
+    Some(triangles(g, f).as_flattened().iter().map(out).sum::<f64>() < 0.)
 }
 
 struct Shape {
@@ -40,19 +124,22 @@ struct Shape {
     looks: Vec<Look>,
     /// Faces differ by less than this if they are the same.
     slack: f64,
+    /// With its error, if it is known.
+    volume: Option<(f64, f64)>,
 }
 
 impl Shape {
-    fn of(g: &Geometry, mesh: bool) -> Self {
-        let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
-        let look = |(face, f): (u32, &crate::model::Face)| {
+    fn of(g: &Geometry, mass: &Mass) -> Self {
+        // A surface without an inside can face either way.
+        let mut uses = vec![0; g.edges().len()];
+        g.face_edges().iter().for_each(|&e| uses[e as usize] += 1);
+        let solid = uses.iter().all(|n| *n == 2);
+        let look = |(face, f): (u32, &Face)| {
             let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
             let mut reach = |p: DVec3| (low, high) = (low.min(p), high.max(p));
-            let edges = &g.face_edges()[f.first_edge as usize..][..f.edge_count as usize];
-            if mesh {
-                triangles(g, f).as_flattened().iter().for_each(|&i| reach(g.origin() + wide(g.positions()[i as usize])));
-            } else if !edges.is_empty() {
-                for edge in edges.iter().map(|&e| &g.edges()[e as usize]) {
+            let edges = || g.face_edges()[f.first_edge as usize..][..f.edge_count as usize].iter().map(|&e| &g.edges()[e as usize]);
+            if f.edge_count > 0 {
+                for edge in edges() {
                     let center = (EDGE_KINDS[edge.kind as usize] == "circle").then_some(edge.center);
                     [edge.start, edge.end].into_iter().chain(center).for_each(|p| reach(p.into()));
                 }
@@ -61,34 +148,45 @@ impl Shape {
             } else {
                 [g.header.low, g.header.high].into_iter().for_each(|p| reach(p.into()));
             }
-            let hash = |t: &[u32; 3]| {
-                let mut corners = t.map(|i| (g.origin() + wide(g.positions()[i as usize])).to_array().map(f64::to_bits));
-                corners.sort_unstable();
-                hasher.hash_one(corners)
-            };
-            let mesh = if mesh { triangles(g, f).iter().fold(0, |all: u64, t| all.wrapping_add(hash(t))) } else { 0 };
-            Look { face, kind: f.kind, failed: f.flags & FACE_FAILED != 0, low, high, sizes: [f.area, f.radius, f.radius2], mesh }
+            let (triangles, middle) = middle(g, f);
+            Look {
+                face,
+                kind: f.kind,
+                failed: f.flags & FACE_FAILED != 0,
+                low,
+                high,
+                sizes: [f.area, f.radius, f.radius2],
+                rough: f.flags & FACE_ROUGH_AREA != 0,
+                triangles,
+                inside: inside(g, f).filter(|_| solid),
+                middle,
+                edges: edges().flat_map(|e| along(g, e)).collect(),
+            }
         };
         let mut looks: Vec<Look> = (0..).zip(g.faces()).map(look).collect();
         looks.sort_by(|a, b| a.sizes[0].total_cmp(&b.sizes[0]));
         let size = DVec3::from(g.header.high).distance(DVec3::from(g.header.low));
-        Self { looks, slack: 1e-4 + 1e-6 * size }
+        let slack = 1e-4 + 1e-6 * size;
+        // As much as `check` allows for, and what it changes if all faces move by as much as they may.
+        let error = |v: f64| v * if mass.basis == Basis::Exact { 1e-5 } else { 0.01 } + slack * looks.iter().map(|l| l.sizes[0]).sum::<f64>();
+        let volume = mass.solid.as_ref().ok().map(|s| (s.volume, error(s.volume)));
+        Self { looks, slack, volume }
     }
 
-    /// The faces that only one of the two has.
-    fn others(&self, new: &Self) -> [Vec<u32>; 2] {
+    /// The faces that only one of the two has. If not `strict`, a dent is equal to a bump.
+    fn others(&self, new: &Self, strict: bool) -> [Vec<u32>; 2] {
         let slack = self.slack.max(new.slack);
         let mut taken = vec![false; new.looks.len()];
         let mut only = Vec::new();
         for look in &self.looks {
             // The areas are in order, so only a few come into question.
-            let near = 1e-5 * look.sizes[0] + slack * slack;
+            let near = look.spare(look) + slack * slack;
             let first = new.looks.partition_point(|l| l.sizes[0] < look.sizes[0] - near);
             // A body without triangles has no box: it is infinite, and that is only equal to itself.
             let near_box = |a: DVec3, b: DVec3| a == b || a.abs_diff_eq(b, slack);
             let same = |l: &Look| {
                 let radii = (l.sizes[1] - look.sizes[1]).abs().max((l.sizes[2] - look.sizes[2]).abs());
-                (l.kind, l.failed, l.mesh) == (look.kind, look.failed, look.mesh) && radii < slack && near_box(l.low, look.low) && near_box(l.high, look.high)
+                (l.kind, l.failed) == (look.kind, look.failed) && radii < slack && look.same_area(l, slack * slack) && near_box(l.low, look.low) && near_box(l.high, look.high) && (!strict || l.curves_like(look, slack))
             };
             let candidates = new.looks[first..].iter().take_while(|l| l.sizes[0] <= look.sizes[0] + near);
             match (first..).zip(candidates).find(|(i, l)| !taken[*i] && same(l)) {
@@ -98,6 +196,311 @@ impl Shape {
         }
         [only, new.looks.iter().zip(taken).filter(|(_, taken)| !taken).map(|(l, _)| l.face).collect()]
     }
+
+    fn same_volume(&self, new: &Self) -> bool {
+        self.volume.zip(new.volume).is_none_or(|((a, x), (b, y))| (a - b).abs() <= x + y)
+    }
+}
+
+impl Look {
+    /// How far the areas of two faces that are the same can be apart. As in `check`, up to 3 % if they are rough.
+    fn spare(&self, other: &Self) -> f64 {
+        self.sizes[0] * if self.rough && other.rough { 0.03 } else { 1e-5 }
+    }
+
+    fn same_area(&self, other: &Self, slack: f64) -> bool {
+        let near = |[a, b]: [f64; 2]| (a - b).abs() <= 1e-5 * a + slack;
+        let areas = [self.sizes[0], other.sizes[0]];
+        near(areas) || (areas[0] - areas[1]).abs() <= self.spare(other) && near([self.triangles, other.triangles])
+    }
+
+    /// What cannot be told of one of them is no difference.
+    fn curves_like(&self, other: &Self, slack: f64) -> bool {
+        // Most often in the same order, so each one looks at its own place first.
+        let found = |of: &[Near], all: &[Near]| of.iter().enumerate().all(|(i, a)| all[i..].iter().chain(&all[..i]).any(|b| a.meets(*b, slack)));
+        self.inside.zip(other.inside).is_none_or(|(a, b)| a == b)
+            && self.middle.zip(other.middle).is_none_or(|(a, b)| a.meets(b, slack))
+            && (self.edges.len() != other.edges.len() || found(&self.edges, &other.edges) && found(&other.edges, &self.edges))
+    }
+}
+
+/// The triangles of an STL file, to find those near a point.
+struct Mesh<'a> {
+    g: &'a Geometry,
+    /// How far the surface that was exported can be from each triangle.
+    off: Vec<f64>,
+    /// Triangles that are near each other follow each other. Box `i` is around boxes `2i + 1` and `2i + 2`, which have half of
+    /// its triangles each. With the largest `off` in it.
+    order: Vec<u32>,
+    boxes: Vec<([DVec3; 2], f64)>,
+    /// How much volume the triangles can cut off where the surface bulges out, and add where it bulges in.
+    lacks: [f64; 2],
+}
+
+impl<'a> Mesh<'a> {
+    /// Triangles in the last boxes.
+    const FEW: usize = 8;
+
+    /// If `curves`, the triangles only stand for a curved surface that they came from. Else they are what is compared.
+    fn of(g: &'a Geometry, slack: f64, curves: bool) -> Self {
+        let count = g.triangles();
+        let mut mesh = Self { g, off: vec![0.; count], order: (0..count as u32).collect(), boxes: Vec::new(), lacks: [0.; 2] };
+        if curves {
+            mesh.allow(slack);
+        }
+        mesh.arrange(0, 0..count);
+        mesh
+    }
+
+    fn allow(&mut self, slack: f64) {
+        /// Less than this is a curve in small steps, and more is a real edge. As `stl::SHARP`.
+        const SMOOTH: f64 = 30.;
+        /// From here on, a side can belong to the rim of something.
+        const RIM: f64 = 10.;
+        // How far an arc is from its chord, for the bend from one chord to the next.
+        let rise = |length: f64, bend: f64| length * bend / 8.;
+        let (g, count) = (self.g, self.off.len());
+        let mut numbers = HashMap::new();
+        let mut places: Vec<DVec3> = Vec::new();
+        let corners: Vec<u32> = g.indices().iter().map(|&i| {
+            let p = g.positions()[i as usize];
+            *numbers.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                places.push(wide(p));
+                places.len() as u32 - 1
+            })
+        }).collect();
+        drop(numbers);
+        let mut sides: Vec<([u32; 2], u32)> = Vec::with_capacity(count * 3);
+        for (t, [a, b, c]) in (0..).zip(corners.as_chunks::<3>().0) {
+            sides.extend([[a, b], [b, c], [c, a]].map(|[p, q]| ([*p.min(q), *p.max(q)], t)));
+        }
+        sides.sort_unstable();
+        let (mut edges, mut level, mut curved) = (Vec::new(), Vec::new(), Vec::new());
+        for same in sides.chunk_by(|a, b| a.0 == b.0) {
+            let [([p, q], t), (_, u)] = *same else { continue };
+            let [m, n] = [t, u].map(|t| self.across(t));
+            let bend = m.angle_between(n);
+            if bend < SMOOTH.to_radians() {
+                let [from, to] = [p, q].map(|p| places[p as usize]);
+                let off = rise(m.length().min(n.length()) / from.distance(to), bend);
+                [t, u].into_iter().for_each(|t| self.off[t as usize] += off);
+                // Three halves of what an even row of steps lacks at this side, and an even net too.
+                let beyond = self.corners(u).iter().sum::<DVec3>() - to - 2. * from;
+                self.lacks[usize::from(beyond.dot(m) > 0.)] += off * m.length().min(n.length());
+                if off < slack / 4. {
+                    level.push((t as usize, u as usize));
+                } else {
+                    // On the same side, so this is how much further one reaches from it than the other.
+                    curved.extend([(t, m.length() / n.length()), (u, n.length() / m.length())]);
+                }
+            }
+            if bend >= RIM.to_radians() {
+                edges.extend([(p, q), (q, p)]);
+            }
+        }
+        drop(sides);
+        // Around a point, triangles can be so uneven that some seem to lie flat. The one that is furthest off counts for all.
+        let mut around = vec![0_f64; places.len()];
+        corners.iter().enumerate().for_each(|(i, p)| around[*p as usize] = around[*p as usize].max(self.off[i / 3]));
+        // A round edge, such as the rim of a shallow dent, can be all that is curved there.
+        edges.sort_unstable();
+        for same in edges.chunk_by(|a, b| a.0 == b.0).filter(|same| same.len() <= 8) {
+            for (i, (p, q)) in same.iter().enumerate() {
+                for (_, r) in &same[..i] {
+                    let [to, from] = [places[*q as usize] - places[*p as usize], places[*p as usize] - places[*r as usize]];
+                    let bend = to.angle_between(from);
+                    if bend < SMOOTH.to_radians() {
+                        around[*p as usize] = around[*p as usize].max(rise(to.length().max(from.length()), bend));
+                    }
+                }
+            }
+        }
+        // A flat piece that reaches much further than all that it bends into is a flat face, and not one step of a curve.
+        let piece = connected(count, level);
+        let mut reach = vec![f64::INFINITY; count];
+        curved.into_iter().for_each(|(t, further)| reach[piece[t as usize]] = reach[piece[t as usize]].min(further));
+        let mut size = vec![0; count];
+        piece.iter().for_each(|p| size[*p] += 1);
+        // On 19 shapes, each exported in five ways, the real distance was up to twice as much.
+        for (t, corners) in corners.as_chunks::<3>().0.iter().enumerate() {
+            let flat = reach[piece[t]] > 2.5 && size[piece[t]] > 1;
+            self.off[t] = if flat { 0. } else { 3. * corners.map(|p| around[p as usize]).into_iter().fold(0., f64::max) };
+        }
+    }
+
+    fn corners(&self, t: u32) -> [DVec3; 3] {
+        self.g.indices().as_chunks::<3>().0[t as usize].map(|i| wide(self.g.positions()[i as usize]))
+    }
+
+    /// Out of the material, and twice as long as its area.
+    fn across(&self, t: u32) -> DVec3 {
+        let [a, b, c] = self.corners(t);
+        (b - a).cross(c - a)
+    }
+
+    /// Three times the middle of a triangle, and how large it is. Large ones have to be apart from small ones, or the box
+    /// around a small one reaches as far as they do.
+    fn place(&self, t: u32) -> [f64; 4] {
+        let [a, b, c] = self.corners(t);
+        let middle = a + b + c;
+        [middle.x, middle.y, middle.z, 3. * (a.max(b).max(c) - a.min(b).min(c)).max_element()]
+    }
+
+    fn arrange(&mut self, at: usize, range: Range<usize>) {
+        let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        let (mut least, mut most, mut off) = ([f64::INFINITY; 4], [f64::NEG_INFINITY; 4], 0_f64);
+        for &t in &self.order[range.clone()] {
+            for p in self.corners(t) {
+                (low, high) = (low.min(p), high.max(p));
+            }
+            off = off.max(self.off[t as usize]);
+            let place = self.place(t);
+            (least, most) = (std::array::from_fn(|i| least[i].min(place[i])), std::array::from_fn(|i| most[i].max(place[i])));
+        }
+        if self.boxes.len() <= at {
+            self.boxes.resize(at + 1, ([DVec3::INFINITY, DVec3::NEG_INFINITY], 0.));
+        }
+        self.boxes[at] = ([low, high], off);
+        if range.len() > Self::FEW {
+            let widest = (0..4).max_by(|&i, &j| (most[i] - least[i]).total_cmp(&(most[j] - least[j]))).expect("four of them");
+            let half = range.len() / 2;
+            let mut order = std::mem::take(&mut self.order);
+            order[range.clone()].select_nth_unstable_by(half, |a, b| self.place(*a)[widest].total_cmp(&self.place(*b)[widest]));
+            self.order = order;
+            self.arrange(2 * at + 1, range.start..range.start + half);
+            self.arrange(2 * at + 2, range.start + half..range.end);
+        }
+    }
+
+    /// How far a point is from the nearest triangle that is within `reach` of it, and faces the same way as `normal`.
+    fn nearest(&self, point: DVec3, reach: f64, normal: Option<DVec3>) -> Option<f64> {
+        let apart = |at: usize| {
+            let ([low, high], off) = self.boxes[at];
+            ((low - point).max(point - high).max(DVec3::ZERO).length(), off)
+        };
+        let mut best = None;
+        let mut waiting = vec![(0, 0..self.order.len())];
+        while let Some((at, range)) = waiting.pop() {
+            let (far, off) = apart(at);
+            if far > reach + off || best.is_some_and(|best| far >= best) {
+                continue;
+            }
+            if range.len() > Self::FEW {
+                let half = range.start + range.len() / 2;
+                let mut parts = [(2 * at + 1, range.start..half), (2 * at + 2, half..range.end)];
+                // The nearer one is looked at first.
+                if apart(parts[0].0).0 < apart(parts[1].0).0 {
+                    parts.reverse();
+                }
+                waiting.extend(parts);
+                continue;
+            }
+            for &t in &self.order[range] {
+                let far = away(point, self.corners(t));
+                if far <= reach + self.off[t as usize] && best.is_none_or(|best| far < best) && normal.is_none_or(|n| faces_alike(n, self.across(t))) {
+                    best = Some(far);
+                }
+            }
+        }
+        best
+    }
+
+    /// If all of it is on the other one, how far away it is at most. The corners are on the surface that was exported, but
+    /// the middle of a triangle is beside it.
+    fn lies_on(&self, other: &Self, slack: f64, turned: bool) -> Option<f64> {
+        const PART: usize = 1000;
+        let (next, good) = (AtomicUsize::new(0), AtomicBool::new(true));
+        let far = |t: u32| {
+            let (corners, across) = (self.corners(t), self.across(t));
+            let longest = corners[0].distance(corners[1]).max(corners[1].distance(corners[2])).max(corners[2].distance(corners[0]));
+            // One this narrow can face anywhere.
+            let narrow = across.length() <= 4. * slack * longest;
+            let middle = corners.iter().sum::<DVec3>() / 3.;
+            let most = other.nearest(middle, slack + self.off[t as usize], (!narrow).then_some(if turned { -across } else { across }))?;
+            corners.iter().try_fold(most, |most, p| Some(other.nearest(*p, slack, None)?.max(most)))
+        };
+        let work = || {
+            let mut most = 0_f64;
+            while let Some(part) = self.order.chunks(PART).nth(next.fetch_add(1, Ordering::Relaxed)).filter(|_| good.load(Ordering::Relaxed)) {
+                match part.iter().try_fold(most, |most, t| Some(far(*t)?.max(most))) {
+                    Some(further) => most = further,
+                    None => good.store(false, Ordering::Relaxed),
+                }
+            }
+            most
+        };
+        let most = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(1, |n| n.get())).map(|_| scope.spawn(work)).collect();
+            threads.into_iter().map(|t| t.join().expect("no panic")).fold(0., f64::max)
+        });
+        good.into_inner().then_some(most)
+    }
+}
+
+/// Not if one is turned around. At the rim of a round hole, the nearest triangle can be that of the wall.
+fn faces_alike(a: DVec3, b: DVec3) -> bool {
+    a.dot(b) > -0.9 * a.length() * b.length()
+}
+
+/// From a point to a triangle.
+fn away(p: DVec3, corners: [DVec3; 3]) -> f64 {
+    let [a, b, c] = corners;
+    let across = (b - a).cross(c - a);
+    let sides = [(a, b), (b, c), (c, a)];
+    if across != DVec3::ZERO && sides.iter().all(|(from, to)| (*to - *from).cross(p - *from).dot(across) >= 0.) {
+        return (p - a).dot(across).abs() / across.length();
+    }
+    let side = |(from, to): (DVec3, DVec3)| p.distance(from + (to - from) * ((p - from).dot(to - from) / (to - from).length_squared().max(f64::MIN_POSITIVE)).clamp(0., 1.));
+    sides.map(side).into_iter().fold(f64::INFINITY, f64::min)
+}
+
+/// If two STL files are the same surface, how far apart they are at most, at the corners and middles of their triangles: 0 with
+/// the same triangles, more with others that stand for it as well.
+fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Option<f64> {
+    let (volumes, [old, new]) = ([old.1, new.1].map(|m| m.solid.as_ref().ok().map(|s| s.volume)), [old.0, new.0]);
+    let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
+    let hash = |g: &Geometry| {
+        let one = |t: &[u32; 3]| {
+            let mut corners = t.map(|i| g.positions()[i as usize].map(f32::to_bits));
+            let lowest = (0..3).min_by_key(|i| corners[*i]).expect("three corners");
+            corners.rotate_left(lowest);
+            hasher.hash_one(corners)
+        };
+        g.indices().as_chunks::<3>().0.iter().fold(0, |all: u64, t| all.wrapping_add(one(t)))
+    };
+    if hash(old) == hash(new) {
+        return Some(0.);
+    }
+    let [low, high] = [old.header.low, old.header.high].map(DVec3::from);
+    let far = low.abs().max(high.abs()).max_element();
+    // Many programs write six digits. Far from the origin, that would spoil the part itself.
+    let slack = (1e-5 * far).min(1e-4 * low.distance(high)).max(3e-7 * far);
+    // As many triangles in both come from the same settings. Then an edit is all that can have moved them, however little,
+    // and allowing for curves would hide it.
+    let curves = old.triangles() != new.triangles();
+    let (old, new) = std::thread::scope(|scope| {
+        let old = scope.spawn(|| Mesh::of(old, slack, curves));
+        let new = Mesh::of(new, slack, curves);
+        (old.join().expect("no panic"), new)
+    });
+    if let (true, [Some(a), Some(b)]) = (curves, volumes) {
+        // The volume of the part itself is between these. Coarse triangles on a freeform surface can bend the wrong way, so
+        // some of what they add counts as cut off, and the other way round.
+        let range = |v: f64, mesh: &Mesh| {
+            let [less, more] = mesh.lacks;
+            [v - more - less / 4., v + less + more / 4.]
+        };
+        let ([a_low, a_high], [b_low, b_high]) = (range(a, &old), range(b, &new));
+        let area = |mesh: &Mesh| mesh.order.iter().map(|t| mesh.across(*t).length() / 2.).sum::<f64>();
+        let spare = slack * area(&old).max(area(&new));
+        if a_low > b_high + spare || b_low > a_high + spare {
+            return None;
+        }
+    }
+    // All the wrong way round is still the same part.
+    let most = [false, true].into_iter().find_map(|turned| Some(old.lies_on(&new, slack, turned)?.max(new.lies_on(&old, slack, turned)?)));
+    // The numbers in the file are not better than this.
+    most.map(|most| most.max(1e-7 * far))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,38 +526,51 @@ pub fn report(old: &Side, new: &Side, range: Range<usize>) -> Result<Value, Stri
         return Err("The unit of only one of these is known. Pass units".into());
     }
     let mesh = old.model.structure.mesh;
-    let shapes = [old, new].map(|side| side.model.geometry.iter().map(|g| g.as_ref().map(|g| Shape::of(g, mesh))).collect::<Vec<_>>());
+    let shapes = [old, new].map(|side| side.model.geometry.iter().zip(side.matter.masses).map(|(g, mass)| g.as_ref().filter(|_| !mesh).map(|g| Shape::of(g, mass))).collect::<Vec<_>>());
 
-    // Bodies with the same faces have the same number, in both files.
+    // Bodies with the same faces have the same number, in both files. Also those that are alike but for dents and bumps.
     let mut others: HashMap<[usize; 2], [Vec<u32>; 2]> = HashMap::new();
     let mut kinds: HashMap<usize, Vec<usize>> = HashMap::new();
     for (b, shape) in shapes[1].iter().enumerate() {
         kinds.entry(shape.as_ref().map_or(0, |s| s.looks.len())).or_default().push(b);
     }
     let first = shapes[0].len();
-    let mut equal: Vec<(usize, usize)> = Vec::new();
+    let (mut equal, mut alike) = (Vec::new(), Vec::new());
     for (a, shape) in shapes[0].iter().enumerate() {
         let Some(shape) = shape else { continue };
         for &b in kinds.get(&shape.looks.len()).into_iter().flatten() {
             let Some(other) = &shapes[1][b] else { continue };
-            let apart = |i: usize| (shape.looks[i].sizes[0] - other.looks[i].sizes[0]).abs() > 1e-5 * shape.looks[i].sizes[0] + shape.slack;
+            let apart = |i: usize| (shape.looks[i].sizes[0] - other.looks[i].sizes[0]).abs() > shape.looks[i].spare(&other.looks[i]) + shape.slack;
             // The smallest and the largest face tell most bodies apart.
-            if !shape.looks.is_empty() && !apart(0) && !apart(shape.looks.len() - 1) && shape.others(other).iter().all(Vec::is_empty) {
-                equal.push((a, first + b));
+            if !shape.looks.is_empty() && !apart(0) && !apart(shape.looks.len() - 1) && shape.others(other, false).iter().all(Vec::is_empty) {
+                alike.push((a, first + b));
+                if shape.same_volume(other) && shape.others(other, true).iter().all(Vec::is_empty) {
+                    equal.push((a, first + b));
+                }
             }
         }
     }
-    let class = connected(first + shapes[1].len(), equal);
+    let mut apart = 0.;
+    if let (true, [Some(a)], [Some(b)]) = (mesh, &old.model.geometry[..], &new.model.geometry[..]) && let Some(most) = same_mesh((a, &old.matter.masses[0]), (b, &new.matter.masses[0])) {
+        equal.push((0, first));
+        apart = most * new.scene.instances.first().map_or(1., |i| scale(&i.world));
+    }
+    let [class, alike] = [equal, alike].map(|pairs| connected(first + shapes[1].len(), pairs));
 
     // The bodies that fit best find each other first.
     let place = |side: &Side, b: usize| side.scene.instances[b].world.to_cols_array().map(|v| (v * 1e5).round() as i64);
     // The body of an STL file has the name of the file.
     let name = |side: &Side, b: usize| if mesh { String::new() } else { side.model.structure.nodes[side.scene.instances[b].node].name.clone() };
-    let shape = |s: usize, side: &Side, b: usize| class[s * first + side.scene.instances[b].body];
+    let of = |class: &[usize], s: usize, side: &Side, b: usize| class[s * first + side.scene.instances[b].body];
+    let shape = |s: usize, side: &Side, b: usize| of(&class, s, side, b);
     let mut left = [old, new].map(|side| (0..side.scene.instances.len()).collect::<Vec<_>>());
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (by_name, by_shape, by_place) in [(true, true, true), (false, true, true), (true, true, false), (true, false, true), (true, false, false), (false, true, false), (false, false, true)] {
-        let key = |s: usize, side: &Side, b: usize| (by_name.then(|| name(side, b)), by_shape.then(|| shape(s, side, b)), by_place.then(|| place(side, b)));
+    let (same, roughly) = (Some(&class), Some(&alike));
+    for (by_name, by_shape, by_place) in [
+        (true, same, true), (false, same, true), (true, same, false), (true, roughly, true), (false, roughly, true), (true, roughly, false),
+        (true, None, true), (true, None, false), (false, same, false), (false, roughly, false), (false, None, true),
+    ] {
+        let key = |s: usize, side: &Side, b: usize| (by_name.then(|| name(side, b)), by_shape.map(|class| of(class, s, side, b)), by_place.then(|| place(side, b)));
         let mut waiting: HashMap<_, Vec<usize>> = HashMap::new();
         for &b in left[1].iter().rev() {
             waiting.entry(key(1, new, b)).or_default().push(b);
@@ -213,7 +629,7 @@ pub fn report(old: &Side, new: &Side, range: Range<usize>) -> Result<Value, Stri
         if change == Change::Changed {
             differences(facts(old, Some(a)), facts(new, Some(b)), &mut out);
             if let (false, Some(x), Some(y)) = (mesh, &shapes[0][from.body], &shapes[1][to.body]) {
-                let [only_old, only_new] = others.entry([from.body, to.body]).or_insert_with(|| x.others(y));
+                let [only_old, only_new] = others.entry([from.body, to.body]).or_insert_with(|| x.others(y, true));
                 out["same_faces"] = (x.looks.len() - only_old.len()).into();
                 for (name, b, faces) in [("faces_only_in_old", a, &mut *only_old), ("faces_only_in_new", b, only_new)] {
                     faces.sort_unstable();
@@ -233,8 +649,15 @@ pub fn report(old: &Side, new: &Side, range: Range<usize>) -> Result<Value, Stri
         "list": list.iter().take(range.end).skip(range.start).map(&mut tell).collect::<Vec<_>>(),
     });
     let mut whole = json!({});
-    differences(facts(old, None), facts(new, None), &mut whole);
+    if !list.is_empty() {
+        differences(facts(old, None), facts(new, None), &mut whole);
+    }
     out["whole"] = whole;
+    if apart > 0. {
+        // Rounded up, to two digits.
+        let digit = 10_f64.powf(apart.log10().floor() - 1.);
+        out["note"] = format!("other triangles, the same surface to within {} {}", rounded((apart / digit).ceil() * digit, 9), new.model.structure.units()).into();
+    }
     Ok(out)
 }
 

@@ -208,6 +208,15 @@ single("features_v2.step", make_plate(hole=4.5, deep=7, dimple=False), "plate wi
        changes_from="features.step", changed_features=[["through hole", {"diameter": 8, "depth": 20}, {"diameter": 9, "depth": 20}],
                                                       ["pocket", {"length": 20, "width": 12, "depth": 6}, {"length": 20, "width": 12, "depth": 7}]])
 
+# Pairs in which every face has the same area and the same ends of its edges
+cap = PI * 16 * 14 / 3  # 4 mm of a ball of 6 mm
+flat = lambda: cq.Workplane().box(40, 30, 10, centered=(True, True, False))
+single("dimple.step", flat().cut(at(0, 0, 12).sphere(6)), "plate", faces=7, envelope_mm=[40, 30, 10], volume_mm3=12000 - cap)
+single("dome.step", flat().union(at(0, 0, 8).sphere(6)), "plate", faces=7, envelope_mm=[40, 30, 14], volume_mm3=12000 + cap)
+for name, turn in (("twist_left", -90), ("twist_right", 90)):
+    single(f"{name}.step", cq.Workplane().polygon(4, 20 * math.sqrt(2)).twistExtrude(40, turn), "column", faces=6,
+           envelope_mm=[20 * math.sqrt(2)] * 2 + [40], volume_mm3=20 * 20 * 40)
+
 # As many programs write it: a drilled hole in two halves, also its tip, and a pocket whose corners are pieces of a ball
 halves = (cq.Workplane().box(40, 40, 20, centered=(True, True, False))
           .cut(at(6, 0).rect(20, 10).extrude(-6).edges("|Z or <Z").fillet(2)))

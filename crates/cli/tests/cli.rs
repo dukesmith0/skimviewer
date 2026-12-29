@@ -197,6 +197,14 @@ fn what_the_file_hides_is_not_exported() {
     assert_eq!(text(&export("one", &[]).0.stderr), "note: hidden in the file, and left out: b1-b3. Export one with --body\n");
     let (out, hidden) = export("one", &["--body", "b1"]);
     assert_eq!((hidden, text(&out.stderr).as_str()), (plate, ""), "whoever names it wants it");
+    // Each command says only what is true for it: an inspection leaves nothing out.
+    let file = folder.join("one.skim");
+    let out = run(&["inspect", file.to_str().unwrap()]);
+    assert!(text(&out.stderr).is_empty() && text(&out.stdout).contains("3 of them, but they are counted here"), "{}", text(&out.stderr));
+    let picture = folder.join("one.png");
+    let render = |more: &[&str]| text(&run(&[&["render", file.to_str().unwrap(), "-o", picture.to_str().unwrap(), "--size", "16x16"], more].concat()).stderr);
+    assert_eq!(render(&[]), "note: hidden in the file, and left out: b1-b3. Show them with --isolate\n");
+    assert_eq!(render(&["--isolate", "b1"]), "");
 
     hide(&mut model, "rotated 90");
     cache.store("none", &model).unwrap();

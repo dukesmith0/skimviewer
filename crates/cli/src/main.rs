@@ -99,7 +99,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
     }
     skimview_core::mark_as_in_use();
     let mut desk = Desk::default();
-    let (mut quiet, mut how) = (false, Some("Show them with --isolate"));
+    let (mut quiet, mut how) = (false, None);
     let facts = match command {
         Command::Inspect(ask) => desk.inspect(ask, &|| true)?,
         Command::Find(ask) => desk.find(ask, &|| true)?,
@@ -113,7 +113,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
             let (image, mut facts) = desk.render(ask, &|| true)?;
             save(output, &render::png(&image).map_err(|e| e.to_string())?)?;
             facts["image"] = json!(output.to_string_lossy());
-            (quiet, how) = (true, how.filter(|_| ask.isolate.is_empty()));
+            (quiet, how) = (true, ask.isolate.is_empty().then_some("Show them with --isolate"));
             facts
         }
         Command::Export { file, units, output, body, quality } => {

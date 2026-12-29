@@ -115,10 +115,26 @@ fn range(letter: &str, count: usize) -> String {
     }
 }
 
-/// The offsets at which a plane in this direction touches the first and the last corner of what is shown.
-pub fn reach(scene: &Scene, section: &Section, of: &[Id]) -> [f64; 2] {
-    let at = scene.points(of).into_iter().map(|p| p.dot(section.normal()));
-    at.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], v| [low.min(v), high.max(v)])
+/// The offsets at which a plane in this direction touches these bodies first and last. `what` is their name in the error.
+pub fn reach(scene: &Scene, section: &Section, bodies: impl IntoIterator<Item = u32>, what: &str) -> Result<[f64; 2], String> {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for body in bodies {
+        let Some(g) = scene.geometry(body).filter(|g| !g.positions().is_empty()) else { continue };
+        let world = scene.instances[body as usize].world;
+        let along = world.matrix3.transpose() * section.normal(); // as the body sees it
+        let from = world.translation.dot(section.normal());
+        let mut add = |p: DVec3| {
+            let at = from + along.dot(p);
+            (low, high) = (low.min(at), high.max(at));
+        };
+        // The box is exact, but only along its own axes does it end where the body does. The triangles end a little before.
+        if along.abs().max_element() > along.length() * (1. - 1e-12) {
+            g.bounds().into_iter().flat_map(|(low, high)| [low, high]).for_each(&mut add);
+        } else {
+            g.positions().iter().for_each(|p| add(g.origin() + DVec3::from(p.map(f64::from))));
+        }
+    }
+    if low <= high { Ok([low, high]) } else { Err(format!("No face of {what} could be displayed, so it has no size")) }
 }
 
 /// Every body that the file itself hides.
@@ -181,7 +197,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     scene.set_show(Show { hidden, highlighted: shot.highlight.clone(), ..Default::default() });
 
     if let Some(section) = shot.section {
-        let [low, high] = reach(scene, &section, &[]);
+        let [low, high] = reach(scene, &section, scene.visible(), "the model")?;
         if low >= section.offset {
             let [low, high] = [low, high].map(|v| annotate::number(v, 3));
             return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} {units}. What lies beyond the offset is removed."));

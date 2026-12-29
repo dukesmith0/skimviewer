@@ -161,9 +161,9 @@ pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Mod
     let mut cuts: Vec<Cut> = bodies.filter_map(|(b, i)| through(scene.geometry(b)?, i, b, section, model.structure.mesh)).collect();
     if cuts.is_empty() {
         // Of what was to be cut, whether it is shown or not.
-        let asked: Vec<Id> = body.map_or_else(|| (0..scene.instances.len() as u32).map(Id::Body).collect(), |b| vec![Id::Body(b)]);
-        let [low, high] = shot::reach(scene, section, &asked).map(|v| number(v, 3));
+        let asked = body.map_or(0..scene.instances.len() as u32, |b| b..b + 1);
         let what = body.map_or_else(|| "the model".into(), |b| Id::Body(b).to_string());
+        let [low, high] = shot::reach(scene, section, asked, &what)?.map(|v| number(v, 3));
         return Err(format!("The plane cuts nothing. In this direction {what} goes from {low} to {high} {}", model.structure.units()));
     }
 

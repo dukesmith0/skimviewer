@@ -8,7 +8,6 @@
 #include <Interface_EntityIterator.hxx>
 #include <Interface_Graph.hxx>
 #include <Interface_InterfaceModel.hxx>
-#include <NCollection_HSequence.hxx>
 #include <Quantity_Color.hxx>
 #include <Quantity_ColorRGBA.hxx>
 #include <STEPConstruct_RenderingProperties.hxx>
@@ -67,6 +66,7 @@
 #include <StepRepr_GlobalUnitAssignedContext.hxx>
 #include <StepRepr_ItemDefinedTransformation.hxx>
 #include <StepRepr_IntegerRepresentationItem.hxx>
+#include <StepRepr_MappedItem.hxx>
 #include <StepRepr_MeasureRepresentationItem.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <StepRepr_PropertyDefinitionRepresentation.hxx>
@@ -91,6 +91,8 @@
 #include <StepToGeom.hxx>
 #include <StepVisual_CameraModel.hxx>
 #include <StepVisual_Colour.hxx>
+#include <StepVisual_ContextDependentOverRidingStyledItem.hxx>
+#include <StepVisual_Invisibility.hxx>
 #include <StepVisual_OverRidingStyledItem.hxx>
 #include <StepVisual_PresentationLayerAssignment.hxx>
 #include <StepVisual_PresentationStyleByContext.hxx>
@@ -101,6 +103,7 @@
 #include <StepVisual_TextLiteral.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TransferBRep.hxx>
 #include <gp_Ax2.hxx>
@@ -161,7 +164,7 @@ struct Placed {
   std::string name;
   gp_Trsf transform;
   std::optional<Color> color;
-  bool placed = false;
+  bool placed = false, hidden = false;
 };
 
 class Importer {
@@ -175,9 +178,10 @@ public:
     transfer_shapes();
     read_styles();
     read_layers();
+    read_hidden();
     read_header();
     for (const auto& root : roots_)
-      walk({root, product_name(root), {}, {}, true}, -1, {}, {}, 0);
+      walk({root, product_name(root), {}, {}, true}, -1, {}, {}, false, 0);
     if (out_.bodies.empty()) // no product structure at all: take whatever shapes the file has
       loose_shapes();
     read_stated();
@@ -225,6 +229,10 @@ private:
         placements.push_back(placement);
       } else if (auto layer = as<StepVisual_PresentationLayerAssignment>(entity)) {
         layers_.push_back(layer);
+      } else if (entity->IsInstance(STANDARD_TYPE(StepVisual_Invisibility))) { // and not the one that only counts in some view
+        const auto list = as<StepVisual_Invisibility>(entity);
+        for (int j = 1; j <= list->NbInvisibleItems(); j++)
+          if (const auto item = list->InvisibleItemsValue(j).Value(); !item.IsNull()) invisible_.push_back(item);
       } else if (auto property = as<StepRepr_PropertyDefinitionRepresentation>(entity)) {
         read_property(property);
       } else if (is_any<StepBasic_ApprovalAssignment, StepBasic_ApprovalDateTime, StepBasic_ApprovalPersonOrganization, StepBasic_SecurityClassificationAssignment,
@@ -607,10 +615,6 @@ private:
   void read_styles() {
     STEPConstruct_Styles styles(reader_.WS());
     if (!styles.LoadStyles()) return;
-    occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> invisible =
-      new NCollection_HSequence<occ::handle<Standard_Transient>>;
-    styles.LoadInvisStyles(invisible);
-    for (int i = 1; i <= invisible->Length(); i++) invisible_.insert(invisible->Value(i).get());
     // Root styles first: they can be overridden by the leaf ones.
     for (int i = 1; i <= styles.NbRootStyles(); i++)
       if (!overridden(styles.RootStyle(i), true)) apply_style(styles, styles.RootStyle(i), 0);
@@ -647,29 +651,99 @@ private:
       color = {float(r), float(g), float(b), 1.f};
     }
 
-    if (Placed* use = styled_use(style)) {
+    bool one_copy = false;
+    if (Placed* use = styled_use(style, one_copy)) {
       if (color) use->color = color;
       return;
     }
     const TopoDS_Shape shape = shape_of(style->ItemAP242().Value());
     if (shape.IsNull()) return;
     if (color) color_of_[shape.TShape().get()] = *color;
-    if (invisible_.contains(style.get())) hidden_.insert(shape.TShape().get());
   }
 
   // The instance a style applies to, if it is for one placement rather than for the part.
-  Placed* styled_use(const occ::handle<StepVisual_StyledItem>& style) {
+  // `one_copy` also says so if it is one deep inside of an assembly, which is not found.
+  Placed* styled_use(const occ::handle<StepVisual_StyledItem>& style, bool& one_copy) {
     for (int i = 1; i <= style->NbStyles(); i++) {
       auto by_context = as<StepVisual_PresentationStyleByContext>(style->StylesValue(i));
       if (by_context.IsNull()) continue;
       auto context = by_context->StyleContext().Representation();
       if (context.IsNull()) continue;
       for (auto it = graph_.Sharings(context); it.More(); it.Next())
-        if (auto sdr = as<StepShape_ShapeDefinitionRepresentation>(it.Value()))
-          if (Placed* use = find_use(as<StepRepr_ProductDefinitionShape>(sdr->Definition().PropertyDefinition())))
-            return use;
+        if (auto sdr = as<StepShape_ShapeDefinitionRepresentation>(it.Value())) {
+          const auto shape = as<StepRepr_ProductDefinitionShape>(sdr->Definition().PropertyDefinition());
+          if (Placed* use = find_use(shape)) return use;
+          one_copy = one_copy || (!shape.IsNull() && !shape->Definition().ProductDefinitionRelationship().IsNull());
+        }
     }
     return nullptr;
+  }
+
+  // What the file hides: styled items, and all that is on a hidden layer and on none that shows, as OCCT's own viewer does it.
+  void read_hidden() {
+    if (invisible_.empty()) return;
+    std::unordered_set<const void*> shown, listed;
+    for (const auto& item : invisible_) listed.insert(item.get());
+    const auto each = [&](bool hidden, const auto& work) {
+      for (const auto& layer : layers_)
+        for (int i = 1; i <= layer->NbAssignedItems() && listed.contains(layer.get()) == hidden; i++) {
+          const auto [use, item] = meant_by(layer->AssignedItemsValue(i).Value());
+          if (use || !item.IsNull()) work(use, item, use ? static_cast<const void*>(use) : item.get());
+        }
+    };
+    each(false, [&](Placed*, const auto&, const void* thing) { shown.insert(thing); });
+    each(true, [&](Placed* use, const auto& item, const void* thing) { if (!shown.contains(thing)) hide(use, item); });
+    for (const auto& style : invisible_)
+      if (!as<StepVisual_StyledItem>(style).IsNull()) {
+        const auto [use, item] = meant_by(style);
+        hide(use, item);
+      }
+  }
+
+  // One placement of a part, or the shape. Neither if it is a placement that is not found: better shown than all copies hidden.
+  std::pair<Placed*, occ::handle<Standard_Transient>> meant_by(const occ::handle<Standard_Transient>& item) {
+    const auto style = as<StepVisual_StyledItem>(item);
+    if (style.IsNull()) return {nullptr, item};
+    bool one_copy = !as<StepVisual_ContextDependentOverRidingStyledItem>(item).IsNull();
+    if (Placed* use = styled_use(style, one_copy)) return {use, {}};
+    return {nullptr, one_copy ? occ::handle<Standard_Transient>() : style->ItemAP242().Value()};
+  }
+
+  void hide(Placed* use, const occ::handle<Standard_Transient>& item) {
+    if (use) use->hidden = true;
+    const TopoDS_Shape shape = shape_of(item);
+    if (const auto whole = as<StepRepr_Representation>(item); !whole.IsNull()) {
+      hidden_.insert(whole.get());
+      for (const TopoDS_Shape& body : bodies_in(shape)) hidden_copies_[product_with(whole)].insert(body);
+    } else if (!as<StepRepr_MappedItem>(item).IsNull()) { // shares its shape with the other copies
+      for (auto it = graph_.Sharings(item); it.More(); it.Next())
+        if (const auto parent = as<StepRepr_Representation>(it.Value()); !parent.IsNull())
+          for (const TopoDS_Shape& body : bodies_in(shape)) hidden_copies_[product_with(parent)].insert(body);
+    } else if (!shape.IsNull()) {
+      hidden_.insert(shape.TShape().get());
+      if (shape.ShapeType() < TopAbs_FACE)
+        for (const TopoDS_Shape& body : bodies_in(shape)) hidden_.insert(body.TShape().get());
+    }
+  }
+
+  // The part that a representation belongs to, also if it is only linked to the part's own one.
+  Entity product_with(const occ::handle<StepRepr_Representation>& representation) const {
+    const auto product = [&](const occ::handle<StepRepr_Representation>& one) {
+      const auto found = product_of_.find(one.get());
+      return found == product_of_.end() ? nullptr : found->second;
+    };
+    if (const Entity own = product(representation)) return own;
+    for (auto it = graph_.Sharings(representation); it.More(); it.Next())
+      if (const auto link = as<StepRepr_ShapeRepresentationRelationship>(it.Value());
+          !link.IsNull() && as<StepRepr_ShapeRepresentationRelationshipWithTransformation>(link).IsNull())
+        for (const auto& side : {link->Rep1(), link->Rep2()})
+          if (const Entity other = product(side)) return other;
+    return nullptr;
+  }
+
+  bool hidden_copy(const Product& product, const TopoDS_Shape& body) const {
+    const auto copies = hidden_copies_.find(product.get());
+    return copies != hidden_copies_.end() && copies->second.contains(body);
   }
 
   static std::string product_name(const Product& pd) {
@@ -685,7 +759,7 @@ private:
     return int(out_.nodes.size()) - 1;
   }
 
-  void walk(const Placed& use, int parent, const TopLoc_Location& above, std::optional<Color> inherited, int depth) {
+  void walk(const Placed& use, int parent, const TopLoc_Location& above, std::optional<Color> inherited, bool hidden, int depth) {
     if (depth > max_depth) throw std::runtime_error("the assembly is nested too deeply or contains itself");
     TopLoc_Location world = above;
     if (use.transform.Form() != gp_Identity) world = above * TopLoc_Location(use.transform);
@@ -698,27 +772,29 @@ private:
     if (!shape.IsNull())
       if (auto own = color_of_.find(shape.TShape().get()); own != color_of_.end() && assembly) inherited = own->second;
     if (use.color) inherited = use.color;
+    hidden = hidden || use.hidden;
 
     std::vector<TopoDS_Shape> own = bodies_in(shape);
     if (!assembly) {
       if (own.empty()) out_.missing_parts++;
-      add_bodies(own, shape, name, part, use, parent, world, inherited);
+      add_bodies(own, shape, name, part, use, parent, world, inherited, hidden);
       return;
     }
+    if (const auto whole = representation_of_.find(use.child.get()); whole != representation_of_.end()) hidden = hidden || hidden_.contains(whole->second.get());
     const int node = add_node({name, parent, -1, world, {}, false});
     const bool has_shape = !own.empty();
     for (Placed child : children->second) {
-      if (!child.placed && !find_place(child, own)) {
+      if (!child.placed && !find_place(child, own, use.child)) {
         out_.unplaced_parts++;
         if (has_shape) continue; // most likely in there already, in the right place
       }
-      walk(child, node, world, inherited, depth + 1);
+      walk(child, node, world, inherited, hidden, depth + 1);
     }
-    add_bodies(own, shape, name, part, use, node, world, inherited);
+    add_bodies(own, shape, name, part, use, node, world, inherited, hidden);
   }
 
   // Some files give no place for a part, and instead repeat its shape inside the shape of the assembly.
-  bool find_place(Placed& child, std::vector<TopoDS_Shape>& own) {
+  bool find_place(Placed& child, std::vector<TopoDS_Shape>& own, const Product& parent) {
     const std::vector<TopoDS_Shape> parts = bodies_in(shape_of(child.child));
     if (parts.empty()) return false;
     for (const TopoDS_Shape& first : own) {
@@ -737,6 +813,7 @@ private:
       }
       if (copies.size() < parts.size()) continue;
       child.transform = place.Transformation();
+      child.hidden = child.hidden || std::all_of(copies.begin(), copies.end(), [&](size_t i) { return hidden_copy(parent, own[i]); });
       std::sort(copies.rbegin(), copies.rend());
       for (const size_t i : copies) own.erase(own.begin() + i);
       return true;
@@ -771,7 +848,7 @@ private:
 
   // `found` are the bodies in `shape`.
   void add_bodies(const std::vector<TopoDS_Shape>& found, const TopoDS_Shape& shape, const std::string& name, const std::string& part,
-                  const Placed& use, int parent, const TopLoc_Location& world, const std::optional<Color>& inherited) {
+                  const Placed& use, int parent, const TopLoc_Location& world, const std::optional<Color>& inherited, bool hidden) {
     if (found.empty()) return;
     if (found.size() > 1) parent = add_node({name, parent, -1, world, {}, false});
     std::optional<Color> part_color;
@@ -788,7 +865,7 @@ private:
       }
       const Body& body = out_.bodies[entry->second];
       Node node{found.size() > 1 ? name + " " + std::to_string(i + 1) : name, parent, entry->second,
-                world * found[i].Location(), {}, hidden_.contains(key) || hidden_.contains(shape.TShape().get())};
+                world * found[i].Location(), {}, hidden || hidden_.contains(key) || hidden_.contains(shape.TShape().get()) || hidden_copy(use.child, found[i])};
       if (use.color || !body.color) node.color = inherited;
       add_node(std::move(node));
     }
@@ -923,7 +1000,7 @@ private:
     reader_.ClearShapes();
     reader_.TransferRoots();
     for (int i = 1; i <= reader_.NbShapes(); i++)
-      add_bodies(bodies_in(reader_.Shape(i)), reader_.Shape(i), "", "", {}, -1, {}, {});
+      add_bodies(bodies_in(reader_.Shape(i)), reader_.Shape(i), "", "", {}, -1, {}, {}, false);
   }
 
   STEPControl_Reader& reader_;
@@ -952,8 +1029,9 @@ private:
   std::unordered_map<Entity, std::unordered_set<Entity>> items_;
   std::unordered_map<Entity, Units> units_;
   std::unordered_map<const TopoDS_TShape*, Color> color_of_;
-  std::unordered_set<const TopoDS_TShape*> hidden_;
-  std::unordered_set<Entity> invisible_;
+  std::vector<occ::handle<Standard_Transient>> invisible_; // styled items and layers
+  std::unordered_set<const void*> hidden_; // shapes wherever they are, and whole representations
+  std::unordered_map<Entity, std::unordered_set<TopoDS_Shape, TopTools_ShapeMapHasher, TopTools_ShapeMapHasher>> hidden_copies_; // in one product
   std::unordered_map<const TopoDS_TShape*, int> body_of_;
   std::unordered_map<const TopoDS_TShape*, TopoDS_Shape> loose_faces_;
 };

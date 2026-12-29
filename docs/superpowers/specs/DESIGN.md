@@ -576,6 +576,7 @@ What is not said above.
 | Windows 10 22H2, 64-bit, is the oldest (O) | Assumed. Tested only on Windows 11 so far |
 | Per-instance transforms are kept | So that an exploded view can be added (O) |
 | Parts that the file hides stay hidden, and the CLI says so | It is what the author saw. `--isolate` shows them |
+| What is on a hidden and on a visible layer shows | OCCT's viewer does the same, and a part that is hidden by mistake is worse than one that shows |
 | Parts stored in other files are not opened, only counted and reported | A stranger's file should not make us open other files |
 | Files with ready-made triangles are shown as they are | They have no exact geometry. Their sizes are "sampled", with the note "mesh-based" in `check` |
 | The kernel may use half of the PC's memory, and be silent for 5 minutes | One hard body can take minutes |

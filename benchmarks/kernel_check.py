@@ -171,6 +171,65 @@ class KnownAnswers(unittest.TestCase):
     def structure(self, file):
         return next(json.loads(data) for kind, data in self.records(file) if kind == 1)
 
+    def hidden(self, *changes, **options):
+        """The names of the bodies in the tree that the file hides, and of those that it shows."""
+        nodes = [node for node in self.structure(self.changed_file(*changes, **options))["nodes"] if node["body"] >= 0]
+        return [n["name"] for n in nodes if n["hidden"]], [n["name"] for n in nodes if not n["hidden"]]
+
+    def test_one_hidden_copy(self):
+        """The file has two copies of a sub-assembly, "straight" and "rotated 90", each with one bracket and two pins."""
+        def hide(placement, part, style, also=""):
+            return self.hidden(model="nested_assembly_colors.step", extra=f"""#90001 = SHAPE_REPRESENTATION('',(#11),#23);
+#90002 = SHAPE_DEFINITION_REPRESENTATION({placement},#90001);
+#90003 = PRESENTATION_STYLE_BY_CONTEXT((#548),#90001);
+#90004 = OVER_RIDING_STYLED_ITEM('',(#90003),{part},{style});
+#90005 = INVISIBILITY(({also or "#90004"}));
+""" + (f"{also} = PRESENTATION_LAYER_ASSIGNMENT('secret','',(#90004));\n" if also else ""))
+
+        everything = ["bracket 1", "pin left", "pin right"]
+        for layer in ("", "#90006"):
+            with self.subTest(layer=layer):
+                self.assertEqual(hide("#523", "#417", "#537", layer), (["pin left"] * 2, ["bracket 1", "pin right"] * 2))
+                self.assertEqual(hide("#57", "#68", "#546", layer), (everything, everything))
+
+    def test_one_hidden_repeat_of_a_shape(self):
+        """Two parts that are placed as mapped items share one shape."""
+        def hide(*items):
+            return self.hidden(extra="""#9001 = PRODUCT('top','top','',(#8));
+#9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
+#9003 = PRODUCT_DEFINITION('design','',#9002,#9);
+#9004 = PRODUCT_DEFINITION_SHAPE('','',#9003);
+#9005 = SHAPE_DEFINITION_REPRESENTATION(#9004,#9006);
+#9006 = SHAPE_REPRESENTATION('',(#9010,#9011),#345);
+#9007 = REPRESENTATION_MAP(#11,#10);
+#9010 = MAPPED_ITEM('',#9007,#11);
+#9011 = MAPPED_ITEM('',#9007,#9021);
+#9021 = AXIS2_PLACEMENT_3D('',#9023,#9024,#9025);
+#9023 = CARTESIAN_POINT('',(200.,0.,0.));
+#9024 = DIRECTION('',(0.,0.,1.));
+#9025 = DIRECTION('',(1.,0.,0.));
+#9030 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','at 0','',#9003,#5,$);
+#9031 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','at 200','',#9003,#5,$);
+""" + "".join(f"#{9040 + i} = STYLED_ITEM('',(),{item});\n" for i, item in enumerate(items)) +
+                               f"#9050 = INVISIBILITY(({','.join(f'#{9040 + i}' for i in range(len(items)))}));\n")
+
+        self.assertEqual(hide("#9010"), (["at 0"], ["at 200"]))
+        self.assertEqual(hide("#9011"), (["at 200"], ["at 0"]))
+        self.assertEqual(hide("#9010", "#9011"), (["at 0", "at 200"], []))
+        self.assertEqual(hide("#15"), (["at 0", "at 200"], []))  # the solid itself
+        self.assertEqual(hide("#9006"), (["at 0", "at 200"], []))  # the whole assembly
+
+    def test_a_hidden_layer(self):
+        style = re.search(r"#\d+(?= = STYLED_ITEM)", (MODELS / "block.step").read_text())[0]
+        whole = "#9010 = STYLED_ITEM('',(),#10);\n"  # a style of the part's whole representation
+        for name, hidden, shown, expected in (("the solid", "#15", "", True), ("its style", style, "", True), ("all", "#9010", "", True), ("one face", "#17", "", False),
+                                              ("on two layers, and one shows", "#15", style, False)):
+            with self.subTest(name):
+                got = self.hidden(extra=f"""#9001 = PRESENTATION_LAYER_ASSIGNMENT('secret','',({hidden}));
+#9002 = INVISIBILITY((#9001));
+""" + (f"#9003 = PRESENTATION_LAYER_ASSIGNMENT('seen','',({shown}));\n" if shown else "") + whole)
+                self.assertEqual(len(got[not expected]), 1, got)
+
     def test_a_part_placed_larger_or_mirrored(self):
         """The standard says: a point goes to origin + scale * axes * point. The block goes from (0, 0, 0) to (10, 20, 30) here."""
         def operator(at, scale, x, y, z, origin):

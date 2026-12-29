@@ -57,6 +57,10 @@ fn a_size_against_its_limits() {
     let error = |items: &str, value: &str, min, max| ask.check(items, value, min, max).unwrap_err();
     assert!(error("b1", "diameter", None, Some(1.)).contains("b1 has no diameter. It has x_size, y_size, z_size"));
     assert!(error("", "hole", None, Some(1.)).starts_with("The file has no hole"));
+    // Nobody has weighed it for a name that does not exist, and yet these are names that work.
+    assert!(error("", "mass", None, Some(1.)).ends_with("It has bodies, x_size, y_size, z_size, area, volume, mass_kg"));
+    assert!(error("b1", "weight", None, Some(1.)).ends_with("It has x_size, y_size, z_size, area, volume, mass_kg"));
+    assert!(!error("b1.f1", "volume", None, Some(1.)).contains("mass_kg"), "a face weighs nothing");
     assert!(error("b1", "x_size", None, None).contains("Give min, max or both"));
     assert!(error("b1", "x_size", Some(2.), Some(1.)).contains("larger than"));
     assert!(error("b1", "x_size", Some(f64::NAN), None).contains("larger than"));
@@ -129,6 +133,11 @@ fn an_stl_only_with_a_unit_that_somebody_gave() {
     let mut block = mesh("block", 0);
     let (without, why) = ask(&block).max("", "x_size", 100.);
     assert!(without == NOT_VERIFIED && why.contains("does not say what its numbers mean"), "{why}");
+    let masses = [Mass { area: Ok(2200.), solid: Ok(Solid { volume: 6000., center: DVec3::ZERO }), basis: Basis::Sampled }];
+    for items in ["", "b1"] {
+        let (result, why) = Ask { model: &block, masses: &masses, density: Some(7850.) }.max(items, "mass_kg", 1.);
+        assert!(result == NOT_VERIFIED && why.contains("does not say what its numbers mean"), "{why}");
+    }
     assert_eq!(ask(&block).max("", "bodies", 1.), result(PASS), "that needs no unit");
     block.structure.set_units(Some("mm")).unwrap();
     let facts = ask(&block).check("", "x_size", Some(10.), Some(10.)).unwrap();

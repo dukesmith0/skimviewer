@@ -18,7 +18,7 @@
 - **Keeps many files open** in tabs, each with its own view, or goes through a folder one file at a time (Preferences, Library)
 - **Says what it cannot show.** Faces that fail to convert are counted and listed, never left out quietly
 - **Shows small pictures of models in Explorer,** if you switch that on
-- **Exports** STL and PNG
+- **Exports** STL and PNG. Hidden bodies stay out of the STL file, and SkimViewer says so
 - **Works offline.** Your models never leave your PC. Only if you switch on "Automatically check for updates" or click "Check for updates" does it ask GitHub for a new version, and only "Update" downloads it. GitHub then sees your IP address, as every website does, and nothing about you or your files
 
 ## How fast it is

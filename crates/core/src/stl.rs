@@ -104,13 +104,16 @@ pub fn count(file: &[u8]) -> usize {
     file.len().saturating_sub(HEAD) / RECORD
 }
 
-/// A binary file with every placed body, or only with this one.
-pub fn write(model: &Model, only: Option<u32>) -> Result<Vec<u8>, String> {
-    let placed = (0..).zip(model.structure.instances()).filter(|(i, _)| only.is_none_or(|o| o == *i));
-    let bodies = placed.map(|(_, i)| model.geometry[i.body].as_ref().filter(|g| g.header.stage == FINE).map(|g| (g, i.world)));
+/// A binary file with these placed bodies.
+pub fn write(model: &Model, bodies: &[u32]) -> Result<Vec<u8>, String> {
+    let instances = model.structure.instances();
+    let bodies = bodies.iter().map(|&b| &instances[b as usize]).map(|i| model.geometry[i.body].as_ref().filter(|g| g.header.stage == FINE).map(|g| (g, i.world)));
     let bodies: Vec<_> = bodies.collect::<Option<_>>().ok_or("the model is not complete")?;
     let count = bodies.iter().map(|(g, _)| g.triangles()).sum::<usize>();
     let number = u32::try_from(count).map_err(|_| "these are too many triangles for an STL file")?;
+    if number == 0 {
+        return Err("there are no triangles to export".into()); // no program can open such a file
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(HEAD + count * RECORD).map_err(|_| "there is not enough memory")?;
     // Must not begin with "solid", or some programs take the file for text.

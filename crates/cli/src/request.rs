@@ -29,11 +29,11 @@ pub struct Inspect {
     /// List one group in full: parts, bodies, features, radii, file or metadata
     #[arg(long, value_name = "GROUP", value_parser = GROUPS)]
     pub expand: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100
-    #[arg(long, value_name = "N")]
+    /// Entries of the list. The default is 20, and an assistant gets at most 100. A list of metadata can end earlier
+    #[arg(long, value_name = "N", requires = "expand")]
     pub limit: Option<usize>,
     /// Start the list at this entry. The first is 1
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", requires = "expand")]
     pub from: Option<usize>,
     /// In kg/m³, to get the mass. Only one that somebody told you. Without it, only a density in the file counts
     #[arg(long, value_name = "KG/M3")]
@@ -52,7 +52,7 @@ pub struct Find {
     #[arg(long = "type", value_name = "TYPE", value_parser = FACE_KINDS)]
     pub r#type: Option<String>,
     /// Only cylinders and spheres with this radius in mm. Halve a diameter first
-    #[arg(long, value_name = "MM")]
+    #[arg(long, value_name = "MM", value_parser = radius)]
     pub radius: Option<f64>,
     /// Only the faces next to this one, such as b3.f17, with the edges in between and how they meet there
     #[arg(long, value_name = "ID", value_parser = checked::<Id>)]
@@ -260,6 +260,12 @@ impl Numbers {
         Ok((two, six))
     }
 }
+
+fn radius(text: &str) -> Result<f64, String> {
+    text.parse().ok().filter(|r: &f64| *r > 0.).ok_or_else(|| NO_RADIUS.into())
+}
+
+pub const NO_RADIUS: &str = "a radius is a number above 0, in mm";
 
 fn plane(text: &str) -> Result<[f64; 4], String> {
     let [x, y, z, offset] = numbers(text).and_then(|n| n.try_into().ok()).ok_or("use four numbers, such as 0,0,1,25")?;

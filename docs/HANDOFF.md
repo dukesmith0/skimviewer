@@ -8,12 +8,12 @@
 |---|---|
 | Released | v0.1.1, on 2026-12-26 |
 | On `main` | 0.1.2, not released |
-| In work | 0.1.2, by the plan in `docs/superpowers/plans`. Branches: `notes`, `kernel`, `app`, `cli`, `installer`, `cuts` and `fields`, in `skimviewer-ai` `plugin` and `fields` |
+| In work | 0.1.2, by the plan in `docs/superpowers/plans`. Branches: `app`, `kernel`, `cuts` and `fields`, in `skimviewer-ai` `fields` |
 
 ## Next action
 
 1. The branches that are not on `main` yet, in the order of the plan. `fields` is built but not merged before step 2
-2. A run of the AI test, version 2 of its questions: 210 sessions, about an hour, on the owner's plan
+2. The AI test, version 2 of its questions, on the owner's plan, who allowed 200 sessions in all: 56 to see which of four changes to the texts for AI help, then 140 for the numbers that get published
 3. The owner types `/release`
 
 For the next list, not approved yet:

@@ -160,8 +160,11 @@ pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Mod
     let bodies = (0..).zip(&scene.instances).filter(|(b, _)| body.is_none_or(|only| only == *b));
     let mut cuts: Vec<Cut> = bodies.filter_map(|(b, i)| through(scene.geometry(b)?, i, b, section, model.structure.mesh)).collect();
     if cuts.is_empty() {
-        let [low, high] = shot::reach(scene, section).map(|v| number(v, 3));
-        return Err(format!("The plane cuts nothing. In this direction the model goes from {low} to {high} {}", model.structure.units()));
+        // Of what was to be cut, whether it is shown or not.
+        let asked = body.map_or(0..scene.instances.len() as u32, |b| b..b + 1);
+        let what = body.map_or_else(|| "the model".into(), |b| Id::Body(b).to_string());
+        let [low, high] = shot::reach(scene, section, asked, &what)?.map(|v| number(v, 3));
+        return Err(format!("The plane cuts nothing. In this direction {what} goes from {low} to {high} {}", model.structure.units()));
     }
 
     let mut planes: Vec<(usize, Section)> = Vec::new();

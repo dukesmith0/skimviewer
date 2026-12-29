@@ -384,7 +384,7 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group.
-- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted
+- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted. Texts in the answers are cut after 200 letters. In `--expand metadata` and `--expand file` a value is cut after 2,000, and the list of metadata ends before the entry with which it would have more than 20,000 letters
 
 **Volume, surface area and center of mass** are part of `inspect`, for the file and each body.
 
@@ -677,7 +677,8 @@ What is not said above.
 | Decision | Why |
 |---|---|
 | Export writes mm, or the file's own numbers for an STL without a unit. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
-| An assistant gets at most 100 entries of a list. The command line has no such limit | Long answers cost tokens. A script may want everything |
+| Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
+| An assistant gets at most 100 entries of a list. The command line has no such limit. For both, a list of metadata ends before 20,000 letters and says where to go on | Long answers cost tokens. A script may want everything, but a note can be as long as a book |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
 | Curved faces that no rule fits are listed as "unknown" with the reason, also a boss, a pin or the outside of a pipe | Never a guess |
 | A `check` of the whole file never passes if a part is missing from it, and says which | The volume of the rest once passed |

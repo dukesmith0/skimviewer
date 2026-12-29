@@ -10,7 +10,7 @@ use skimview_core::features;
 use skimview_core::inspect::Matter;
 use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
-use skimview_core::model::Model;
+use skimview_core::model::{FACE_ROUGH_AREA, Model};
 use skimview_core::render::Scene;
 use skimview_core::stl;
 use std::ops::Range;
@@ -130,6 +130,47 @@ fn a_dent_is_no_bump_and_left_is_not_right() {
     }
 }
 
+/// The edges, the area and the middle of the ball's face stay, and only the material is on its other side.
+#[test]
+fn the_material_on_the_other_side_is_a_change() {
+    let turned = altered("dimple", |_, faces, _, _| faces.iter_mut().filter(|f| f.radius == 6.).for_each(|f| f.origin[2] -= 12.));
+    assert_eq!(diff(&model("dimple"), &turned)["bodies"], json!({"changed": 1, "same": 0}));
+}
+
+/// The kernel says which areas are only good to a few percent.
+#[test]
+fn a_rough_area_may_differ_a_little() {
+    let part = |flags: u32, area: f64| altered("features", |_, faces, _, _| (faces[7].flags, faces[7].area) = (faces[7].flags | flags, faces[7].area * area));
+    let same = |flags, area| diff(&part(flags, 1.), &part(flags, area))["same"] == true;
+    assert_eq!([same(FACE_ROUGH_AREA, 1.02), same(FACE_ROUGH_AREA, 1.04), same(0, 1.02)], [true, false, false]);
+}
+
+/// The first body of each saved model, with its name and its place along x.
+fn bodies(each: &[(&str, &str, f64)]) -> Model {
+    let mut all = model(each[0].0);
+    (all.geometry, all.structure.bodies) = each.iter().map(|(file, ..)| model(file)).map(|mut m| (m.geometry.swap_remove(0), m.structure.bodies.swap_remove(0))).unzip();
+    all.structure.nodes = nodes(&each.iter().map(|(.., x)| DAffine3::from_translation(dvec3(*x, 0., 0.))).collect::<Vec<_>>());
+    all.structure.nodes.iter_mut().zip(each).zip(0..).for_each(|((node, (_, name, _)), i)| (node.body, node.name) = (i, (*name).into()));
+    all
+}
+
+#[test]
+fn a_changed_body_finds_the_one_it_was() {
+    type Bodies<'a> = &'a [(&'a str, &'a str, f64)];
+    type Case<'a> = (&'a str, Bodies<'a>, Bodies<'a>, &'a [(&'a str, &'a str)]);
+    let cases: [Case; 4] = [
+        ("in another order", &[("dimple", "a", 0.), ("twist_left", "a", 0.), ("block", "a", 0.)], &[("block", "a", 0.), ("twist_right", "a", 0.), ("dome", "a", 0.)], &[("b1", "b3"), ("b2", "b2")]),
+        ("at one place, so the name tells", &[("dimple", "a", 0.), ("dimple", "b", 0.)], &[("dome", "b", 0.), ("dome", "a", 0.)], &[("b1", "b2"), ("b2", "b1")]),
+        ("with other names, so the place tells", &[("dimple", "a", 0.), ("dimple", "b", 50.)], &[("dome", "c", 50.), ("dome", "d", 0.)], &[("b1", "b2"), ("b2", "b1")]),
+        ("moved", &[("dimple", "a", 0.), ("twist_left", "a", 0.), ("block", "a", 0.)], &[("block", "a", 0.), ("twist_right", "a", 50.), ("dome", "a", 50.)], &[("b1", "b3"), ("b2", "b2")]),
+    ];
+    for (what, old, new, pairs) in cases {
+        let facts = diff(&bodies(old), &bodies(new));
+        let found: Vec<_> = facts["list"].as_array().unwrap().iter().map(|e| (e["old"].as_str().unwrap(), e["new"].as_str().unwrap())).collect();
+        assert_eq!((&facts["bodies"], &found[..]), (&json!({"changed": 2, "same": old.len() - 2}), pairs), "{what}: {facts}");
+    }
+}
+
 #[test]
 fn another_volume_is_a_change_if_it_is_known_well_enough() {
     let block = model("block");
@@ -191,6 +232,28 @@ fn a_mesh_that_was_exported_in_another_way_is_the_same() {
     let mut inches = [stl_file(&old, 9), stl_file(&old, 5)];
     inches.iter_mut().for_each(|m| m.structure.set_units(Some("in")).unwrap());
     assert!(diff(&inches[0], &inches[1])["note"].as_str().unwrap().ends_with(" mm"));
+}
+
+/// A flat disc whose rim slopes by 12° and is only 0.2 wide. Its triangles say little about how round it is, but its edges do.
+#[test]
+fn a_round_edge_between_flat_faces_counts_as_a_curve() {
+    let disc = |sides: usize, radius: f64| {
+        let around = |radius: f64, i: usize, z: f64| {
+            let (y, x) = (i as f64 / sides as f64 * std::f64::consts::TAU + 0.1).sin_cos();
+            [radius * x, radius * y, z]
+        };
+        let height = 0.2 * 12_f64.to_radians().tan();
+        let side = |i| {
+            let ([a, b], [c, d]) = ([i, i + 1].map(|i| around(radius, i, 0.)), [i + 1, i].map(|i| around(radius - 0.2, i, height)));
+            [[a, b, c], [a, c, d], [d, c, [0., 0., height]], [b, a, [0.; 3]]]
+        };
+        stl_file(&(0..sides).flat_map(side).collect::<Vec<_>>(), 9)
+    };
+    // The rise of an arc of 1/20 of the way around is 0.123.
+    for (old, new, same) in [(disc(20, 10.), disc(100, 10.), true), (disc(100, 10.), disc(20, 10.), true), (disc(20, 10.), disc(100, 10.5), false)] {
+        let facts = diff(&old, &new);
+        assert_eq!(facts["same"], same, "{facts}");
+    }
 }
 
 /// The same settings make the same number of triangles, so nothing else than an edit can have moved them.

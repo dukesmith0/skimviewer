@@ -8,6 +8,7 @@ use crate::measure::{Basis, scale};
 use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_FAILED, FACE_KINDS, FACE_ROUGH_AREA, Face, Geometry, Id, Model};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short};
+use crate::stl::{self, room};
 use glam::DVec3;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -242,17 +243,17 @@ impl<'a> Mesh<'a> {
     const FEW: usize = 8;
 
     /// If `curves`, the triangles only stand for a curved surface that they came from. Else they are what is compared.
-    fn of(g: &'a Geometry, slack: f64, curves: bool) -> Self {
+    fn of(g: &'a Geometry, slack: f64, curves: bool) -> Result<Self, &'static str> {
         let count = g.triangles();
         let mut mesh = Self { g, off: vec![0.; count], order: (0..count as u32).collect(), boxes: Vec::new(), lacks: [0.; 2] };
         if curves {
-            mesh.allow(slack);
+            mesh.allow(slack)?;
         }
         mesh.arrange(0, 0..count);
-        mesh
+        Ok(mesh)
     }
 
-    fn allow(&mut self, slack: f64) {
+    fn allow(&mut self, slack: f64) -> Result<(), &'static str> {
         /// Less than this is a curve in small steps, and more is a real edge. As `stl::SHARP`.
         const SMOOTH: f64 = 30.;
         /// From here on, a side can belong to the rim of something.
@@ -260,17 +261,13 @@ impl<'a> Mesh<'a> {
         // How far an arc is from its chord, for the bend from one chord to the next.
         let rise = |length: f64, bend: f64| length * bend / 8.;
         let (g, count) = (self.g, self.off.len());
-        let mut numbers = HashMap::new();
-        let mut places: Vec<DVec3> = Vec::new();
-        let corners: Vec<u32> = g.indices().iter().map(|&i| {
-            let p = g.positions()[i as usize];
-            *numbers.entry(p.map(f32::to_bits)).or_insert_with(|| {
-                places.push(wide(p));
-                places.len() as u32 - 1
-            })
-        }).collect();
-        drop(numbers);
-        let mut sides: Vec<([u32; 2], u32)> = Vec::with_capacity(count * 3);
+        let points = stl::corners(g)?;
+        let (corners, different) = stl::points(&points)?;
+        let mut places: Vec<DVec3> = room(different)?;
+        // They are numbered in the order in which they come.
+        corners.iter().zip(&points).for_each(|(n, p)| if *n as usize == places.len() { places.push(wide(*p)) });
+        drop(points);
+        let mut sides: Vec<([u32; 2], u32)> = room(count * 3)?;
         for (t, [a, b, c]) in (0..).zip(corners.as_chunks::<3>().0) {
             sides.extend([[a, b], [b, c], [c, a]].map(|[p, q]| ([*p.min(q), *p.max(q)], t)));
         }
@@ -326,6 +323,7 @@ impl<'a> Mesh<'a> {
             let flat = reach[piece[t]] > 2.5 && size[piece[t]] > 1;
             self.off[t] = if flat { 0. } else { 3. * corners.map(|p| around[p as usize]).into_iter().fold(0., f64::max) };
         }
+        Ok(())
     }
 
     fn corners(&self, t: u32) -> [DVec3; 3] {
@@ -456,7 +454,7 @@ fn away(p: DVec3, corners: [DVec3; 3]) -> f64 {
 
 /// If two STL files are the same surface, how far apart they are at most, at the corners and middles of their triangles: 0 with
 /// the same triangles, more with others that stand for it as well.
-fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Option<f64> {
+fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Result<Option<f64>, &'static str> {
     let (volumes, [old, new]) = ([old.1, new.1].map(|m| m.solid.as_ref().ok().map(|s| s.volume)), [old.0, new.0]);
     let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
     let hash = |g: &Geometry| {
@@ -469,7 +467,7 @@ fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Option<f64> {
         g.indices().as_chunks::<3>().0.iter().fold(0, |all: u64, t| all.wrapping_add(one(t)))
     };
     if hash(old) == hash(new) {
-        return Some(0.);
+        return Ok(Some(0.));
     }
     let [low, high] = [old.header.low, old.header.high].map(DVec3::from);
     let far = low.abs().max(high.abs()).max_element();
@@ -483,6 +481,7 @@ fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Option<f64> {
         let new = Mesh::of(new, slack, curves);
         (old.join().expect("no panic"), new)
     });
+    let (old, new) = (old?, new?);
     if let (true, [Some(a), Some(b)]) = (curves, volumes) {
         // The volume of the part itself is between these. Coarse triangles on a freeform surface can bend the wrong way, so
         // some of what they add counts as cut off, and the other way round.
@@ -494,13 +493,13 @@ fn same_mesh(old: (&Geometry, &Mass), new: (&Geometry, &Mass)) -> Option<f64> {
         let area = |mesh: &Mesh| mesh.order.iter().map(|t| mesh.across(*t).length() / 2.).sum::<f64>();
         let spare = slack * area(&old).max(area(&new));
         if a_low > b_high + spare || b_low > a_high + spare {
-            return None;
+            return Ok(None);
         }
     }
     // All the wrong way round is still the same part.
     let most = [false, true].into_iter().find_map(|turned| Some(old.lies_on(&new, slack, turned)?.max(new.lies_on(&old, slack, turned)?)));
     // The numbers in the file are not better than this.
-    most.map(|most| most.max(1e-7 * far))
+    Ok(most.map(|most| most.max(1e-7 * far)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -551,7 +550,7 @@ pub fn report(old: &Side, new: &Side, range: Range<usize>) -> Result<Value, Stri
         }
     }
     let mut apart = 0.;
-    if let (true, [Some(a)], [Some(b)]) = (mesh, &old.model.geometry[..], &new.model.geometry[..]) && let Some(most) = same_mesh((a, &old.matter.masses[0]), (b, &new.matter.masses[0])) {
+    if let (true, [Some(a)], [Some(b)]) = (mesh, &old.model.geometry[..], &new.model.geometry[..]) && let Some(most) = same_mesh((a, &old.matter.masses[0]), (b, &new.matter.masses[0]))? {
         equal.push((0, first));
         apart = most * new.scene.instances.first().map_or(1., |i| scale(&i.world));
     }

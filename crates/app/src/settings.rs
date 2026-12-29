@@ -210,6 +210,9 @@ impl Saved {
     pub fn save(&mut self, settings: &mut Settings) {
         self.due = None;
         let Some(file) = &self.file else { return };
+        // Until this function ends. Two windows can save in the same moment, and the later one has to read what the other wrote.
+        let turn = std::fs::File::options().write(true).create(true).truncate(false).open(file.with_extension("lock"));
+        let _ = turn.as_ref().map(|turn| turn.lock());
         if Settings::read(file).is_ok_and(|saved| settings.after(&self.start, saved).write(file)) {
             (settings.opened, settings.cleared) = (Vec::new(), false); // they are in the list now
             self.start = settings.clone();
@@ -258,7 +261,8 @@ mod tests {
         // What could not be saved is still to be saved: the file cannot be read, and then not be written.
         first.opened(&file(4));
         first.no_arrow = false;
-        for blocked in [folder.clone(), folder.join("settings.json/no folder")] {
+        std::fs::create_dir(folder.join("a folder")).unwrap();
+        for blocked in [folder.join("a folder"), folder.join("settings.json/no folder")] {
             a.file = Some(blocked);
             a.save(&mut first);
         }
@@ -266,6 +270,26 @@ mod tests {
         a.save_changes(&mut first);
         assert_eq!((on_disk().recent, on_disk().no_arrow), (vec![file(4), file(3), file(2)], false));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn two_windows_that_save_at_the_same_moment_lose_nothing() {
+        for round in 0..20 {
+            let (folder, windows) = two_windows(&format!("same moment {round}"), &Settings::default());
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for (name, (mut settings, mut saved)) in ["C:/a.step", "C:/b.step"].into_iter().zip(windows) {
+                    let gate = &gate;
+                    s.spawn(move || {
+                        settings.opened(Path::new(name));
+                        gate.wait();
+                        saved.save(&mut settings);
+                    });
+                }
+            });
+            assert_eq!(Settings::read(&folder.join("settings.json")).unwrap().recent.len(), 2, "round {round}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]

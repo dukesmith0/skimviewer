@@ -45,7 +45,12 @@ pub fn short(value: f64) -> f64 {
 /// Leaves only these fields in each entry of a list, and what says how good they are or that some are missing.
 pub fn only(facts: &mut Value, fields: &[&str]) {
     let asked = |name: &str| fields.contains(&name);
-    let stays = |name: &str| asked(name) || matches!(name, "basis" | "failed_faces" | "problem") || name.strip_suffix("_basis").or(name.strip_prefix("more_")).is_some_and(asked);
+    let stays = |name: &str| {
+        asked(name)
+            || matches!(name, "basis" | "failed_faces" | "problem")
+            || name.strip_suffix("_basis").or(name.strip_prefix("more_")).is_some_and(asked)
+            || name == "size_basis" && asked("middle") // both come from the same box
+    };
     for list in ["list", "faces"] {
         let Some(entries) = facts.get_mut(list).and_then(Value::as_array_mut) else { continue };
         entries.iter_mut().filter_map(Value::as_object_mut).for_each(|entry| entry.retain(|name, _| stays(name)));
@@ -154,6 +159,9 @@ mod tests {
         let mut parts = json!({"list": [{"ids": "b1", "name": "a", "failed_faces": 2, "properties": {"a": 1}, "more_properties": 5}]});
         only(&mut parts, &["ids", "properties"]);
         assert_eq!(parts["list"], json!([{"ids": "b1", "failed_faces": 2, "properties": {"a": 1}, "more_properties": 5}]));
+        let mut round = json!({"list": [{"id": "b3", "size": [13, 13, 5], "middle": [0, 0, -20], "size_basis": "sampled", "area": 1018, "basis": "exact"}]});
+        only(&mut round, &["id", "middle"]);
+        assert_eq!(round, json!({"basis": "exact", "list": [{"id": "b3", "middle": [0, 0, -20], "size_basis": "sampled"}]}));
     }
 
     #[test]

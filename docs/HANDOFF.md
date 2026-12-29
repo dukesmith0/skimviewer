@@ -45,6 +45,7 @@ Found on the way, not approved yet.
 - A list that was cut short does not always say how to get the rest. `at` does not say how many places it left out
 - `--json` leaves DEL and U+0080 to U+009F as they are. Text turns `_` into a space
 - `charts.py ai` would mix results of two versions of the questions
+- Seen in the AI test. `diff` shows a moved hole only as face numbers, so 3 of 4 AIs missed it. `inspect` does not say that a picture would help, and none of 4 AIs saw that three nameless bodies are a hinge. Calls that often fail: a unit for a STEP file, `check` without a limit, `measure` of "whole"
 
 **App and installer**
 - The search does not find an accent that is stored as a character of its own

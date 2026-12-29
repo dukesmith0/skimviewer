@@ -191,6 +191,7 @@
 - **A window station has a clipboard of its own.** So a test can check what other programs get to paste without touching the user's
 - **All bodies of a cached model are in one mapped file.** Adding up the length of that block for each body made a 7 MB assembly weigh gigabytes, and its tab was put away at once. `Geometry::size` counts a body's own part
 - **The PC is slower on battery, and also with the charger** when Windows' power mode is "Best power efficiency". `just test` takes 3.0 to 3.9 s then instead of 2.6, and up to 16 tests need more than 200 ms, at most 285. So the limit for one test is 400 ms. Before a timing, look at both
+- **With the screen off and after hours of work the processor may stay at its base clock.** `just test` then takes 3.9 to 5.4 s instead of 2.7, and can miss its limit of 5 s without any fault in the code. `typeperf "\Processor Information(_Total)\% Processor Performance"` shows it: about 100 instead of more
 - **The resting mouse changes a picture.** Windows opens every window a little further along, so something else lights up under the pointer. `viewers.py` switches off the window's input
 - **With a locked screen, viewers that use OpenGL draw nothing.** `viewers.py` then times an empty picture of F3D, and Papa's viewer never finishes. Ours is not affected. Two models with pictures of the same size in bytes give it away
 - **`frames` does not find the kernel for a STEP file,** because cargo puts test programs into a folder of their own. Copy the program beside a `kernel` folder and start it there

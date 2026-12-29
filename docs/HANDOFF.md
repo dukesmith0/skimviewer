@@ -56,6 +56,13 @@ Found on the way, not approved yet.
 - `replace()` in `crates/update/src/install.rs` takes a folder inside `kernel` for a file
 - A sender that ends before the window listens may end the listener (`handover.rs`)
 
+**Building and code**
+- `just fixtures` with the test build takes 3 instead of 64 s. Then `just build` has to come before the correctness check
+- `lto = "off"` and `debug = "line-tables-only"` for tests: building after an edit in `core` takes 9 to 11 instead of 16 to 18 s, and the tests are as fast. A debugger then shows no variables
+- A new worktree with the built dependencies copied from another one: its first test build takes 60 instead of 173 s. Never copy our own crates (`skim*`), cargo could take another branch's code as current
+- GitHub: one cache for everything was missed by 11 of 22 runs. Split, a miss would cost 2 to 3 minutes less (estimated)
+- `filled` in `exact.cpp` makes `faces_of(body)` twice. The help "Entries to list. The default is 20" stands three times in `request.rs`
+
 ## Needed from the owner
 
 Steps 1, 2 and 4. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).

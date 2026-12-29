@@ -135,7 +135,7 @@ fn a_body_without_points_has_no_range() {
     assert_eq!(cut_some(&boxes, [0., 0., 1., 500.], None, 0..9).unwrap_err(), "No face of the model could be displayed, so it has no size");
     let shot = Shot { section: Section::new([0., 0., 1.], 0.), ..Default::default() };
     let error = shot::take(&mut Renderer::new(true).unwrap(), &boxes, &mut Scene::of(&boxes), &shot).err().unwrap();
-    assert_eq!(error, "No face of the model could be displayed, so it has no size");
+    assert_eq!(error, "No face of what is shown could be displayed, so it has no size");
 }
 
 #[test]

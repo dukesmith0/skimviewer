@@ -738,10 +738,8 @@ private:
           const TopoDS_Shape all = shape_of(parent), copy = all.TShape() == shape.TShape() ? all : shape.Moved(all.Location());
           for (const TopoDS_Shape& body : bodies_in(copy)) hidden_copies_[product_with(parent)].insert(body);
         }
-    } else if (!shape.IsNull()) {
-      hidden_.insert(shape.TShape().get());
-      if (shape.ShapeType() < TopAbs_FACE)
-        for (const TopoDS_Shape& body : bodies_in(shape)) hidden_.insert(body.TShape().get());
+    } else {
+      for (const TopoDS_Shape& body : bodies_in(shape)) hidden_.insert(body.TShape().get());
     }
   }
 
@@ -884,7 +882,7 @@ private:
       }
       const Body& body = out_.bodies[entry->second];
       Node node{found.size() > 1 ? name + " " + std::to_string(i + 1) : name, parent, entry->second,
-                world * found[i].Location(), {}, hidden || hidden_.contains(key) || hidden_.contains(shape.TShape().get()) || hidden_copy(use.child, found[i])};
+                world * found[i].Location(), {}, hidden || hidden_.contains(key) || hidden_copy(use.child, found[i])};
       if (use.color || !body.color) node.color = inherited;
       add_node(std::move(node));
     }
@@ -1049,7 +1047,7 @@ private:
   std::unordered_map<Entity, Units> units_;
   std::unordered_map<const TopoDS_TShape*, Color> color_of_;
   std::vector<occ::handle<Standard_Transient>> invisible_; // styled items and layers
-  std::unordered_set<const void*> hidden_; // shapes wherever they are, and whole representations
+  std::unordered_set<const void*> hidden_; // bodies wherever they are, and whole representations
   std::unordered_map<Entity, std::unordered_set<TopoDS_Shape, TopTools_ShapeMapHasher, TopTools_ShapeMapHasher>> hidden_copies_; // in one product
   std::unordered_map<const TopoDS_TShape*, int> body_of_;
   std::unordered_map<const TopoDS_TShape*, TopoDS_Shape> loose_faces_;

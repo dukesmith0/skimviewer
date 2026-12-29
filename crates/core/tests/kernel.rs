@@ -604,6 +604,20 @@ fn awkward_shapes(folder: &Path) {
     near(amount(&endless, "b1", "Z size"), 30.);
     assert!(measure::one(&endless, &scene, "b2".parse().unwrap()).unwrap_err().contains("No face of b2 could be displayed"));
 
+    // Such a face does not change how fine the outline of a cut is.
+    let round = |model: &Model| {
+        let mut points = 0;
+        load::outlines(&kernel, model.exact.as_ref().unwrap(), &[(0, Section::new(DVec3::Z, 5.).unwrap())], &mut |found| {
+            points += found.map_or(0, |(_, outline)| outline.edges().iter().filter(|e| e.radius > 0.).map(|e| e.point_count).sum());
+            true
+        })
+        .unwrap();
+        points
+    };
+    let fine = round(&open_with(&kernel, &cache, &generated("cylinder.step"), false, &mut |_| true).unwrap());
+    let damaged = changed("cylinder.step", &[("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);")], "");
+    assert!(fine > 20 && round(&damaged) == fine, "{fine} and {}", round(&damaged));
+
     // Without its top, a block of 10 x 20 x 30 has no inside that is sure, so the distance to its wall may not be the answer.
     // Beside it there is no doubt, and a sheet has no inside at all.
     let without_top = ("#331,#338));", "#331));");

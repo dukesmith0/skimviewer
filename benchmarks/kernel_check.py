@@ -45,6 +45,24 @@ def bench(file, *args):
     return subprocess.run([KERNEL, "bench", file, *args], capture_output=True, timeout=60)
 
 
+def exchanged(text, *changes):
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+def records(file, *options):
+    """What the kernel sends for a file, each with its kind."""
+    run = subprocess.run([KERNEL, "load", file, *options], capture_output=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    at = 0
+    while at < len(run.stdout):
+        kind, length = struct.unpack_from("<II", run.stdout, at)
+        yield kind, run.stdout[at + 8:at + 8 + length]
+        at += 8 + length
+
+
 def size(envelope):
     return [high - low for low, high in zip(*envelope)]
 
@@ -115,10 +133,7 @@ class KnownAnswers(unittest.TestCase):
 
     def changed_file(self, *changes, extra="", model="block.step"):
         """A model with some of its lines replaced."""
-        text = (MODELS / model).read_text()
-        for old, new in changes:
-            self.assertEqual(text.count(old), 1, old)
-            text = text.replace(old, new)
+        text = exchanged((MODELS / model).read_text(), *changes)
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
         file = folder / "changed.step"
@@ -153,23 +168,14 @@ class KnownAnswers(unittest.TestCase):
         names = {body["name"]: i for i, body in enumerate(self.structure(MODELS / "nested_boxes.step")["bodies"])}
         file = self.changed_file(("#543 = ADVANCED_FACE('',(#544),#456,.T.);\n", ""), ("#1365,#1485,", "#9001,#9002,"), model="nested_boxes.step")
         lost = dict.fromkeys(names.values(), 0)
-        for kind, data in self.records(file):
+        for kind, data in records(file):
             if kind == 2:
                 body, stage, *_, faces = struct.unpack_from("<5I", data)
                 lost[body] = sum(struct.unpack_from("<I", data, 104 + 128 * i + 24)[0] & 1 for i in range(faces))
         self.assertEqual(sorted(lost.values()), [0, 1, 2], (names, lost))
 
-    def records(self, file):
-        run = subprocess.run([KERNEL, "load", file], capture_output=True, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        at = 0
-        while at < len(run.stdout):
-            kind, length = struct.unpack_from("<II", run.stdout, at)
-            yield kind, run.stdout[at + 8:at + 8 + length]
-            at += 8 + length
-
     def structure(self, file):
-        return next(json.loads(data) for kind, data in self.records(file) if kind == 1)
+        return next(json.loads(data) for kind, data in records(file) if kind == 1)
 
     def hidden(self, *changes, **options):
         """The names of the bodies in the tree that the file hides, and of those that it shows."""
@@ -237,6 +243,10 @@ class KnownAnswers(unittest.TestCase):
         for name, extra in (("no list", "#9001 = INVISIBILITY($);\n"), ("a layer without one", "#9001 = INVISIBILITY((#9002));\n#9002 = PRESENTATION_LAYER_ASSIGNMENT('secret','',$);\n")):
             with self.subTest(name):
                 self.assertEqual(self.hidden(extra=extra), ([], ["block"]))
+        only_a_face = ("(#11,#15),#345", "(#11,#17),#345")
+        for name, extra, expected in (("shown", "", ([], ["block"])), ("hidden", "#9001 = PRESENTATION_LAYER_ASSIGNMENT('secret','',(#17));\n#9002 = INVISIBILITY((#9001));\n", (["block"], []))):
+            with self.subTest("a part of one loose face", what=name):
+                self.assertEqual(self.hidden(only_a_face, extra=extra), expected)
 
     def test_a_part_placed_larger_or_mirrored(self):
         """The standard says: a point goes to origin + scale * axes * point. The block goes from (0, 0, 0) to (10, 20, 30) here."""
@@ -428,12 +438,9 @@ class KnownAnswers(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "hidden.step"
                 file.write_text(text.replace("ENDSEC;\nEND-ISO", f"{line}ENDSEC;\nEND-ISO"))
-                run = subprocess.run([KERNEL, "load", file, "--preview", "--threads", "1"], capture_output=True, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            order, fine, at = [], {}, 0
-            while at < len(run.stdout):
-                kind, length = struct.unpack_from("<II", run.stdout, at)
-                data, at = run.stdout[at + 8:at + 8 + length], at + 8 + length
+                sent = list(records(file, "--preview", "--threads", "1"))
+            order, fine = [], {}
+            for kind, data in sent:
                 if kind == 1:
                     names = [body["name"] for body in json.loads(data)["bodies"]]
                 elif kind == 2:
@@ -456,11 +463,8 @@ class KnownAnswers(unittest.TestCase):
         text = (MODELS / "cylinder.step").read_text()
 
         def changed(*changes):
-            result = text
-            for old, new in (("#22,#24,#26", "#22,#24,#27"), ("#24,#24,#52", "#24,#24,#53"), ("#22,#22,#80", "#22,#22,#81"), *changes):
-                self.assertEqual(result.count(old), 1, old)
-                result = result.replace(old, new)  # the first three leave out the places on the cylinder's surface
-            return result
+            # The first three leave out the places on the cylinder's surface.
+            return exchanged(text, ("#22,#24,#26", "#22,#24,#27"), ("#24,#24,#52", "#24,#24,#53"), ("#22,#22,#80", "#22,#22,#81"), *changes)
 
         def spline(number, points):
             """Cubic curves in a row, each with four of the points."""
@@ -516,11 +520,9 @@ class KnownAnswers(unittest.TestCase):
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "side.step"
                 file.write_text(model)
-                run = subprocess.run([KERNEL, "load", file], capture_output=True, timeout=60)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                start = 8 + struct.unpack_from("<I", run.stdout, 4)[0] + 8  # the structure comes first, then the body
-                self.assertEqual(struct.unpack_from("<8I", run.stdout, start)[4], 3)
-                side = struct.unpack_from("<8Id", run.stdout, start + 104)  # the first face
+                body = next(data for kind, data in records(file) if kind == 2)
+                self.assertEqual(struct.unpack_from("<8I", body)[4], 3)
+                side = struct.unpack_from("<8Id", body, 104)  # the first face
                 if want is None:
                     self.assertEqual(side[6] & 32, 32, "rough")
                     continue
@@ -581,9 +583,8 @@ class Distances(unittest.TestCase):
     def test_a_turned_cylinder_beside_a_cone(self):
         """OCCT alone finds a place on the cone that is not the closest one."""
         cone, cylinder = ((MODELS / f"{name}.step").read_text() for name in ("cone", "cylinder"))
-        for old, new in (("(4.,-9.797174393179E-16,15.)", "(0.,0.,25.)"), ("(#20,#54,#77,#104)", "(#54,#77,#104)"), ("(#17,#105,#109)", "(#17,#109)")):
-            self.assertEqual(cone.count(old), 1, old)
-            cone = cone.replace(old, new)  # up to its tip, so without the face on top
+        # Up to its tip, so without the face on top.
+        cone = exchanged(cone, ("(4.,-9.797174393179E-16,15.)", "(0.,0.,25.)"), ("(#20,#54,#77,#104)", "(#54,#77,#104)"), ("(#17,#105,#109)", "(#17,#109)"))
         both = self.both(cone, cylinder)
 
         def search(cos, sin, move):
@@ -613,14 +614,11 @@ class Distances(unittest.TestCase):
     def test_a_ball_beside_a_turned_ellipse(self):
         """OCCT alone takes some places beside it for places inside it, and says 0."""
         ball = (MODELS / "sphere.step").read_text()  # radius 12
-        egg = ball
-        for old, new in (("-1.799711739194E-31,-12.)", "0.,-20.)"), ("#22 = SPHERICAL_SURFACE('',#23,12.);", """#22 = SURFACE_OF_REVOLUTION('',#90,#93);
+        egg = exchanged(ball, ("-1.799711739194E-31,-12.)", "0.,-20.)"), ("#22 = SPHERICAL_SURFACE('',#23,12.);", """#22 = SURFACE_OF_REVOLUTION('',#90,#93);
 #90 = ELLIPSE('',#91,30.,20.);
 #91 = AXIS2_PLACEMENT_3D('',#24,#92,#26);
 #92 = DIRECTION('',(0.,-1.,0.));
-#93 = AXIS1_PLACEMENT('',#24,#25);""")):
-            self.assertEqual(egg.count(old), 1, old)
-            egg = egg.replace(old, new)
+#93 = AXIS1_PLACEMENT('',#24,#25);"""))
         both = self.both(egg, ball)
         places = [((3, 1, 2), 0)]  # inside
         for t in range(-75, 90, 15):  # on the normal of the ellipse, 2.5 mm from it

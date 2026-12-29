@@ -200,8 +200,17 @@ struct Triangles : BVH_PairDistance<double, 3, BRepExtrema_TriangleSet> {
   }
 };
 
-// The faces of a shape that can be closer to another one than `limit`. A shape without faces stays as it is.
-TopoDS_Shape nearby(const TopoDS_Shape& shape, const TopoDS_Shape& other, double limit = HUGE_VAL) {
+// The faces of a shape. A shape without faces stays as it is.
+TopoDS_Shape faces_of(const TopoDS_Shape& shape) {
+  if (!TopExp_Explorer(shape, TopAbs_FACE).More()) return shape;
+  TopoDS_Compound found;
+  BRep_Builder().MakeCompound(found);
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) BRep_Builder().Add(found, it.Current());
+  return found;
+}
+
+// Only those that can be closer to another shape than `limit`.
+TopoDS_Shape nearby(const TopoDS_Shape& shape, const TopoDS_Shape& other, double limit) {
   if (!TopExp_Explorer(shape, TopAbs_FACE).More()) return shape;
   TopoDS_Compound found;
   BRep_Builder().MakeCompound(found);
@@ -259,11 +268,12 @@ bool closed(const TopoDS_Shape& body) {
 // Whether one of these points is inside a solid, or nothing if that is not sure. They belong to a body whose faces do not
 // touch the solid, so all of them are inside or none. Not only by OCCT, which can take a point beside a turned ellipse for
 // one inside: no face is between a point and the closest place to it, so the faces look at it there, or away from it.
-std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape& solid) {
-  const TopoDS_Shape faces = nearby(solid, solid);
+// `faces` are those of the solid.
+std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape& solid, const TopoDS_Shape& faces) {
+  if (solid.ShapeType() != TopAbs_SOLID) return false;
   Bnd_Box box;
   BRepBndLib::Add(faces, box, false);
-  if (solid.ShapeType() != TopAbs_SOLID || box.IsOut(points[0])) return false;
+  if (box.IsOut(points[0])) return false;
   if (!closed(solid)) return {};
   BRepExtrema_DistShapeShape closest;
   closest.LoadS2(faces);
@@ -363,7 +373,7 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
   const std::vector<TopoDS_Shape> bodies = read(exact);
   const TopoDS_Shape a = find(bodies, first), b = BRepBuilderAPI_Transform(find(bodies, second), placement(place)).Shape();
   // Asks the faces and not the solid, because whether a point is inside takes long and is not always right.
-  const TopoDS_Shape faces_a = nearby(a, b), faces_b = nearby(b, a);
+  const TopoDS_Shape faces_a = faces_of(a), faces_b = faces_of(b);
   BRepExtrema_DistShapeShape nearest;
   nearest.SetMultiThread(true);
   nearest.LoadS1(faces_a);
@@ -413,7 +423,7 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
       }
       return points;
     };
-    const std::optional<bool> a_in_b = inside(some(p, a), b), b_in_a = inside(some(q, b), a);
+    const std::optional<bool> a_in_b = inside(some(p, a), b, faces_b), b_in_a = inside(some(q, b), a, faces_a);
     if (a_in_b.value_or(false)) value = 0, q = p;
     else if (b_in_a.value_or(false)) value = 0, p = q;
     else sure &= a_in_b.has_value() && b_in_a.has_value();

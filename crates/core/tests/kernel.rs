@@ -419,16 +419,17 @@ fn outlines(folder: &Path) {
 
     // Where a round face only touches the plane, material is on both sides of the line, or on none. b1 is 60 x 60 mm with two
     // slots of 10 x 40 and two pipes between them, whose tops touch z = 10. b2 is a plate with its top there and a boss of
-    // 10 x 10, and the bottom of a hole through the boss touches it.
+    // 10 x 10, and the bottom of a hole through the boss touches it. b3 is 40 x 40 mm, with a closed bore of 6 x 10 that touches
+    // the side of the block from within: there, air borders on air.
     let touching = own("touching_the_plane.step");
     let turn = DAffine3::from_rotation_translation(glam::DQuat::from_rotation_y(0.5) * glam::DQuat::from_rotation_x(0.8), dvec3(7., -3., 40.));
     for (side, world) in [1., -1.].into_iter().flat_map(|side| [(side, DAffine3::IDENTITY), (side, turn)]) {
         let mut turned = touching.clone();
-        turned.structure.nodes = common::nodes(&[world; 2]);
-        turned.structure.nodes[1].body = 1;
+        turned.structure.nodes = common::nodes(&[world; 3]);
+        (turned.structure.nodes[1].body, turned.structure.nodes[2].body) = (1, 2);
         let section = Section::at(world.transform_vector3(DVec3::Z * side), world.transform_point3(DVec3::Z * 10.)).unwrap();
         let scene = cut(&turned, section);
-        for (body, area, length) in [(0, 2800., 440.), (1, 100., 40.)] {
+        for (body, area, length) in [(0, 2800., 440.), (1, 100., 40.), (2, 1540., 172.)] {
             let found: f64 = areas(&turned, &scene, body).iter().map(|a| a.0).sum();
             let lines: f64 = edges(&scene, body).iter().map(|e| measure::one(&turned, &scene, *e).unwrap()[0].amount).sum();
             assert!((found - area).abs() < 1e-3 && (lines - length).abs() < 1e-3, "b{} from {side}: {found} and {lines}", body + 1);

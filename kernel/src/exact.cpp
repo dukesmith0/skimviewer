@@ -91,7 +91,7 @@ std::vector<TopoDS_Face> level(const TopoDS_Shape& body, gp_Pln& plane, double b
   return found;
 }
 
-// The lines where a face runs through the plane, so that material and air surely take turns there. Not those where a round
+// The lines where a face runs through the plane, so that material and air take turns there. Not those where a round
 // face only touches it, and not the edges of the body: there, both faces can be on the same side.
 ShapeMap passing(BRepAlgoAPI_Section& section, const gp_Dir& up) {
   ShapeMap found;
@@ -159,6 +159,27 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
       (one == unknown ? one : other) = known == air ? material : air, more = true;
     }
   }
+  // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
+  const auto look = [&](const gp_Pnt& point) -> int {
+    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
+    return !above || !below ? unknown : *above && *below ? material : air;
+  };
+  // Two faces can share a line, such as those of a bore that touches the outside from within, and then air borders on air. Its
+  // other lines contradict that. So look at the areas beside every line that does not fit, and then at those that do not fit to them.
+  std::vector<bool> seen(what.size());
+  for (bool more = true; more;) {
+    more = false;
+    for (int i = 1; i <= sides.Extent(); i++) {
+      const int one = faces.FindIndex(sides(i).First()) - 1, other = faces.FindIndex(sides(i).Last()) - 1;
+      if (what[one] == face || what[one] == unknown || what[one] != (one == other ? int(air) : what[other]) || !passing.Contains(sides.FindKey(i))) continue;
+      for (const int area : {one, other}) {
+        if (seen[area]) continue;
+        seen[area] = more = true;
+        const auto point = middle(area);
+        if (const int is = point ? look(*point) : unknown; is != unknown) what[area] = is;
+      }
+    }
+  }
   // OCCT is asked about each of the others, and nothing follows from its answers, so that a wrong one stays alone. A plate
   // can have a thousand pins.
   std::vector<std::pair<size_t, gp_Pnt>> open;
@@ -174,13 +195,8 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
     for (size_t i = first; i < open.size(); i += threads)
       if (const bool above = in(solid, open[i].second, up); above == in(solid, open[i].second, -up)) what[open[i].first] = above ? material : air;
   });
-  // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
-  for (const auto& [i, point] : open) {
-    if (what[i] != unknown) continue;
-    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
-    if (!above || !below) throw std::runtime_error("an area of this cut could not be worked out");
-    what[i] = *above && *below ? material : air;
-  }
+  for (const auto& [i, point] : open)
+    if (what[i] == unknown && (what[i] = look(point)) == unknown) throw std::runtime_error("an area of this cut could not be worked out");
   Cut found;
   std::optional<BRepClass3d_SolidClassifier> solid;
   for (int i = 0; i < faces.Extent(); i++)
@@ -215,7 +231,7 @@ Cut cut(const TopoDS_Shape& body, Plane plane) {
   Cut found;
   TopExp::MapShapes(section.Shape(), TopAbs_EDGE, found.lines);
   // Or else the lines are still worth something.
-  attempt([&] { found = filled(body, plane.at, std::max(1e-4, 10 * plane.beside), flush, found.lines, passing(section, plane.at.Axis().Direction())); });
+  attempt([&] { found = filled(body, plane.at, std::max(1e-4, 3 * plane.beside), flush, found.lines, passing(section, plane.at.Axis().Direction())); });
   return found;
 }
 

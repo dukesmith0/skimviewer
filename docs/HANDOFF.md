@@ -31,6 +31,11 @@ Found on the way, not approved yet.
 - A pocket in the floor of another pocket is not listed. An island that touches a pocket's wall still gives two depths
 - The distance between two rings can be too large and still "exact" ("Limitations" in `BENCHMARKS.md`)
 - OCCT can leave out a line of a cut. The face to click is then wrong, such as 368 instead of 340 mm², but not the area that the command gives. With edges of an STL on, edges in the plane of removed parts stay
+- If one area of a cut cannot be decided, none of its faces can be clicked. Earlier cuts of a body in one call of the kernel can change later ones (289 instead of 271 mm²)
+- A cut 0.00005 mm under the top of a crowned face gives 240 instead of 240.31 mm², "exact". One through a broken body can be wrong and "exact" too
+- Cutting a plate through all of its 5,000 holes takes 17 GB of memory and 100 s, as in 0.1.1
+- A hole with a narrow groove in its floor gets the diameter of the groove
+- A body whose volume is known but whose area is not says no basis, and so reads as exact (`told` in `inspect.rs`)
 - Thickness does not look for the thinnest place. Nothing says by how much two bodies overlap
 
 **CLI and assistants**

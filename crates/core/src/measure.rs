@@ -260,7 +260,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
     let mut out = Vec::new();
     match id {
         Id::Body(b) => {
-            out.extend(sizes(scene.envelope(b).ok_or("This part is still loading")?));
+            out.extend(sizes(scene.envelope(b).ok_or_else(|| format!("No face of {id} could be displayed, so it has no size"))?));
             if model.structure.mesh {
                 let area = part.geometry.faces()[0].area * part.scale.powi(2);
                 out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Sampled });

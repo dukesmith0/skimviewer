@@ -21,6 +21,7 @@
 - **The smallest distance misses shapes that cross with no edge nearby,** such as two balls. Check for crossing separately (`exact.cpp`)
 - **The smallest distance to a cone can be too large,** by up to 1.7 mm, and was in 29 of 282 places of a cylinder beside a pointed cone. From a point it is right, so `distance` in `exact.cpp` goes to and fro between the two bodies
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
+- **An edge without a curve can leave a face with a surface without an end.** Its box is `IsOpen` and its box and area read as 1e100, which became the size of the model. Ask `IsOpen`, not only `IsVoid`, before a box becomes numbers
 - **It writes to stdout in two ways,** which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines, and a cut on one gave 5,439 instead of 5,681 mm². Ask `GeomLib_IsPlanarSurface` (`flat_faces_as_splines` in `tests/kernel.rs`)
 - **`BRepAlgoAPI_Section` crashes on a face without a surface** (0xC0000005), such as the ready-made triangles of AP242 files. All other cuts of the request are lost with it. Ask `triangles_only` for every face first

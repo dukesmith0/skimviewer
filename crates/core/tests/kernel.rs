@@ -587,6 +587,20 @@ fn awkward_shapes(folder: &Path) {
     }
     assert!(measured(&filled, "b1", "5,5,5").err().unwrap().contains("could not be read completely"));
 
+    // Without an edge, OCCT gives a face a surface without an end. It has no area, and a body of only such faces has no size.
+    let endless = changed("block.step", &[
+        ("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"),
+        ("('',(#11,#15),#345)", "('',(#11,#15,#9001),#345)"),
+    ], "#9001 = MANIFOLD_SOLID_BREP('',#9002);\n#9002 = CLOSED_SHELL('',(#17));\n");
+    let scene = Scene::of(&endless);
+    for (id, _) in measure::faces(&scene, Filter::default()) {
+        let values = measure::one(&endless, &scene, Item::Whole(id));
+        assert!(values.iter().flatten().all(|v| v.amount.abs() < 1e9), "{id}: {values:?}");
+    }
+    assert!(endless.geometry.iter().flatten().all(|g| g.faces().iter().all(|f| f.area < 1e9)));
+    near(amount(&endless, "b1", "Z size"), 30.);
+    assert!(measure::one(&endless, &scene, "b2".parse().unwrap()).unwrap_err().contains("No face of b2 could be displayed"));
+
     // A corner that is 0.01 mm off its face. OCCT then takes everything that near for touching.
     let mut loose = changed("block.step", &[("#25 = CARTESIAN_POINT('',(-5.,-10.,15.));", "#25 = CARTESIAN_POINT('',(-5.,-10.,14.99));")], "");
     loose.structure.nodes = common::nodes(&[DAffine3::IDENTITY, DAffine3::from_translation(dvec3(-10.005, 0., 0.))]);

@@ -152,7 +152,7 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
       }
       Bnd_Box box;
       attempt([&] { BRepBndLib::Add(it.Current(), box, true); });
-      if (box.IsVoid()) continue;
+      if (box.IsVoid() || box.IsOpen()) continue; // a damaged face can get a surface without an end
       if (!triangles.IsNull()) box.Enlarge(triangles->Deflection());
       Candidate next{{}, it.Current().Moved(location)};
       const Bnd_Box moved = box.Transformed(location.Transformation());

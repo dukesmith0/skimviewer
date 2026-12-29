@@ -135,6 +135,10 @@ class KnownAnswers(unittest.TestCase):
     def test_an_edge_without_a_curve_does_not_lose_the_rest(self):
         got = self.changed_block(("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"))
         self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 6, 2))
+        # OCCT gives the damaged face a surface without an end, which must not become the size of the part.
+        whole = json.loads((MODELS / "expected.json").read_text())["block.step"]["envelope_mm"]
+        for g, w in zip(size(got["envelope"]), whole, strict=True):
+            self.assertAlmostEqual(g, w, delta=1e-6)
 
     def test_a_lost_hole_counts_as_failed(self):
         """Without the edge of the hole, the reader fills the hole in and says nothing."""

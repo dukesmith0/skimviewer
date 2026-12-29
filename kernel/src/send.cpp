@@ -12,6 +12,7 @@
 #include <Poly_Connect.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <ShapeAnalysis_CanonicalRecognition.hxx>
@@ -170,6 +171,7 @@ void describe(const TopoDS_Face& face, FaceRecord& record) {
     default: attempt([&] { recognize(face, record); });
   }
   measure_area(face, surface.GetType(), record);
+  if (Precision::IsInfinite(record.area)) record.flags |= bad_geometry, record.area = 0; // a surface without an end
 }
 
 void describe(const TopoDS_Edge& edge, EdgeRecord& record) {

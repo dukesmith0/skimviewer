@@ -286,13 +286,17 @@ void outlines(const std::filesystem::path& exact, const std::vector<std::wstring
     const bool good = attempt([&] {
       const size_t body = std::stoul(cuts[i]), at = cuts[i].find(L':');
       if (body >= bodies.size() || at == std::wstring::npos) throw std::runtime_error("there is no such body");
-      Bnd_Box box;
-      BRepBndLib::Add(bodies[body], box, false);
+      Bnd_Box box; // without the faces that have no end, or the outline would get very rough
+      for (TopExp_Explorer it(bodies[body], TopAbs_FACE); it.More(); it.Next()) {
+        Bnd_Box face;
+        BRepBndLib::Add(it.Current(), face, false);
+        if (!face.IsOpen()) box.Add(face);
+      }
       const gp_Pln plane = plane_of(cuts[i].c_str() + at + 1);
       const ShapeMap lines = cut(bodies[body], plane);
       std::vector<TopoDS_Face> faces;
       if (!attempt([&] { faces = filled(bodies[body], plane, lines); })) faces.clear(); // the lines are still worth something
-      outline = pack(int(i), lines, faces, plane, std::sqrt(box.SquareExtent()) * 0.0002, Stage::fine);
+      outline = pack(int(i), lines, faces, plane, std::max(std::sqrt(box.SquareExtent()) * 0.0002, 1e-6), Stage::fine);
     });
     send(Record::body, good ? outline : pack(int(i), {}, {}, {}, 1, Stage::preview));
   }

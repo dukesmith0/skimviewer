@@ -440,6 +440,18 @@ fn outlines(folder: &Path) {
         let scene = cut(&ring, Section::new([0., 0., side], 5. * side).unwrap());
         assert_eq!((edges(&scene, 0).len(), scene.outline[&0].1.faces().len()), (0, 0), "a ring that lies on the plane");
     }
+    // A U whose legs touch: 10 x 10 mm with a hole of radius 1, and 10 x 6 beside it. A file can also give it as a shell.
+    let legs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/legs_that_touch.step")).unwrap();
+    let shell = legs.replace("MANIFOLD_SOLID_BREP('',#16)", "SHELL_BASED_SURFACE_MODEL('',(#16))").replace("ADVANCED_BREP_SHAPE", "MANIFOLD_SURFACE_SHAPE");
+    for (name, text) in [("legs.step", &legs), ("legs_as_a_shell.step", &shell)] {
+        let file = folder.join(name);
+        std::fs::write(&file, text).unwrap();
+        let model = open_with(&kernel, &cache, &file, false, &mut |_| true).unwrap();
+        for side in [1., -1.] {
+            let found: f64 = areas(&model, &cut(&model, Section::new([0., 0., side], 16. * side).unwrap()), 0).iter().map(|a| a.0).sum();
+            assert!((found - 160. + pi).abs() < 1e-3, "{name} from {side}: {found}");
+        }
+    }
 
     // A plate of 12 x 12 mm with a pin of radius 1, and 100 times as large: whether its top lies in the plane is the same for the
     // command, the picture and the kernel. In the plane and above it only the pin is cut, and below it the whole plate.

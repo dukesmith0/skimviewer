@@ -24,6 +24,7 @@ Found on the way, not approved yet.
 - A wide hole over a narrower one with a rounded edge between them is called a blind hole. Built on the local branch `openings`: 23 holes in two real files change
 - These crash the kernel, so the file does not open: a missing face in a `TESSELLATED_SOLID`, a `VECTOR` without a direction, a validation property that lists something missing (`reader.cpp`)
 - Still shown although the file hides them: one copy deep inside an assembly, a mapped copy of a part of loose faces, a linked representation, and a body whose faces are all hidden one by one
+- A hollow inside a body that touches the outer wall counts as a second solid. Its volume is then added instead of taken away, and called "exact": 1,141,175 mm³ for a block that has 800,000 without the hollow. As in 0.1.1
 - The color of one copy goes to all copies of a part. A missing inner shell is not reported
 - Notes over 2,000 letters are cut, and notes drawn only as lines cannot be read. The app shows no notes
 

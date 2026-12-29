@@ -165,18 +165,26 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
     return !above || !below ? unknown : *above && *below ? material : air;
   };
   // Two faces can share a line, such as those of a bore that touches the outside from within, and then air borders on air. Its
-  // other lines contradict that. So look at the areas beside every line that does not fit, and then at those that do not fit to them.
-  std::vector<bool> seen(what.size());
+  // other lines contradict that. So look at the areas beside a line that does not fit. Their neighbors follow from them, and are
+  // looked at themselves if that does not fit either.
+  enum { untouched, followed, seen, unclear };
+  std::vector<int> how(what.size(), untouched);
   for (bool more = true; more;) {
     more = false;
     for (int i = 1; i <= sides.Extent(); i++) {
       const int one = faces.FindIndex(sides(i).First()) - 1, other = faces.FindIndex(sides(i).Last()) - 1;
       if (what[one] == face || what[one] == unknown || what[one] != (one == other ? int(air) : what[other]) || !passing.Contains(sides.FindKey(i))) continue;
+      if (std::min(how[one], how[other]) == untouched && std::max(how[one], how[other]) == seen) {
+        const int next = how[one] == seen ? other : one;
+        what[next] = what[next] == air ? material : air, how[next] = followed, more = true;
+        continue;
+      }
       for (const int area : {one, other}) {
-        if (seen[area]) continue;
-        seen[area] = more = true;
+        if (how[area] >= seen) continue;
         const auto point = middle(area);
-        if (const int is = point ? look(*point) : unknown; is != unknown) what[area] = is;
+        const int is = point ? look(*point) : unknown;
+        if (is != unknown) what[area] = is;
+        how[area] = is == unknown ? unclear : seen, more = true;
       }
     }
   }
@@ -378,7 +386,6 @@ bool closed(const TopoDS_Shape& body) {
 // one inside: no face is between a point and the closest place to it, so the faces look at it there, or away from it.
 // `faces` are those of the solid.
 std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape& solid, const TopoDS_Shape& faces) {
-  if (solid.ShapeType() != TopAbs_SOLID) return false;
   Bnd_Box box;
   BRepBndLib::Add(faces, box, false);
   if (box.IsOut(points[0])) return false;
@@ -531,7 +538,10 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
       }
       return points;
     };
-    const std::optional<bool> a_in_b = inside(some(p, a), b, faces_b), b_in_a = inside(some(q, b), a, faces_a);
+    const auto within = [&](const gp_Pnt& first, const TopoDS_Shape& it, const TopoDS_Shape& other, const TopoDS_Shape& faces) {
+      return other.ShapeType() == TopAbs_SOLID ? inside(some(first, it), other, faces) : std::optional(false); // nothing is in a shell
+    };
+    const std::optional<bool> a_in_b = within(p, a, b, faces_b), b_in_a = within(q, b, a, faces_a);
     if (a_in_b.value_or(false)) value = 0, q = p;
     else if (b_in_a.value_or(false)) value = 0, p = q;
     else sure &= a_in_b.has_value() && b_in_a.has_value();

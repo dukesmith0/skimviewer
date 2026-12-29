@@ -384,6 +384,7 @@ std::vector<char> pack(int index, const ShapeMap& lines, const std::vector<TopoD
       indices.insert(indices.end(), {first + a - 1, first + b - 1, first + c - 1});
     }
     record.index_count = uint32_t(indices.size()) - record.first_index;
+    if (record.index_count == 0) record.flags |= failed | bad_geometry; // OCCT can find an outline and no triangles for it
     records.push_back(record);
   }
   return assemble(index, stage, records, edges, corners, normals, points, indices, face_edges, {});

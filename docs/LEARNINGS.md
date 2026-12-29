@@ -25,6 +25,7 @@
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines, and a cut on one gave 5,439 instead of 5,681 mm². Ask `GeomLib_IsPlanarSurface` (`flat_faces_as_splines` in `tests/kernel.rs`)
 - **`BRepAlgoAPI_Section` crashes on a face without a surface** (0xC0000005), such as the ready-made triangles of AP242 files. All other cuts of the request are lost with it. Ask `triangles_only` for every face first
 - **`BOPAlgo_Tools::WiresToFaces` also returns the air inside a hollow cut.** Going inward, material and air take turns at every line. `BRepAlgoAPI_Common` returns only material, but takes three times as long as the whole section
+- **OCCT can find the face of a cut and no triangles for it,** with an area and no error: a hole 1e-7 mm over a wall (`hole_over_the_wall.step`). Flag every face without triangles, or `Geometry::parse` refuses the whole batch
 
 ## Windows
 

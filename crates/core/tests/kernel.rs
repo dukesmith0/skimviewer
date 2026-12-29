@@ -8,7 +8,7 @@ use skimview_core::cut;
 use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Filter, Item, Kind, Spot};
-use skimview_core::model::{FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
+use skimview_core::model::{FACE_BAD_GEOMETRY, FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
 use std::collections::BTreeSet;
@@ -426,6 +426,25 @@ fn outlines(folder: &Path) {
     let scene = cut(&torus, Section::new([1., 0., 0.], 0.).unwrap());
     let discs = areas(&torus, &scene, 0);
     assert!(discs.len() == 2 && (discs[0].0 / discs[1].0 - 1.).abs() < 1e-9, "{discs:?}");
+
+    // A 100 x 100 x 10 plate with a hole of radius 7 whose middle is 1e-7 mm less than 7 mm from a wall. OCCT finds the face
+    // of a cut across it, but no triangles. That must not cost the other cut in the same question its answer.
+    let holed = open_with(&kernel, &cache, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hole_over_the_wall.step"), false, &mut |_| true).unwrap();
+    let planes = [Section::new([0., 0., 1.], 5.).unwrap(), Section::new([1., 0., 0.], 50.).unwrap()];
+    let mut faces = Vec::new();
+    load::outlines(&kernel, holed.exact.as_ref().unwrap(), &planes.map(|p| (0, p)), &mut |found| {
+        faces.extend(found.map(|(_, outline)| outline.faces().iter().map(|f| (f.index_count == 0, f.flags & (FACE_FAILED | FACE_BAD_GEOMETRY))).collect::<Vec<_>>()));
+        true
+    })
+    .unwrap();
+    assert_eq!(faces, [vec![(true, FACE_FAILED | FACE_BAD_GEOMETRY)], vec![(false, 0)]]);
+    let scene = cut(&holed, planes[0]);
+    let problem = measure::one(&holed, &scene, Item::Whole(Id::CutFace(0, 0))).unwrap_err();
+    assert!(problem.contains("cannot be measured"), "{problem}");
+    // The CLI takes its area from the lines.
+    let facts = cut::report(&|| Ok((common::kernel(), holed.exact.clone().unwrap())), &holed, &Scene::of(&holed), &[], &planes[0], None, 0..9, &|| true).unwrap();
+    assert_eq!(facts["basis"], "exact", "{facts}");
+    assert!((facts["area"].as_f64().unwrap() - (10000. - 49. * pi)).abs() < 1e-3, "{facts}"); // the CLI rounds to seven digits
 
     // Copies: moved, turned, mirrored, and twice as large. The cut is where it is in the assembly.
     let mut copies = open("cylinder.step");

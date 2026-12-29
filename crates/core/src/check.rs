@@ -20,6 +20,7 @@ pub struct Limit<'a> {
 pub const PASS: &str = "pass";
 pub const FAIL: &str = "fail";
 pub const NOT_VERIFIED: &str = "not verified";
+const NO_UNIT: &str = "the file does not say what its numbers mean. Pass units, if somebody told you";
 
 /// Only these need the kernel to work out what the bodies weigh.
 pub fn about_matter(value: &str) -> bool {
@@ -56,7 +57,11 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
         Err(why) => return Err(why),
     };
     let Some(value) = found.iter().find(|v| v.name == limit.value) else {
-        let names: Vec<&str> = found.iter().map(|v| v.name.as_str()).collect();
+        let mut names: Vec<&str> = found.iter().map(|v| v.name.as_str()).collect();
+        // Only weighed if one of them is asked for, but the whole file and a body have them all the same.
+        if matter.masses.is_empty() && matches!(items, [] | [Item::Whole(Id::Body(_))]) {
+            names.extend(["area", "volume", "mass_kg"]);
+        }
         let of = items.iter().map(Item::to_string).collect::<Vec<_>>().join(" and ");
         return Err(format!("{} has no {}. It has {}", if of.is_empty() { "The file" } else { &of }, limit.value, names.join(", ")));
     };
@@ -77,7 +82,7 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
     } else if !lost.is_empty() {
         (NOT_VERIFIED, Some(format!("something is missing, so the value may be wrong: {}", lost.join(". "))))
     } else if without_unit {
-        (NOT_VERIFIED, Some("the file does not say what its numbers mean. Pass units, if somebody told you".into()))
+        (NOT_VERIFIED, Some(NO_UNIT.into()))
     } else {
         // An exact value may be equal to its limit: a hole of 8 mm keeps a limit of 8 mm. In kg, a millionth is a part of its own.
         let least = if limit.value == "mass_kg" { 0. } else { 1e-6 };
@@ -155,6 +160,8 @@ fn values(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: &[I
         let volume = mass.solid.clone().map(|s| s.volume);
         let kg = match &volume {
             Err(why) => Err(why.clone()),
+            // Without a unit there is no mass, whatever the density.
+            Ok(_) if model.structure.units() != "mm" => Err(NO_UNIT.to_string()),
             Ok(_) => kg.ok_or_else(|| "the file states no density. Pass one, if somebody told you".to_string()),
         };
         for (name, amount) in [("area", mass.area.clone()), ("volume", volume), ("mass_kg", kg)] {

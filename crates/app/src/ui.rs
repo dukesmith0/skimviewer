@@ -351,7 +351,7 @@ fn copy_picture(ui: &Ui, app: &mut App, renderer: &mut Renderer) {
     match picture.and_then(|image| renderer.draw(scene, &view).map(|_| image)) {
         Ok(image) => {
             ui.ctx().copy_image(ColorImage::new([image.width as usize, image.height as usize], bytemuck::cast_slice(&image.rgba).to_vec()));
-            app.toast = Some((if background { "Copied view" } else { "Copied view (transparent)" }, ui.input(|i| i.time) + 1.5));
+            app.toast = Some((if background { "Copied view" } else { "Copied view (transparent)" }.into(), ui.input(|i| i.time) + 1.5));
         }
         Err(error) => app.error = Some(graphics(error)),
     }
@@ -362,7 +362,7 @@ fn toast(ui: &Ui, app: &mut App, rect: Rect, room: f32) {
     if let Some(text) = app.say.take() {
         app.toast = Some((text, ui.input(|i| i.time) + 5.));
     }
-    let Some((text, until)) = app.toast else { return };
+    let Some((text, until)) = &app.toast else { return };
     let left = until - ui.input(|i| i.time);
     let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12. - room)).show(ui.ctx(), |ui| {
         let line = |ui: &mut Ui| {

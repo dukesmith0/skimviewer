@@ -10,10 +10,16 @@ pub fn model(name: &str) -> Model {
     skimview_core::load::open(&path, false, &mut |_| true).unwrap()
 }
 
+/// An STL file with every body.
+#[allow(dead_code)] // not every test program uses it
+pub fn exported(model: &Model) -> Vec<u8> {
+    stl::write(model, &(0..model.structure.instances().len() as u32).collect::<Vec<_>>()).unwrap()
+}
+
 /// A saved model as it would be after a trip through an STL file, without some of its triangles.
 #[allow(dead_code)] // not every test program uses it
 pub fn mesh(name: &str, without: usize) -> Model {
-    let mut mesh = stl::read(&stl::write(&model(name), None).unwrap()).unwrap();
+    let mut mesh = stl::read(&exported(&model(name))).unwrap();
     mesh.corners.drain(..without * 3);
     let mut model = Model::new(mesh.structure(name));
     model.geometry[0] = Some(mesh.body().unwrap());

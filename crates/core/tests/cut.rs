@@ -2,14 +2,16 @@
 
 mod common;
 
+use bytemuck::{Zeroable, bytes_of};
 use common::{cubes, mesh, model, placed, without_face};
-use glam::{DAffine3, dvec3};
+use glam::{DAffine3, DQuat, DVec3, dvec3};
 use serde_json::{Value, json};
 use skimview_core::cut::report;
 use skimview_core::mass;
-use skimview_core::model::Model;
-use skimview_core::render::Scene;
+use skimview_core::model::{FACE_FAILED, FINE, Face, Geometry, Header, Model, aligned};
+use skimview_core::render::{Renderer, Scene};
 use skimview_core::section::Section;
+use skimview_core::shot::{self, Shot};
 use std::ops::Range;
 
 fn cut_some(model: &Model, plane: [f64; 4], body: Option<u32>, range: Range<usize>) -> Result<Value, String> {
@@ -47,6 +49,93 @@ fn a_face_in_the_plane_belongs_to_what_is_cut_away() {
     assert!(error.contains("cuts nothing") && error.ends_with(&format!("from {low} to {high} mm")), "{error}");
     assert!(cut_some(&block, [0., 0., 1., high + 1.], None, 0..9).is_err());
     assert!(cut_some(&block, [0., 0., 1., high], Some(7), 0..9).unwrap_err().contains("No body b8"));
+}
+
+/// The bodies are cubes around the origin: b1 is 60 wide, and b3 is 20.
+#[test]
+fn the_range_is_that_of_what_was_asked_for() {
+    let mut boxes = model("nested_boxes");
+    let ask = |boxes: &Model, body| cut_some(boxes, [0., 0., 1., 40.], body, 0..9).unwrap_err();
+    let error = ask(&boxes, Some(2));
+    assert!(error.ends_with("b3 goes from -10 to 10 mm"), "{error}");
+    // What is not shown is cut all the same. A picture before may leave only b3 shown, and so may the file.
+    for instance in &Scene::of(&boxes).instances[..2] {
+        boxes.structure.nodes[instance.node].hidden = true;
+    }
+    let error = ask(&boxes, None);
+    assert!(error.ends_with("the model goes from -30 to 30 mm"), "{error}");
+}
+
+/// The circles at the ends, as they are in generate.py: their centers and radii.
+const CYLINDER: [(DVec3, f64); 2] = [(DVec3::ZERO, 5.), (dvec3(0., 0., 20.), 5.)];
+const CONE: [(DVec3, f64); 2] = [(DVec3::ZERO, 10.), (dvec3(0., 0., 15.), 4.)];
+
+/// Between two circles on an axis, whose centers and radii are given: a ball is one point with a radius in every direction.
+#[test]
+fn the_range_in_a_slanted_direction_is_that_of_the_shape() {
+    let range = |model: &Model, [x, y, z]: [f64; 3]| {
+        let error = cut_some(model, [x, y, z, 1000.], None, 0..9).unwrap_err();
+        let (_, range) = error.split_once(" goes from ").unwrap();
+        let mut numbers = range.trim_end_matches(" file units").trim_end_matches(" mm").split(" to ").map(|n| n.parse::<f64>().unwrap());
+        [numbers.next().unwrap(), numbers.next().unwrap()]
+    };
+    let near = |name: &str, model: &Model, direction: [f64; 3], [low, high]: [f64; 2]| {
+        let got = range(model, direction);
+        let inside = [got[0] - low, high - got[1]];
+        assert!(inside.iter().all(|by| (-1e-3..0.03).contains(by)), "{name} {direction:?}: {got:?} instead of {:?}", [low, high]);
+    };
+    let round = |ends: [(DVec3, f64); 2], axis: DVec3, direction: [f64; 3]| {
+        let n = DVec3::from(direction).normalize();
+        let slant = (1. - n.dot(axis).powi(2)).max(0.).sqrt();
+        let [(a, r), (b, s)] = ends.map(|(center, radius)| (center.dot(n), radius * slant));
+        [(a - r).min(b - s), (a + r).max(b + s)]
+    };
+    let turn = DAffine3::from_rotation_translation(DQuat::from_rotation_y(0.5) * DQuat::from_rotation_x(0.8), dvec3(7., -3., 40.));
+    let mirror = DAffine3 { translation: dvec3(100., 0., 0.), ..DAffine3::from_scale(dvec3(-2., 2., 2.)) };
+    for direction in [[1., 1., 0.], [1., 1., 1.], [-1., 2., 3.], [0.02, 0., 1.]] {
+        near("sphere", &model("sphere"), direction, [-12., 12.]);
+        for (name, ends) in [("cylinder", CYLINDER), ("cone", CONE)] {
+            near(name, &model(name), direction, round(ends, DVec3::Z, direction));
+            near(name, &mesh(name, 0), direction, round(ends, DVec3::Z, direction));
+            for (what, world, scale) in [("turned", turn, 1.), ("mirrored", mirror, 2.)] {
+                let moved = ends.map(|(center, radius)| (world.transform_point3(center), radius * scale));
+                near(what, &placed(name, &[world]), direction, round(moved, world.transform_vector3(DVec3::Z).normalize(), direction));
+            }
+        }
+    }
+    // Along its own axes, the box of a body is exact, and its triangles are not. Also if it is turned by a quarter or mirrored.
+    let quarter = DAffine3::from_rotation_x(std::f64::consts::FRAC_PI_2);
+    for world in [DAffine3::IDENTITY, quarter] {
+        for direction in [[1., 0., 0.], [0., -1., 0.], [0., 0., 1.]] {
+            assert_eq!(range(&placed("sphere", &[world]), direction), [-12., 12.]);
+        }
+    }
+    assert_eq!(range(&placed("sphere", &[mirror]), [1., 0., 0.]), [76., 124.]);
+    // Several bodies: from the first to the last.
+    let two = placed("sphere", &[DAffine3::IDENTITY, DAffine3::from_translation(dvec3(100., 100., 0.))]);
+    near("two", &two, [1., 1., 0.], [-12., 12. + 100. * 2f64.sqrt()]);
+}
+
+/// No face of b2 could be turned into triangles, so nobody knows where it is.
+#[test]
+fn a_body_without_points_has_no_range() {
+    let mut boxes = model("nested_boxes");
+    let empty = |body: usize| {
+        let header = Header { body: body as u32, stage: FINE, faces: 1, ..Zeroable::zeroed() };
+        let block = [bytes_of(&header), bytes_of(&Face { flags: FACE_FAILED, ..Zeroable::zeroed() })].concat();
+        Geometry::parse(aligned(block.len(), |to| { to.copy_from_slice(&block); Ok(()) }).unwrap(), 0..block.len()).unwrap()
+    };
+    boxes.geometry[1] = Some(empty(1));
+    for plane in [[0., 0., 1., 500.], [1., 1., 1., 500.]] {
+        let error = cut_some(&boxes, plane, Some(1), 0..9).unwrap_err();
+        assert_eq!(error, "No face of b2 could be displayed, so it has no size");
+        assert!(!cut_some(&boxes, plane, None, 0..9).unwrap_err().contains("inf"), "the others have one");
+    }
+    (0..3).for_each(|body| boxes.geometry[body] = Some(empty(body)));
+    assert_eq!(cut_some(&boxes, [0., 0., 1., 500.], None, 0..9).unwrap_err(), "No face of the model could be displayed, so it has no size");
+    let shot = Shot { section: Section::new([0., 0., 1.], 0.), ..Default::default() };
+    let error = shot::take(&mut Renderer::new(true).unwrap(), &boxes, &mut Scene::of(&boxes), &shot).err().unwrap();
+    assert_eq!(error, "No face of what is shown could be displayed, so it has no size");
 }
 
 #[test]

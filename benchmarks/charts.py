@@ -1,4 +1,4 @@
-"""Draws the graphs of both READMEs from the results, each once for light and once for dark pages. No number is typed in here.
+"""Draws the graphs of the README (`viewers`) and of the one of skimviewer-ai (`ai`) from the results, each once for light and once for dark pages. No number is typed in here.
 
     python benchmarks/charts.py viewers RESULTS.json OUT_FOLDER       what viewers.py has written
     python benchmarks/charts.py ai OUT_FOLDER TOKENS.json RUN.json...  what learn.py and questions.py in skimviewer-ai have written

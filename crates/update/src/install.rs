@@ -123,7 +123,7 @@ fn ours(folder: &Path) -> Vec<PathBuf> {
     FILES.iter().map(PathBuf::from).filter(|file| folder.join(file).exists()).chain(kernel).collect()
 }
 
-/// Installs, and if that fails, brings back the old files. Inno Setup does not: by then it has deleted the old kernel.
+/// Installs, and if that fails, brings back the old files. Inno Setup does not: by then it has replaced some of them.
 fn replace(app: &Path, old: &Path, install: impl FnOnce() -> Result<(), Failed>) -> Result<(), Failed> {
     fs::create_dir_all(old.join("kernel")).map_err(|_| DISK)?;
     for file in ours(app) {

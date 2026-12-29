@@ -49,9 +49,7 @@ jobs:
             ~/.cargo/registry/index
             benchmarks/generated/bodies_1000_unique.step
             benchmarks/results/tools/wix
-            target/*/.fingerprint
             target/*/build
-            target/*/deps
           key: ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'tools/conda.lock', 'tools/dist.ps1', 'benchmarks/generated/generate.py') }}
       - &conda
         name: Conda environment

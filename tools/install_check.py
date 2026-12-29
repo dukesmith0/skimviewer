@@ -313,6 +313,7 @@ check("installs", install(ALL, desktop=True, package=older) == 0)
 check("updates", install("stl") == 0)
 print("  on:", *switches(now()), "|", works())
 check("only .stl is on", switches(now())[0] == [".stl opens with SkimViewer.stl"] and works().endswith(", 0 times in the PATH"))
+check("the shortcut on the desktop is gone", not (DESKTOP / "SkimViewer.lnk").exists())
 check("removes", remove() == 0)
 gone()
 
@@ -333,7 +334,7 @@ unchanged()
 check("refuses another file than the one that was checked", update(damaged=True) == (1, "the download is damaged"))
 unchanged()
 if package.suffix == ".exe":  # what an .msi does then is in --throwaway
-    with open(APP / "step-file.ico", "rb"):  # by then the old kernel is deleted, and other files are replaced
+    with open(APP / "step-file.ico", "rb"):  # by then other files are replaced
         check("says so when it fails halfway", update() == (1, "the installer did not finish"))
     unchanged()
 check("updates", update() == (0, ""))
@@ -360,13 +361,21 @@ if package.suffix == ".exe":
     (folder / "kernel").mkdir(parents=True)
     for file in theirs:
         file.write_text("mine")
-    check("installs", run(f'"{package}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="stl" /DIR="{folder}"') == 0)
-    check("removes", run(f'"{folder / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART') == 0)
-    for _ in range(100):
-        if not (folder / "unins000.exe").exists():
+    for updates in (False, True):
+        check("installs", run(f'"{package}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="stl" /DIR="{folder}"') == 0)
+        if updates:
+            (folder / "kernel/FreeImage.dll").write_text("what 0.1.0 had")
+            check("updates", run(f'"{package}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="stl" /DIR="{folder}"') == 0)
+        check("removes", run(f'"{folder / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART') == 0)
+        for _ in range(100):
+            if not (folder / "unins000.exe").exists():
+                break
+            time.sleep(0.1)
+        check("their files are still there, and only those", all(f.exists() for f in theirs) and sum(f.is_file() for f in folder.rglob("*")) == 2)
+        if theirs[2:]:  # an update takes a shortcut with that name for its own
+            theirs.pop().unlink(missing_ok=True)
+        elif not updates:
             break
-        time.sleep(0.1)
-    check("their files are still there, and only those", all(f.exists() for f in theirs) and sum(f.is_file() for f in folder.rglob("*")) == 2)
     for file in theirs:
         file.unlink(missing_ok=True)
     (folder / "kernel").rmdir()

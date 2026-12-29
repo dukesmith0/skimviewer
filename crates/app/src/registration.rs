@@ -104,12 +104,12 @@ impl Registration {
     }
 
     pub fn opens(&self, ending: &str) -> Opens {
-        // A test must not depend on what this computer opens its files with.
-        let class = || self.get(&format!(r"{CLASSES}\{ending}"), "").map(|v| v.0);
+        // A test must not depend on what this computer opens its files with. Windows does not name a type that has no key.
+        let class = || self.get(&format!(r"{CLASSES}\{ending}"), "").map(|v| v.0).filter(|id| self.holds(&format!(r"{CLASSES}\{id}")).is_some());
         let id = if self.before.is_empty() { asked(ending, ASSOCSTR_PROGID) } else { class() }.unwrap_or_default();
-        if TYPES.iter().any(|t| t.1 == id) {
+        if is_ours(&id) {
             Opens::Us
-        } else if !id.is_empty() && if self.before.is_empty() { asked(ending, ASSOCSTR_FRIENDLYAPPNAME).is_some() } else { self.holds(&format!(r"{CLASSES}\{id}")).is_some() } {
+        } else if !id.is_empty() && (!self.before.is_empty() || asked(ending, ASSOCSTR_FRIENDLYAPPNAME).is_some()) {
             Opens::Another
         } else {
             Opens::Nobody
@@ -152,7 +152,7 @@ impl Registration {
                 self.set(&format!(r"{CAPABILITIES}\FileAssociations"), ending, id)?;
                 // Only where nobody has chosen anything. Everything else is up to the person, in Windows' settings.
                 if free {
-                    if let Some((old, _)) = self.get(&class, "") {
+                    if let Some((old, _)) = self.get(&class, "").filter(|v| !is_ours(&v.0)) {
                         self.set(&class, BEFORE, &old)?;
                     }
                     self.set(&class, "", id)?;
@@ -161,7 +161,7 @@ impl Registration {
                 self.remove_value(&offered, id)?;
                 self.remove_value(&format!(r"{CAPABILITIES}\FileAssociations"), ending)?;
                 if self.get(&class, "").is_some_and(|v| v.0 == id) {
-                    match self.get(&class, BEFORE) {
+                    match self.get(&class, BEFORE).filter(|v| !is_ours(&v.0)) {
                         Some((old, _)) => self.set(&class, "", &old)?,
                         None => self.remove_value(&class, "")?,
                     }
@@ -190,7 +190,7 @@ impl Registration {
 
     /// In two places: under our types, which counts when SkimViewer opens them, and under the endings, for when it does not.
     fn thumbnails(&self, on: bool, types: [bool; 3]) -> Result<(), String> {
-        let ours = TYPES.iter().zip(types).filter(|(_, registered)| *registered).map(|(t, _)| format!(r"{CLASSES}\{}\ShellEx\{PROVIDER}", t.1));
+        let ours = TYPES.iter().zip(types).filter(|(_, registered)| *registered || !on).map(|(t, _)| format!(r"{CLASSES}\{}\ShellEx\{PROVIDER}", t.1));
         let endings = TYPES.iter().map(|t| format!(r"{CLASSES}\SystemFileAssociations\{}\ShellEx\{PROVIDER}", t.0));
         if on {
             let class = thumbnail_class();
@@ -309,6 +309,10 @@ impl Registration {
     }
 }
 
+fn is_ours(id: &str) -> bool {
+    TYPES.iter().any(|t| t.1 == id)
+}
+
 fn thumbnail_class() -> String {
     format!(r"{CLASSES}\CLSID\{THUMBNAILS}\InprocServer32")
 }
@@ -413,6 +417,37 @@ pub mod tests {
         }
         r.change(Switches::default()).unwrap();
         assert_eq!((r.get(class, "").unwrap().0.as_str(), r.holds(class)), ("Gone.stl", Some(1)));
+    }
+
+    #[test]
+    fn our_own_name_is_never_the_program_before() {
+        let corner = Corner::new("own name");
+        let r = &corner.0;
+        let (step, stl) = (r"Software\Classes\.step", r"Software\Classes\.stl");
+        r.set(stl, "", "Gone.stl").unwrap();
+        r.change(ALL).unwrap();
+        for id in ["SkimViewer.step", "SkimViewer.stl"] {
+            r.remove(&format!(r"{CLASSES}\{id}")).unwrap(); // somebody cleaned up, and Windows finds nobody for the ending
+        }
+        assert_eq!(TYPES.map(|t| r.opens(t.0)), [Opens::Nobody; 3]);
+        r.change(ALL).unwrap();
+        assert_eq!((r.get(step, BEFORE), r.get(stl, BEFORE).unwrap().0.as_str()), (None, "Gone.stl"));
+        r.set(step, BEFORE, "SkimViewer.step").unwrap(); // 0.1.1 did
+        r.change(Switches::default()).unwrap();
+        assert_eq!((r.holds(step), r.get(stl, "").unwrap().0.as_str()), (None, "Gone.stl"));
+    }
+
+    #[test]
+    fn thumbnails_also_go_from_types_that_another_copy_has_now() {
+        let corner = Corner::new("thumbnails");
+        let r = &corner.0;
+        let other = Registration { before: r.before.clone(), folder: r"D:\SkimViewer".into() };
+        r.change(ALL).unwrap();
+        let types = Switches { types: [true; 3], ..Default::default() };
+        other.change(types).unwrap();
+        r.change(Switches::default()).unwrap();
+        assert_eq!(other.now(), types);
+        assert!(TYPES.iter().all(|t| r.holds(&format!(r"{CLASSES}\{}\ShellEx", t.1)).is_none()));
     }
 
     /// Such as an installed one and a portable one.

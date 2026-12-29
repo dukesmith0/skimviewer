@@ -13,7 +13,7 @@ use skimview_core::inspect::{self, Matter};
 use skimview_core::load::{self, Event, Kernel};
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Item, Size, Kind, Two, Value};
-use skimview_core::model::{FINE, Geometry, Id, Model, Structure};
+use skimview_core::model::{FINE, Geometry, Id, Model, Structure, counted};
 use skimview_core::render::{Floor, Scene, Show, View};
 use skimview_core::update::{DOWNLOAD, IN_USE, INSTALL, READY, UNFINISHED, reason};
 use skimview_core::{Version, reply, save, shot, stl, version};
@@ -208,6 +208,16 @@ impl Document {
     pub fn bodies(&self, node: usize) -> Range<u32> {
         let first = |node: usize| self.scene.instances.partition_point(|i| i.node < node) as u32;
         first(node)..first(self.ends[node])
+    }
+
+    /// The bodies for an STL file: this one, or all that one sees. Also how many hidden ones that leaves out.
+    pub fn to_export(&self, only: Option<u32>) -> Result<(Vec<u32>, usize), String> {
+        let bodies: Vec<u32> = only.map_or_else(|| self.scene.visible().collect(), |b| vec![b]);
+        if bodies.is_empty() {
+            return Err("Every body is hidden, so there is nothing to export".into());
+        }
+        let left_out = only.map_or(self.scene.instances.len() - bodies.len(), |_| 0);
+        Ok((bodies, left_out))
     }
 
     /// Of its geometry, in bytes.
@@ -447,9 +457,11 @@ pub struct App {
     /// The keyboard was on a field or a button in the last picture.
     pub focused: bool,
     /// Something that has just been done, and until when to say so.
-    pub toast: Option<(&'static str, f64)>,
+    pub toast: Option<(String, f64)>,
     /// To say in the next toast.
-    pub say: Option<&'static str>,
+    pub say: Option<String>,
+    /// Hidden bodies that are not in the file that is being written.
+    pub left_out: usize,
     /// The first picture was there, and with it the time to look for a new version.
     started: bool,
     /// The program that asks GitHub.
@@ -520,6 +532,7 @@ impl App {
             focused: false,
             toast: None,
             say: None,
+            left_out: 0,
             started: false,
             updater: std::env::current_exe().unwrap_or_default().with_file_name("skimview-update.exe"),
             asking: None,
@@ -539,7 +552,7 @@ impl App {
     pub fn open(&mut self, mut files: Vec<PathBuf>) {
         if self.settings.library {
             if files.len() > 1 {
-                self.say = Some("Only the first file was opened. Library mode shows one at a time");
+                self.say = Some("Only the first file was opened. Library mode shows one at a time".into());
             }
             files.truncate(1);
             if let (Some(file), Some(tab)) = (files.first(), self.tabs.first_mut()) {
@@ -831,7 +844,7 @@ impl App {
             return; // the box says how far that is, or already has the answer
         }
         if wanted {
-            self.say = Some("Asking GitHub…");
+            self.say = Some("Asking GitHub…".into());
         }
         if let Some((_, waiting)) = &mut self.asking {
             *waiting |= wanted;
@@ -853,8 +866,8 @@ impl App {
                 self.notice = Some(Notice::Newer { version: new, installed, never: false });
                 (self.say, self.toast) = (None, None);
             }
-            Ok(_) if wanted => self.say = Some("There is no newer version"),
-            Err(problem) if wanted => self.say = Some(problem),
+            Ok(_) if wanted => self.say = Some("There is no newer version".into()),
+            Err(problem) if wanted => self.say = Some(problem.into()),
             _ => {}
         }
     }
@@ -896,7 +909,7 @@ impl App {
             self.go(before.tab);
         }
         if whole && failed.is_none() && version(env!("CARGO_PKG_VERSION")) > Some(before.version) {
-            self.say = Some(concat!("Updated to ", env!("CARGO_PKG_VERSION")));
+            self.say = Some(concat!("Updated to ", env!("CARGO_PKG_VERSION")).into());
         } else {
             self.notice = Some(Notice::Failed(failed.and_then(reason).unwrap_or(UNFINISHED)));
         }
@@ -906,8 +919,11 @@ impl App {
     pub fn receive(&mut self) {
         if let Some(result) = self.saving.as_ref().and_then(|(_, done)| done.try_recv().ok()) {
             self.saving = None;
-            if let Err(problem) = result {
-                self.error = Some(problem);
+            let hidden = counted(std::mem::take(&mut self.left_out), "hidden body", "hidden bodies");
+            match (result, hidden) {
+                (Err(problem), _) => self.error = Some(problem),
+                (Ok(()), Some(hidden)) => self.say = Some(format!("Saved without {hidden}")),
+                _ => {}
             }
         }
         if let Some(changed) = self.looking.as_ref().and_then(|answer| answer.try_recv().ok()) {
@@ -1617,7 +1633,7 @@ pub mod tests {
         for node in &mut model.structure.nodes {
             node.transform = Some(std::array::from_fn(|i| if i % 5 == 0 { scale } else { 0. }));
         }
-        opened_stl(&stl::write(&model, None).unwrap(), name)
+        opened_stl(&stl::write(&model, &[0]).unwrap(), name)
     }
 
     pub fn opened_stl(bytes: &[u8], name: &str) -> App {
@@ -1629,7 +1645,7 @@ pub mod tests {
 
     /// A block as an STL file, without one of its triangles.
     pub fn opened_with_a_hole() -> App {
-        let mut bytes = stl::write(&model("block"), None).unwrap();
+        let mut bytes = stl::write(&model("block"), &[0]).unwrap();
         let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) - 1;
         bytes[80..84].copy_from_slice(&count.to_le_bytes());
         bytes.truncate(84 + 50 * count as usize);
@@ -1873,7 +1889,7 @@ pub mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let mut app = opened("block");
         let model = app.document.as_ref().unwrap().model.clone();
-        app.save(folder.join("a.stl"), move || stl::write(&model, None));
+        app.save(folder.join("a.stl"), move || stl::write(&model, &[0]));
         assert_eq!(app.progress().as_deref(), Some("Saving a.stl"));
         until(&mut app, |a| a.progress().is_none());
         assert!(app.error.is_none() && stl::read(&std::fs::read(folder.join("a.stl")).unwrap()).is_ok());
@@ -1889,13 +1905,40 @@ pub mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// The two groups have the same three parts. The bodies are chosen at the click, not when the file is written.
+    #[test]
+    fn hidden_bodies_are_not_exported() {
+        let file = std::env::temp_dir().join(format!("skimview hidden {}.stl", std::process::id()));
+        let mut app = opened("nested_assembly_colors");
+        let export = |app: &mut App, only, between: fn(&mut App)| {
+            let document = app.document.as_ref().unwrap();
+            let (model, (bodies, left_out)) = (document.model.clone(), document.to_export(only)?);
+            app.left_out = left_out;
+            between(app);
+            app.save(file.clone(), move || stl::write(&model, &bodies));
+            until(app, |a| !a.saving());
+            Ok::<_, String>((stl::read(&std::fs::read(&file).unwrap()).unwrap().corners.len() / 3, app.say.take()))
+        };
+        let (all, said) = export(&mut app, None, |_| ()).unwrap();
+        assert_eq!(said, None, "nothing is missing");
+        let (plate, _) = export(&mut app, Some(0), |_| ()).unwrap();
+        app.set_hidden(0..1, true);
+        assert_eq!(export(&mut app, None, App::show_all), Ok((all - plate, Some("Saved without 1 hidden body".into()))));
+        app.isolate(3..6);
+        assert_eq!(export(&mut app, None, |_| ()), Ok((all / 2, Some("Saved without 3 hidden bodies".into()))));
+        assert_eq!(export(&mut app, Some(0), |_| ()), Ok((plate, None)), "whoever asks for a hidden one gets it");
+        app.set_hidden(0..6, true);
+        assert!(export(&mut app, None, |_| ()).unwrap_err().contains("nothing to export"));
+        std::fs::remove_file(file).unwrap();
+    }
+
     /// Somebody works on a part, and saves it again and again.
     #[test]
     fn a_file_that_was_saved_again_is_noticed_and_keeps_the_view() {
         let folder = std::env::temp_dir().join(format!("skimview reload {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("part.stl");
-        let save = |scale: f64| std::fs::write(&file, stl::write(&opened_mesh("block", scale).document.unwrap().model, None).unwrap()).unwrap();
+        let save = |scale: f64| std::fs::write(&file, stl::write(&opened_mesh("block", scale).document.unwrap().model, &[0]).unwrap()).unwrap();
         let size = |a: &App| a.document.as_ref().unwrap().size().map(|(low, high, _)| (high - low).round().to_array()).unwrap();
         let looks = |app: &mut App| {
             app.look_for_changes();
@@ -1999,10 +2042,10 @@ pub mod tests {
             (app.say, offered)
         };
         for nothing in [None, Some((here, true)), Some((older, true))] {
-            assert_eq!(answer(true, Ok(nothing)), (Some("There is no newer version"), None));
+            assert_eq!(answer(true, Ok(nothing)), (Some("There is no newer version".into()), None));
             assert_eq!(answer(false, Ok(nothing)), (None, None));
         }
-        assert_eq!((answer(true, Err("no")), answer(false, Err("no"))), ((Some("no"), None), (None, None)));
+        assert_eq!((answer(true, Err("no")), answer(false, Err("no"))), ((Some("no".into()), None), (None, None)));
         for (wanted, installed) in [(true, true), (true, false), (false, true), (false, false)] {
             assert_eq!(answer(wanted, Ok(Some((newer, installed)))), (None, Some((newer, installed, false))));
         }
@@ -2013,11 +2056,11 @@ pub mod tests {
         let (_sender, answers) = channel();
         app.asking = Some((answers, false));
         app.look_for_updates(true);
-        assert!(matches!(app.asking, Some((_, true))) && app.say == Some("Asking GitHub…"));
+        assert!(matches!(app.asking, Some((_, true))) && app.say.as_deref() == Some("Asking GitHub…"));
         app.asking = None;
         app.look_for_updates(true);
         until(&mut app, |a| a.asking.is_none());
-        assert!(app.say.is_some_and(|text| text.starts_with("skimview-update.exe does not start")));
+        assert!(app.say.as_ref().is_some_and(|text| text.starts_with("skimview-update.exe does not start")));
 
         // The box with the answer is there. While our own program looked once more, "Update" took it for somebody who uses SkimViewer.
         let mut app = app_with_newer();
@@ -2111,10 +2154,10 @@ pub mod tests {
             app
         };
         let app = start([0, 0, 1], None);
-        assert_eq!((app.say, app.notice.is_none()), (Some(concat!("Updated to ", env!("CARGO_PKG_VERSION"))), true));
+        assert_eq!((app.say.as_deref(), app.notice.is_none()), (Some(concat!("Updated to ", env!("CARGO_PKG_VERSION"))), true));
         for (said, why) in [(Some(BLOCKED), BLOCKED), (Some("Call 555 1234"), UNFINISHED), (None, UNFINISHED)] {
             let app = start(here, said);
-            assert_eq!((app.say, failed(&app)), (None, why));
+            assert_eq!((app.say.as_deref(), failed(&app)), (None, why));
         }
         // The settings could not be written.
         let mut app = self::app();
@@ -2131,7 +2174,7 @@ pub mod tests {
         let reopen = Some(Reopen { files: vec!["C:/there is no/a.step".into()], tab: 0, version: [0, 0, 1] });
         app.settings.reopen = reopen.clone();
         app.after_update(None, false);
-        assert_eq!((app.tabs.len(), app.say, failed(&app)), (1, None, UNFINISHED));
+        assert_eq!((app.tabs.len(), app.say.as_deref(), failed(&app)), (1, None, UNFINISHED));
         assert_eq!(app.settings.reopen, reopen);
     }
 
@@ -2375,7 +2418,7 @@ pub mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let files = ["a.stl", "b.stl"].map(|name| folder.join(name));
         for file in &files {
-            std::fs::write(file, stl::write(&opened_mesh("block", 1.).document.unwrap().model, None).unwrap()).unwrap();
+            std::fs::write(file, stl::write(&opened_mesh("block", 1.).document.unwrap().model, &[0]).unwrap()).unwrap();
         }
         let mut app = app();
         app.open(files.to_vec());
@@ -2433,7 +2476,7 @@ pub mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let files = ["a.stl", "b.stl", "missing.stl", "c.stl"].map(|name| folder.join(name));
         for (file, name) in files.iter().zip(["block", "cylinder", "", "torus"]).filter(|f| !f.1.is_empty()) {
-            std::fs::write(file, stl::write(&model(name), None).unwrap()).unwrap();
+            std::fs::write(file, stl::write(&model(name), &[0]).unwrap()).unwrap();
         }
         let mut app = app();
         app.settings.snap = true;
@@ -2538,7 +2581,7 @@ pub mod tests {
         let folder = std::env::temp_dir().join(format!("skimviewer-library-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         for (file, name) in [("a.stl", "block"), ("c.stl", "torus")] {
-            std::fs::write(folder.join(file), stl::write(&model(name), None).unwrap()).unwrap();
+            std::fs::write(folder.join(file), stl::write(&model(name), &[0]).unwrap()).unwrap();
         }
         std::fs::write(folder.join("b.stl"), "solid").unwrap();
         let mut app = app();

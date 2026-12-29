@@ -1,6 +1,9 @@
 //! Runs the real program, on saved cache files.
 
 use serde_json::Value;
+use skimview_core::cache::{Cache, LIMIT};
+use skimview_core::model::Model;
+use skimview_core::{load, stl};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -26,7 +29,7 @@ fn json_has_units_a_schema_and_the_hash_of_the_file() {
     };
     let json = ask(&[]);
     assert_eq!((json["schema"].as_u64(), json["units"].as_str(), json["bodies"].as_u64()), (Some(2), Some("mm"), Some(6)));
-    assert_eq!(json["hash"], skimview_core::load::hash(&file).unwrap());
+    assert_eq!(json["hash"], load::hash(&file).unwrap());
     let json = ask(&["--expand", "bodies", "--limit", "2", "--from", "3"]);
     assert_eq!((json["list"][1]["id"].as_str(), json["list"].as_array().unwrap().len()), (Some("b4"), 2));
     assert_eq!(json["omitted"], serde_json::json!({"count": 4, "next_from": 5}));
@@ -166,9 +169,68 @@ fn a_model_can_be_exported() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// A group of the assembly is hidden, and with it the three bodies below. The other group has the same parts.
+#[test]
+fn what_the_file_hides_is_not_exported() {
+    let folder = std::env::temp_dir().join(format!("skimview hidden {}", std::process::id()));
+    let cache = Cache::new(folder.clone(), LIMIT);
+    let mut model = load::open(&fixture("nested_assembly_colors"), false, &mut |_| true).unwrap();
+    let hide = |model: &mut Model, name: &str| model.structure.nodes.iter_mut().find(|n| n.name == name).unwrap().hidden = true;
+    let export = |name: &str, more: &[&str]| {
+        let (file, target) = (folder.join(name).with_extension("skim"), folder.join(name).with_extension("stl"));
+        let out = run(&[&["export", file.to_str().unwrap(), "-o", target.to_str().unwrap()], more].concat());
+        let triangles = std::fs::read(&target).ok().map(|bytes| stl::read(&bytes).unwrap().corners.len() / 3);
+        let _ = std::fs::remove_file(target);
+        (out, triangles)
+    };
+    cache.store("all", &model).unwrap();
+    let (out, all) = export("all", &["--json"]);
+    assert!(!text(&out.stdout).contains("hidden_in_file"), "{}", text(&out.stdout));
+    let plate = export("all", &["--body", "b1"]).1;
+
+    hide(&mut model, "straight");
+    cache.store("one", &model).unwrap();
+    let (out, half) = export("one", &["--json"]);
+    let facts: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((facts["hidden_in_file"].as_str(), facts["triangles"].as_u64()), (Some("b1-b3"), half.map(|n| n as u64)));
+    assert_eq!(half.map(|n| n * 2), all);
+    assert_eq!(text(&export("one", &[]).0.stderr), "note: hidden in the file, and left out: b1-b3. Export one with --body\n");
+    let (out, hidden) = export("one", &["--body", "b1"]);
+    assert_eq!((hidden, text(&out.stderr).as_str()), (plate, ""), "whoever names it wants it");
+    // Each command says only what is true for it: an inspection leaves nothing out.
+    let file = folder.join("one.skim");
+    let out = run(&["inspect", file.to_str().unwrap()]);
+    assert!(text(&out.stderr).is_empty() && text(&out.stdout).contains("3 of them, but they are counted here"), "{}", text(&out.stderr));
+    let picture = folder.join("one.png");
+    let render = |more: &[&str]| text(&run(&[&["render", file.to_str().unwrap(), "-o", picture.to_str().unwrap(), "--size", "16x16"], more].concat()).stderr);
+    assert_eq!(render(&[]), "note: hidden in the file, and left out: b1-b3. Show them with --isolate\n");
+    assert_eq!(render(&["--isolate", "b1"]), "");
+
+    hide(&mut model, "rotated 90");
+    cache.store("none", &model).unwrap();
+    let (out, nothing) = export("none", &[]);
+    assert_eq!((out.status.code(), nothing), (Some(1), None));
+    assert!(text(&out.stderr).contains("The file itself hides them all. Use --body"), "{}", text(&out.stderr));
+    assert_eq!(export("none", &["--body", "b1"]).1, plate);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn wrong_usage_exits_with_2() {
     assert_eq!(run(&["nonsense"]).status.code(), Some(2)); // more of them in main.rs, without starting a process for each
+}
+
+/// Whoever started us may not listen, as with `2>&-`. The exit code is all that a script then has.
+#[test]
+fn nobody_has_to_read_the_messages() {
+    let path = pyramid("closed");
+    for (args, code) in [(vec!["inspect", "no such file.skim"], 1), (vec!["check", path.to_str().unwrap(), "--value", "bodies", "--min", "2"], 3)] {
+        let (read, write) = std::io::pipe().unwrap();
+        drop(read);
+        let out = Command::new(env!("CARGO_BIN_EXE_skimview")).args(&args).env("SKIMVIEW_SOFTWARE", "1").stderr(write).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

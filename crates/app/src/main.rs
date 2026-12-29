@@ -348,9 +348,15 @@ impl Main {
 
     fn choose_target(&mut self, what: Ask) {
         let (Some(open), Some(document), false) = (&self.open, &self.app.document, self.choosing) else { return };
+        self.app.left_out = 0;
         let (ending, part, make): (_, _, Make) = if let Ask::ExportStl(body) = what {
+            let (bodies, left_out) = match document.to_export(body) {
+                Ok(chosen) => chosen,
+                Err(problem) => return self.app.error = Some(problem),
+            };
+            self.app.left_out = left_out;
             let model = document.model.clone(); // shares its triangles
-            (stl::EXTENSION, body.map_or(String::new(), |b| format!(" {}", Id::Body(b))), Box::new(move || stl::write(&model, body)))
+            (stl::EXTENSION, body.map_or(String::new(), |b| format!(" {}", Id::Body(b))), Box::new(move || stl::write(&model, &bodies)))
         } else {
             match open.screen.as_ref().expect("only away during a picture").renderer.image() {
                 Ok(image) => ("png", String::new(), Box::new(move || png(&image).map_err(|e| e.to_string()))),

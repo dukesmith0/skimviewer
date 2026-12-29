@@ -4,7 +4,7 @@
 **Not here:** why something was decided (`DESIGN.md`), traps (`LEARNINGS.md`), the questions of the AI test (`BENCHMARK-QUESTIONS.md`).
 **Rules:** only what was measured, each number once, with its date or commit, and the PC if it is another one. Also when an idea lost, and where another tool is better. A newer measurement replaces the older one.
 
-**Not compared yet:** Ottogeo on real files, and on tolerances, which SkimViewer cannot read.
+**Not compared yet:** Ottogeo on real files, and on tolerances, which SkimViewer cannot read. [build123d-mcp](https://github.com/pzfreo/build123d-mcp) (Apache-2.0) in the AI test: an assistant builds and measures parts with it in Python. It measures with OCCT too, so it cannot show whether OCCT is wrong.
 
 ## In short
 
@@ -52,7 +52,7 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 
 ### Answers for an AI: alone, with a picture, with SkimViewer
 
-2026-12-25. Ten questions, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
+2026-12-25. Version 1 of the questions: ten, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
 
 | Question | Alone | | | Picture | | | SkimViewer | | |
 |---|---|---|---|---|---|---|---|---|---|
@@ -213,11 +213,14 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **`plate_5000_holes`,** with 5,000 holes in one face, does not finish with any repair. A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **10,000 bodies** are slower than 60 pictures a second when a section cuts them, and miss the 50 ms for an MCP picture with face labels
 - **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The whole body is not affected
+- **The area of a strongly curved spline face can be 0.03 % off** although it says "exact": 5,702.71 instead of 5,701.00 mm²
+- **Lengths on flat parts of 10 m and more are good to 7 digits,** such as 0.0002 mm on 12,345 mm
 - **Tolerances and other notes in a STEP file (PMI) are not read.** Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)
 - **A body that the file hides comes last.** Who shows it while the file still loads waits longer
 - **A face that could only be converted with coarser triangles** can be up to 10 times further off than `check` assumes, but only in the size of a turned body or a distance marked "sampled". Nothing marks such a face yet
+- **The MCP server's folder guard ignores letter case,** as Windows does (`folders.rs`). In a folder that was switched to tell upper from lower case (`fsutil file setCaseSensitiveInfo`, rare), a neighbor whose name differs only in that can be read too. Accepted (O)
 - **One of the kernel's 42 DLLs links to Windows' socket library:** `TKernel`, which can ask for the computer's name. Nothing opens a connection, which is tested
 - **Screen readers get nothing from the app**
 - **Two volumes are only good to about 1e-4,** and are marked "sampled": `Ventilator` and `nist_ctc_02_asme1_ap203`
@@ -225,6 +228,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 ## How it is measured
 
 - **PC:** AMD Ryzen 9 7940HS (8 cores, 16 threads), Radeon 780M with driver 32.0.32031.5009, 32 GB, Windows 11 Home build 26300, mains power, "Balanced" power plan
+- **Power mode:** the timings of 23 to 26 December 2026 were most likely taken in "Best power efficiency", in which this PC is slower. Windows' log (event 51, UserModePowerService) has that mode for the plugged-in PC from 2026-08-20 to 2026-12-28. The same loading command, whole program, on 28 December in "Best performance": `KR600` 1,751 ms instead of 2,563 on 25 December (32 % less), `RC_Buggy` 2,180 instead of 2,937 (26 % less). Not proven directly, because nobody has measured the same build in both modes. The comparisons with other viewers stay fair: they took turns on the same PC in the same mode
 - **Release build, 10 runs, a new process for every run,** unless a table says otherwise. The file is already in Windows' file cache. Variants take turns, so that a slow moment hits all of them
 - **Times are in ms,** as median / 95th percentile, unless a table says otherwise. Budgets fail the local benchmark on a miss
 - **First load, a file from the cache, and a warm MCP server are separate rows,** because we keep a cache and others may not

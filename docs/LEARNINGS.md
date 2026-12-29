@@ -19,6 +19,7 @@
 - **A volume can agree in all 16 digits at 1e-6 and 1e-9, and still be 2e-6 off.** OCCT stores the outline of a slanted cylinder end as an approximation
 - **OCCT's estimate of a volume's error is far too small:** below 1e-7 for `Ventilator`, where three precisions differ by 3.8e-5. Compare two precisions
 - **The smallest distance misses shapes that cross with no edge nearby,** such as two balls. Check for crossing separately (`exact.cpp`)
+- **The smallest distance to a cone can be too large,** by up to 1.7 mm, and was in 29 of 282 places of a cylinder beside a pointed cone. From a point it is right, so `distance` in `exact.cpp` goes to and fro between the two bodies
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
 - **It writes to stdout in two ways,** which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines, and a cut on one gave 5,439 instead of 5,681 mm². Ask `GeomLib_IsPlanarSurface` (`flat_faces_as_splines` in `tests/kernel.rs`)

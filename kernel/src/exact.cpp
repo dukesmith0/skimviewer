@@ -265,6 +265,15 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
       const TopoDS_Shape point = BRepBuilderAPI_MakeVertex(*both).Vertex();
       if (BRepExtrema_DistShapeShape(point, a).Value() + BRepExtrema_DistShapeShape(point, b).Value() < value / 2) value = 0, p = q = *both;
     }
+  // Near a cone OCCT can miss the closest place, but not from a point. So go to and fro until it gets no smaller.
+  const bool point = a.ShapeType() == TopAbs_VERTEX || b.ShapeType() == TopAbs_VERTEX;
+  for (int round = 0; round < 50 && value > 0 && !point; round++) {
+    const BRepExtrema_DistShapeShape back(BRepBuilderAPI_MakeVertex(q).Vertex(), a);
+    if (back.NbSolution() == 0) break;
+    nearest.LoadS1(BRepBuilderAPI_MakeVertex(back.PointOnShape2(1)).Vertex()); // b stays loaded, which saves time
+    if (!nearest.Perform() || nearest.NbSolution() == 0 || nearest.Value() > value - 1e-9) break;
+    value = nearest.Value(), p = nearest.PointOnShape1(1), q = nearest.PointOnShape2(1);
+  }
   char line[400];
   std::snprintf(line, sizeof line, "{\"distance\":%.17g,\"points\":[[%.17g,%.17g,%.17g],[%.17g,%.17g,%.17g]]}", value, p.X(), p.Y(), p.Z(), q.X(), q.Y(), q.Z());
   return line;

@@ -303,8 +303,8 @@ class Distances(unittest.TestCase):
         self.assertEqual(bench(MODELS / f"{name}.step", "--exact", out).returncode, 0)
         return out
 
-    def ask(self, exact, a, b, move=(0, 0, 0)):
-        place = ",".join(str(v) for row, d in zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), move) for v in (*row, d))
+    def ask(self, exact, a, b, move=(0, 0, 0), turn=((1, 0, 0), (0, 1, 0), (0, 0, 1))):
+        place = ",".join(str(v) for row, d in zip(turn, move) for v in (*row, d))
         return subprocess.run([KERNEL, "measure", exact, a, b, place], capture_output=True, timeout=60)
 
     def distance(self, *question):
@@ -322,6 +322,42 @@ class Distances(unittest.TestCase):
         self.assertAlmostEqual(self.distance(ball, "p20,0,0", "b0")["distance"], 8, delta=1e-6)
         self.assertAlmostEqual(self.distance(ball, "p1,2,3", "b0")["distance"], 0, delta=1e-6)  # inside the solid
         self.assertAlmostEqual(self.distance(ball, "p1,2,3", "f0.0")["distance"], 12 - math.sqrt(14), delta=1e-6)  # to its surface
+
+    def test_a_turned_cylinder_beside_a_cone(self):
+        """OCCT alone finds a place on the cone that is not the closest one."""
+        cone, cylinder = ((MODELS / f"{name}.step").read_text() for name in ("cone", "cylinder"))
+        for old, new in (("(4.,-9.797174393179E-16,15.)", "(0.,0.,25.)"), ("(#20,#54,#77,#104)", "(#54,#77,#104)"), ("(#17,#105,#109)", "(#17,#109)")):
+            self.assertEqual(cone.count(old), 1, old)
+            cone = cone.replace(old, new)  # up to its tip, so without the face on top
+        cylinder = re.sub(r"#(\d+)", r"#1000\1", cylinder[cylinder.index("DATA;") + 5:])
+        file, both = self.dir / "both.step", self.dir / "both.brep"
+        file.write_text(cone[:cone.index("ENDSEC;\nEND-ISO")] + cylinder)
+        run = bench(file, "--exact", both)
+        self.assertEqual((json.loads(run.stdout)["bodies"], json.loads(run.stdout)["failed_faces"]), (2, 0))
+
+        def search(cos, sin, move):
+            """From points all over the cone (radius 10, height 25), the distance to the cylinder (radius 5, height 20) by its formula."""
+            def apart(t, angle):  # t goes from the middle of the foot to its edge, and on to the tip
+                r, z = (10 * t, 0) if t < 1 else (10 * (2 - t), 25 * (t - 1))
+                x, y, z = r * math.cos(angle) - move[0], r * math.sin(angle) - move[1], z - move[2]
+                y, z = cos * y + sin * z, cos * z - sin * y
+                return math.hypot(max(math.hypot(x, y) - 5, 0), max(z - 20, -z, 0))
+            best, reach = (math.inf, 1, 0), 1
+            while reach > 1e-9:
+                steps = [i / 20 * reach for i in range(-20, 21)]
+                near = min((apart(t, angle), t, angle) for i in steps for t in [min(max(best[1] + i, 0), 2)] for angle in [best[2] + j * math.pi for j in steps])
+                if near[0] < best[0]:
+                    best = near
+                else:
+                    reach /= 4
+            return best[0]
+
+        for degrees, move in ((30, (30, 20, 30)), (45, (30, 30, 20)), (60, (0, 30, 20)), (90, (20, 30, 30))):
+            with self.subTest(degrees=degrees, move=move):
+                cos, sin = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+                got = self.distance(both, "b0", "b1", move, ((1, 0, 0), (0, cos, -sin), (0, sin, cos)))
+                self.assertAlmostEqual(got["distance"], search(cos, sin, move), delta=1e-6)
+                self.assertAlmostEqual(math.dist(*got["points"]), got["distance"], delta=1e-9)
 
     def test_bad_questions(self):
         block = self.exact("block")

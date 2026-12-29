@@ -86,9 +86,10 @@
 - **The inside of a cut can be found by counting.** Every surface behind the plane flips one stencil bit, without a depth test. An odd count is inside. Nothing has to be calculated while dragging
 - **That only works for closed bodies.** XOR the hash of every triangle side: zero means closed
 - **Real CAD bodies are often open:** 8 of the 60 shapes in `KR600`. 5 have gaps of up to 96 mm although no face failed, 3 have slits of 0.03 mm where a tiny face failed. The white and green star on its base is in the model: the arm's floor (`b12`) lies exactly on the base (`b8`), and shows because `b12` is not filled
-- **A plane exactly on a face flickers.** Do not move the plane: then the face counts as cut. Move each surface by a millionth of the model's size, by how far it looks along the plane's normal (`kept` in `shaders.hlsl`)
+- **A plane exactly on a face flickers.** Do not move the plane: then the face counts as cut. Move each surface by `Scene::beside`, by how far it looks along the plane's normal (`kept` in `shaders.hlsl`)
 - **When a plane lies exactly on a face, "cut" needs a rule:** material just before and just behind the plane. Looking on one side only gave a plate with a pin 9,673 instead of 12.6 mm²
-- **OCCT sees that a face lies in the plane only up to 1e-7 mm.** At 1e-6 its lines are those of the other side. So the kernel first moves the plane onto a face that is nearer than 0.0001 mm
+- **OCCT sees that a face lies in the plane only up to 1e-7 mm.** At 1e-6 its lines are those of the other side. So the kernel first moves the plane onto a face that lies in it by our own rule, `Scene::beside`. It is one rule for the command, the picture and the kernel: with one each, they gave different areas for a plate of 1.2 m
+- **Material and air do not take turns at every line of a cut.** Where a round face only touches the plane, or two faces meet in it like the tip of a V, both sides of the line are the same. Handing the answer on there gave 200 instead of 400 mm², "exact" (`passing` in `exact.cpp`)
 - **`BRepClass3d_SolidClassifier` can be wrong beside a ring:** in 1 of 1,000 random bodies it called a place 0.0001 mm off the plane outside. Ask on both sides of the plane, and look closer if they differ (`filled` in `exact.cpp`)
 - **A tidied STL has a true normal only at the first corner of each triangle.** A vertex shader that needs one must take it from there
 - **-0 is a trap.** `atan2` turns by 180° for -0, and equal points get different hashes. Adding 0 removes it

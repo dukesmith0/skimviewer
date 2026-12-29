@@ -21,13 +21,15 @@ pub struct Section {
     normal: DVec3,
     /// How far the plane is from the origin, along the normal.
     pub offset: f64,
+    /// What is nearer to the plane than this lies in it. `Scene::level` knows it.
+    pub beside: f64,
     pub look: Look,
 }
 
 /// As the kernel reads it.
 impl Display for Section {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{},{},{},{}", self.normal.x, self.normal.y, self.normal.z, self.offset)
+        write!(f, "{},{},{},{},{}", self.normal.x, self.normal.y, self.normal.z, self.offset, self.beside)
     }
 }
 
@@ -37,7 +39,7 @@ impl Section {
         let normal = normal.into();
         let largest = normal.abs().max_element();
         let normal = (normal / largest).try_normalize().filter(|_| largest.is_finite() && offset.is_finite())?;
-        Some(Self { normal: straight(normal), offset, look: Look::default() })
+        Some(Self { normal: straight(normal), offset, beside: 0., look: Look::default() })
     }
 
     /// Through this point.
@@ -90,7 +92,7 @@ impl Section {
     pub fn seen_from(&self, world: &DAffine3) -> Self {
         let normal = world.matrix3.transpose() * self.normal;
         let length = normal.length();
-        Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, ..*self }
+        Self { normal: straight(normal / length), offset: (self.offset - self.normal.dot(world.translation)) / length, beside: self.beside / length, ..*self }
     }
 
     /// Two directions in the plane, both of length 1. The first is level, so that they turn together with the plane and

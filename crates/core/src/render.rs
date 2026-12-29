@@ -318,6 +318,8 @@ struct Prepared {
     balls: Vec<Option<(DVec3, f64)>>,
     /// From the center to the end of the model.
     reach: f64,
+    /// What is nearer to the section than this lies in it.
+    beside: f64,
     cuts: Option<Cuts>,
     /// Whether a picture shows this. It is also made when somebody only asks what is under the mouse.
     drawn: bool,
@@ -343,12 +345,6 @@ impl Prepared {
     /// The section's normal and offset, relative to the center.
     fn cut(&self, section: &Section) -> (DVec3, f64) {
         (section.normal(), -section.above(self.center))
-    }
-
-    /// What is nearer to the section than this lies in it. The card's numbers are only good to seven digits, and a face
-    /// must not flicker.
-    fn beside(&self) -> f64 {
-        self.reach * 1e-6
     }
 }
 
@@ -510,9 +506,25 @@ impl Scene {
         }
     }
 
-    /// What is nearer to the section than this lies in it.
+    /// What is nearer to a section than this lies in it: in the picture, for the numbers and for the kernel. As little as 32 bits
+    /// allow. With them, the card puts a point of a face at most half as far beside it.
     pub fn beside(&self) -> f64 {
-        self.prepared.as_ref().map_or(0., Prepared::beside)
+        if let Some(prepared) = &self.prepared {
+            return prepared.beside;
+        }
+        let boxes = self.instances.iter().filter_map(|i| Some((self.bounds[i.body]?, i.world)));
+        let all = extent(boxes.flat_map(|((low, high), world)| corners(low, high).map(|p| world.transform_point3(p))));
+        all.map_or(0., |(low, high)| {
+            // The numbers in an STL file count from its origin, and those of the others from the middle of each body.
+            let far = if self.mesh { low.abs().max(high.abs()).max_element() } else { 0. };
+            (2.5e-7 * far.max(low.distance(high) / 2.)).max(1e-7) // OCCT sees no less
+        })
+    }
+
+    /// The same section, which knows what lies in it.
+    pub fn level(&self, mut section: Section) -> Section {
+        section.beside = self.beside();
+        section
     }
 
     /// Where the line of sight through `through` first meets what is left of this face.
@@ -1002,6 +1014,7 @@ impl Renderer {
             center,
             balls,
             reach,
+            beside: scene.beside(),
             cuts: None,
             drawn: false,
         });
@@ -1053,7 +1066,7 @@ impl Renderer {
         let plane = (section.normal(), section.offset);
         let Some(center) = scene.prepared.as_ref().filter(|p| p.cuts.as_ref().is_none_or(|c| c.plane != plane)).map(|p| p.center) else { return Ok(()) };
         let prepared = scene.prepared.as_ref().expect("just looked");
-        let (cut, beside, reach) = (prepared.cut(section), prepared.beside(), prepared.reach);
+        let (cut, beside, reach) = (prepared.cut(section), prepared.beside, prepared.reach);
         let axes = section.axes();
         if let (true, None, Some(Some(mesh))) = (scene.mesh, scene.inward, scene.geometry.first()) {
             scene.inward = Some(section::inward(mesh));
@@ -1073,7 +1086,9 @@ impl Renderer {
                 own.offset -= own.normal().dot(geometry.origin());
                 let (normal, offset) = (own.normal().as_vec3(), own.offset as f32);
                 let beside = (beside / instance.world.matrix3.x_axis.length()) as f32;
-                let reaches = |side: f32| geometry.positions().iter().any(|p| (Vec3::from(*p).dot(normal) - offset) * side > beside);
+                let all = geometry.positions();
+                // A few first: near one end of a large STL, almost all points are on one side.
+                let reaches = |side: f32| all.iter().step_by(997).chain(all).any(|p| (Vec3::from(*p).dot(normal) - offset) * side > beside);
                 (below, above) = (reaches(-1.), reaches(1.));
             }
             sides[i] = [below || !above, above || !below];
@@ -1462,7 +1477,7 @@ impl Renderer {
             paint: if view.section.is_some_and(|s| s.look.contrast) { solid(view.palette.cut) } else { [0.; 4] },
             outlined: view.outline.into(),
             flat_faces: scene.mesh.into(),
-            beside: prepared.beside() as f32,
+            beside: prepared.beside as f32,
             outward: if scene.inward == Some(true) { -1. } else { 1. },
             floor: view.floor.map_or([[0.; 4]; 2], |f| floor_lines(&f, view).map(|line| line.map(|v| v as f32))),
         };

@@ -29,8 +29,8 @@ Found on the way, not approved yet.
 
 **Measuring**
 - A pocket in the floor of another pocket is not listed. An island that touches a pocket's wall still gives two depths
-- Two rings that are almost equally close in two places: up to 0.8 mm too far, and still "exact" (2 of 3,000)
-- A ring that only touches a section plane gives a disc in the exact lines that is not there. With edges of an STL on, edges in the plane of removed parts stay
+- The distance between two rings can be too large and still "exact" ("Limitations" in `BENCHMARKS.md`)
+- OCCT can leave out a line of a cut. The face to click is then wrong, such as 368 instead of 340 mm², but not the area that the command gives. With edges of an STL on, edges in the plane of removed parts stay
 - Thickness does not look for the thinnest place. Nothing says by how much two bodies overlap
 
 **CLI and assistants**

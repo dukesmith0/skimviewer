@@ -673,6 +673,7 @@ What is not said above.
 | Arrow and rings are always in front of the model, and equally large on the screen (O) | As in Unity. Inside the model nobody could grab them |
 | Every separate area of a cut is a face of its own, `b3.s1`, made from the cut's lines (O) | OCCT's own way took three times as long as finding the lines |
 | Only material on both sides of the plane is cut (O). A face that lies in the plane is neither hatched nor counted | That is how a drawing shows a section. "Align to a face" therefore hatches nothing on that face |
+| A face lies in the plane if it is nearer than 2.5e-7 of half the model's size, and never less than 1e-7 mm | Positions have 32 bits. Turned models were at most 1.2e-7 off on the graphics card. A face that is truly beside the plane must not count |
 | Without faces from the kernel, a click on a cut selects the body | In an STL, while the lines are on their way, and where they do not close |
 | The edges of an STL are numbered by place, not by the order in the file | The app sorts the triangles and the CLI does not. `b1.e5` has to be the same in both |
 | A cut through an STL is filled if the mesh is closed, also when nobody asked for edges and holes | The section works that out by itself, much faster |

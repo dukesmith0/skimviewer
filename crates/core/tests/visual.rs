@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{mesh, mesh_of, model, placed, without_face};
+use common::{cut_areas, mesh, mesh_of, model, placed, without_face};
 use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
@@ -522,20 +522,6 @@ const GHOST: Look = Look { ghost: true, only: false, contrast: false };
 
 fn cut(normal: [f64; 3], offset: f64) -> Option<Section> {
     Some(Section::new(normal, offset).unwrap())
-}
-
-/// The filled area of each body's cut in mm², counted in pixels, looking straight at the plane.
-fn cut_areas(model: &Model, section: Section) -> Vec<f64> {
-    let toward = section.normal();
-    let mut view = view("top", model);
-    view.camera = Camera::angles(toward.x.atan2(-toward.y).to_degrees(), toward.z.asin().to_degrees());
-    view.camera.fit(Scene::of(model).points(&[]), 1.);
-    (view.section, view.width, view.height) = (Some(section), 1600, 1600);
-    let mut scene = Scene::of(model);
-    let ids = Renderer::new(true).unwrap().ids(&mut scene, &view).unwrap();
-    let mut out = vec![0.; scene.instances.len()];
-    ids.iter().flatten().filter(|(_, face)| *face == CAP).for_each(|(body, _)| out[body as usize] += (view.camera.height / 1600.).powi(2));
-    out
 }
 
 fn assert_areas(found: &[f64], expected: &[f64]) {

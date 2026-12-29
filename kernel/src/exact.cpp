@@ -2,7 +2,9 @@
 #include "process.h"
 #include "send.h"
 
+#include <BOPAlgo_PaveFiller.hxx>
 #include <BOPAlgo_Tools.hxx>
+#include <BOPDS_DS.hxx>
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Section.hxx>
@@ -54,11 +56,16 @@ std::vector<TopoDS_Shape> read(const std::filesystem::path& exact) {
   return bodies;
 }
 
-// Written "0,0,1,10".
-gp_Pln plane_of(const wchar_t* text) {
-  double a, b, c, d;
-  if (std::swscanf(text, L"%lf,%lf,%lf,%lf", &a, &b, &c, &d) != 4) throw std::runtime_error("a plane needs four numbers");
-  return gp_Pln(a, b, c, -d);
+struct Plane {
+  gp_Pln at;
+  double beside; // what is nearer than this lies in it
+};
+
+// Written "0,0,1,10,0.0001". OCCT itself takes 1e-7 mm for nothing.
+Plane plane_of(const wchar_t* text) {
+  double a, b, c, d, beside = 0;
+  if (std::swscanf(text, L"%lf,%lf,%lf,%lf,%lf", &a, &b, &c, &d, &beside) < 4) throw std::runtime_error("a plane needs four numbers");
+  return {gp_Pln(a, b, c, -d), std::max(beside, Precision::Confusion())};
 }
 
 // What a plane makes of a body: every area with material on both sides of the plane, and the lines around them.
@@ -67,10 +74,8 @@ struct Cut {
   std::vector<TopoDS_Face> faces;
 };
 
-constexpr double beside = 1e-4; // nearer than this, a face lies in the plane
-
 // The flat faces of the body that lie in the plane, which is moved to the nearest one: OCCT only sees up to 1e-7.
-std::vector<TopoDS_Face> level(const TopoDS_Shape& body, gp_Pln& plane) {
+std::vector<TopoDS_Face> level(const TopoDS_Shape& body, gp_Pln& plane, double beside) {
   std::vector<TopoDS_Face> found;
   double nearest = beside;
   for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
@@ -86,11 +91,34 @@ std::vector<TopoDS_Face> level(const TopoDS_Shape& body, gp_Pln& plane) {
   return found;
 }
 
+// The lines where a face runs through the plane, so that material and air surely take turns there. Not those where a round
+// face only touches it, and not the edges of the body: there, both faces can be on the same side.
+ShapeMap passing(BRepAlgoAPI_Section& section, const gp_Dir& up) {
+  ShapeMap found;
+  const BOPDS_PDS all = section.DSFiller()->PDS();
+  for (const BOPDS_InterfFF& pair : all->InterfFF())
+    for (const BOPDS_Curve& curve : pair.Curves())
+      for (const occ::handle<BOPDS_PaveBlock>& piece : curve.PaveBlocks()) {
+        if (!piece->HasEdge() || piece->OriginalEdge() >= 0) continue;
+        const TopoDS_Edge line = TopoDS::Edge(all->Shape(piece->Edge()));
+        const BRepAdaptor_Curve along(line);
+        const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(TopoDS::Face(all->Shape(pair.Index1())));
+        const GeomAPI_ProjectPointOnSurf place(along.Value((along.FirstParameter() + along.LastParameter()) / 2), surface);
+        if (place.NbPoints() == 0) continue;
+        double u, v;
+        gp_Dir normal;
+        place.LowerDistanceParameters(u, v);
+        if (GeomLib::NormEstim(surface, gp_Pnt2d(u, v), Precision::Confusion(), normal) <= 1 && !normal.IsParallel(up, 0.01)) found.Add(line);
+      }
+  return found;
+}
+
 TopoDS_Shape faces_of(const TopoDS_Shape& shape);
 std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape& solid, const TopoDS_Shape& faces);
 
-// OCCT finds every area that the lines enclose, also the air in a hole, and the faces that lie in the plane.
-Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, const std::vector<TopoDS_Face>& flush, const ShapeMap& lines) {
+// OCCT finds every area that the lines enclose, also the air in a hole, and the faces that lie in the plane. What is on the
+// two sides of the plane is asked at the distance `beside`.
+Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const std::vector<TopoDS_Face>& flush, const ShapeMap& lines, const ShapeMap& passing) {
   if (lines.IsEmpty()) return {};
   TopoDS_Compound all;
   BRep_Builder().MakeCompound(all);
@@ -113,54 +141,48 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, const std::vector<Topo
     if (const auto point = middle(i))
       for (const TopoDS_Face& one : flush)
         if (context->IsValidPointForFace(*point, one, beside)) what[i] = face;
-  // What else borders on the outside is material, also on both sides of a line where a round face only touches the plane.
-  // Across all other lines, material and air take turns.
+  // Where a face runs through the plane, what else borders on the outside is material, and then material and air take turns.
   for (int i = 1; i <= sides.Extent(); i++)
-    if (int& one = what[faces.FindIndex(sides(i).First()) - 1]; sides(i).Extent() == 1 && one == unknown) one = material;
+    if (int& one = what[faces.FindIndex(sides(i).First()) - 1]; sides(i).Extent() == 1 && one == unknown && passing.Contains(sides.FindKey(i))) one = material;
   const auto in = [](BRepClass3d_SolidClassifier& solid, const gp_Pnt& point, const gp_Vec& way) {
     solid.Perform(point.Translated(way), Precision::Confusion());
     return solid.State() == TopAbs_IN;
   };
-  struct Sides {
-    std::optional<gp_Pnt> point;
-    bool above = false, below = false;
-  };
-  std::vector<Sides> asked; // what OCCT says of all areas that no neighbor explains: a plate can have a thousand pins
   const gp_Vec up = gp_Vec(plane.Axis().Direction()) * beside;
-  for (size_t next = 0; next < what.size();) {
-    bool more = false;
+  for (bool more = true; more;) {
+    more = false;
     for (int i = 1; i <= sides.Extent(); i++) {
       int& one = what[faces.FindIndex(sides(i).First()) - 1];
       int& other = what[faces.FindIndex(sides(i).Last()) - 1];
-      if (sides(i).Extent() != 2 || one == face || other == face || (one == unknown) == (other == unknown)) continue;
+      if (sides(i).Extent() != 2 || one == face || other == face || (one == unknown) == (other == unknown) || !passing.Contains(sides.FindKey(i))) continue;
       const int known = std::max(one, other);
       (one == unknown ? one : other) = known == air ? material : air, more = true;
     }
-    if (more) continue;
-    while (next < what.size() && what[next] != unknown) next++;
-    if (next == what.size()) break;
-    // Around it are only faces that lie in the plane.
-    if (asked.empty()) {
-      asked.resize(what.size());
-      std::vector<Sides*> open;
-      for (size_t i = next; i < what.size(); i++)
-        if (what[i] == unknown && (asked[i].point = middle(int(i)))) open.push_back(&asked[i]);
-      const int threads = std::min(int(open.size()), std::max(1, int(std::thread::hardware_concurrency())));
-      parallel_for(threads, threads, [&](int first) {
-        BRepClass3d_SolidClassifier solid(body); // cannot be shared
-        for (size_t i = first; i < open.size(); i += threads) open[i]->above = in(solid, *open[i]->point, up), open[i]->below = in(solid, *open[i]->point, -up);
-      });
+  }
+  // OCCT is asked about each of the others, and nothing follows from its answers, so that a wrong one stays alone. A plate
+  // can have a thousand pins.
+  std::vector<std::pair<size_t, gp_Pnt>> open;
+  for (size_t i = 0; i < what.size(); i++)
+    if (what[i] == unknown) {
+      const auto point = middle(int(i));
+      if (!point) throw std::runtime_error("an area of this cut could not be worked out");
+      open.push_back({i, *point});
     }
-    const auto& point = asked[next].point;
-    if (!point) throw std::runtime_error("an area of this cut could not be worked out");
-    std::optional<bool> above = asked[next].above, below = asked[next].below;
-    // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
-    if (above != below) above = inside({point->Translated(up)}, body, faces_of(body)), below = inside({point->Translated(-up)}, body, faces_of(body));
+  const int threads = std::min(int(open.size()), std::max(1, int(std::thread::hardware_concurrency())));
+  parallel_for(threads, threads, [&](int first) {
+    BRepClass3d_SolidClassifier solid(body); // cannot be shared
+    for (size_t i = first; i < open.size(); i += threads)
+      if (const bool above = in(solid, open[i].second, up); above == in(solid, open[i].second, -up)) what[open[i].first] = above ? material : air;
+  });
+  // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
+  for (const auto& [i, point] : open) {
+    if (what[i] != unknown) continue;
+    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
     if (!above || !below) throw std::runtime_error("an area of this cut could not be worked out");
-    what[next] = *above && *below ? material : air;
+    what[i] = *above && *below ? material : air;
   }
   Cut found;
-  BRepClass3d_SolidClassifier solid(body);
+  std::optional<BRepClass3d_SolidClassifier> solid;
   for (int i = 0; i < faces.Extent(); i++)
     if (what[i] == material) found.faces.push_back(TopoDS::Face(faces(i + 1)));
   for (const TopoDS_Shape& line : lines) {
@@ -172,7 +194,8 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, const std::vector<Topo
       gp_Vec along;
       curve.D1((curve.FirstParameter() + curve.LastParameter()) / 2, point, along);
       const gp_Vec across = along.Crossed(up).Magnitude() > 0 ? along.Crossed(up).Normalized() * beside : gp_Vec();
-      borders = in(solid, point, across) != in(solid, point, -across);
+      if (!solid) solid.emplace(body);
+      borders = in(*solid, point, across) != in(*solid, point, -across);
     } else
       for (const TopoDS_Shape& area : sides(at)) borders += what[faces.FindIndex(area) - 1] == material;
     if (borders == 1) found.lines.Add(line);
@@ -180,18 +203,19 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, const std::vector<Topo
   return found;
 }
 
-Cut cut(const TopoDS_Shape& body, gp_Pln plane) {
+Cut cut(const TopoDS_Shape& body, Plane plane) {
   for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next())
     if (triangles_only(TopoDS::Face(it.Current()))) throw std::runtime_error("this body has faces that are only triangles"); // Open CASCADE would crash
-  const std::vector<TopoDS_Face> flush = level(body, plane);
-  BRepAlgoAPI_Section section(body, plane, false);
+  const std::vector<TopoDS_Face> flush = level(body, plane.at, plane.beside);
+  BRepAlgoAPI_Section section(body, plane.at, false);
   section.Approximation(true);
   section.SetRunParallel(true);
   section.Build();
   if (!section.IsDone()) throw std::runtime_error("the outline of this cut could not be worked out");
   Cut found;
   TopExp::MapShapes(section.Shape(), TopAbs_EDGE, found.lines);
-  attempt([&] { found = filled(body, plane, flush, found.lines); }); // or else the lines are still worth something
+  // Or else the lines are still worth something.
+  attempt([&] { found = filled(body, plane.at, std::max(1e-4, 10 * plane.beside), flush, found.lines, passing(section, plane.at.Axis().Direction())); });
   return found;
 }
 
@@ -514,9 +538,9 @@ void outlines(const std::filesystem::path& exact, const std::vector<std::wstring
         BRepBndLib::Add(it.Current(), face, false);
         if (!face.IsOpen()) box.Add(face);
       }
-      const gp_Pln plane = plane_of(cuts[i].c_str() + at + 1);
+      const Plane plane = plane_of(cuts[i].c_str() + at + 1);
       const Cut found = cut(bodies[body], plane);
-      outline = pack(int(i), found.lines, found.faces, plane, std::max(std::sqrt(box.SquareExtent()) * 0.0002, 1e-6), Stage::fine);
+      outline = pack(int(i), found.lines, found.faces, plane.at, std::max(std::sqrt(box.SquareExtent()) * 0.0002, 1e-6), Stage::fine);
     });
     send(Record::body, good ? outline : pack(int(i), {}, {}, {}, 1, Stage::preview));
   }

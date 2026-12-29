@@ -41,9 +41,8 @@ fn through(g: &Geometry, instance: &Instance, body: u32, section: &Section, mesh
     let at = |i: u32| instance.world.transform_point3(g.origin() + wide(g.positions()[i as usize]));
     let normal = section.normal();
     let (low, high) = g.positions().iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(wide(*p)), h.max(wide(*p))));
-    // What is nearer to the plane than this lies in it. The points are only good to seven digits.
     let size = low.distance(high) * scale(&instance.world);
-    let slack = 1e-6 * size;
+    let slack = section.beside;
     let beyond = |side: f64| g.indices().iter().any(|&i| section.above(at(i)) * side > slack);
     if !beyond(1.) || !beyond(-1.) {
         return None;
@@ -191,6 +190,7 @@ pub fn report(exact: &dyn Fn() -> Result<(Kernel, PathBuf), String>, model: &Mod
     if let Some(b) = body {
         shot::check(model, scene, Id::Body(b))?;
     }
+    let section = &scene.level(*section);
     let bodies = (0..).zip(&scene.instances).filter(|(b, _)| body.is_none_or(|only| only == *b));
     let mut cuts: Vec<Cut> = bodies.filter_map(|(b, i)| through(scene.geometry(b)?, i, b, section, model.structure.mesh)).collect();
     if cuts.is_empty() {

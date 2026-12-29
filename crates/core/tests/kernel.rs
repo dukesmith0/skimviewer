@@ -313,6 +313,7 @@ fn outlines(folder: &Path) {
     // As the app does it: each placed body is cut in its own coordinates.
     let cut = |model: &Model, section: Section| {
         let mut scene = Scene::of(model);
+        let section = scene.level(section);
         let planes: Vec<Section> = scene.instances.iter().map(|i| section.seen_from(&i.world)).collect();
         let cuts: Vec<_> = scene.instances.iter().zip(&planes).map(|(i, plane)| (i.body, *plane)).collect();
         load::outlines(&kernel, model.exact.as_ref().unwrap(), &cuts, &mut |found| {
@@ -396,9 +397,10 @@ fn outlines(folder: &Path) {
     }
     // One body with all that can happen at z = 10: 30 x 30 mm go on, with a hole whose top touches the plane along a line.
     // On one side a step ends there, with an oval pin of 6 x 3 mm on it, and on the other side something hangs over.
-    let level = open_with(&kernel, &cache, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/level_with_the_plane.step"), false, &mut |_| true).unwrap();
+    let own = |name: &str| open_with(&kernel, &cache, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name), false, &mut |_| true).unwrap();
+    let level = own("level_with_the_plane.step");
     // OCCT sees that a face lies in the plane up to 1e-7 mm.
-    for (side, beside) in [1., -1.].into_iter().flat_map(|side| [0., 1e-7, -1e-7, 1e-6, -1e-6, 1e-5, -1e-5].map(|beside| (side, beside))) {
+    for (side, beside) in [1., -1.].into_iter().flat_map(|side| [0., 1e-7, -1e-7, 1e-6, -1e-6].map(|beside| (side, beside))) {
         let section = Section::new([0., 0., side], (10. + beside) * side).unwrap();
         let scene = cut(&level, section);
         let found: f64 = areas(&level, &scene, 0).iter().map(|a| a.0).sum();
@@ -407,6 +409,55 @@ fn outlines(folder: &Path) {
         assert!((lines - 120. - 29.0653).abs() < 0.01, "{side} {beside}: {lines}"); // the oval by its series
         let facts = report(&level, &section).unwrap();
         assert!((facts["area"].as_f64().unwrap() - 900. - 18. * pi).abs() < 0.6 && (facts["length"].as_f64().unwrap() - 149.0653).abs() < 0.3, "{side} {beside}: {facts}");
+    }
+
+    // What is truly beside the plane does not lie in it: the step goes on, or what hangs over, with a slit where the hole is open.
+    for (side, (beside, want)) in [1., -1.].into_iter().flat_map(|side| [(1e-5, 1200. + 18. * pi), (-1e-5, 1500. - 50. * 2. * 8e-5_f64.sqrt())].map(|case| (side, case))) {
+        let found: f64 = areas(&level, &cut(&level, Section::new([0., 0., side], (10. + beside) * side).unwrap()), 0).iter().map(|a| a.0).sum();
+        assert!((found - want).abs() < 0.01, "{side} {beside}: {found} instead of {want}");
+    }
+
+    // Where a round face only touches the plane, material is on both sides of the line, or on none. b1 is 60 x 60 mm with two
+    // slots of 10 x 40 and two pipes between them, whose tops touch z = 10. b2 is a plate with its top there and a boss of
+    // 10 x 10, and the bottom of a hole through the boss touches it.
+    let touching = own("touching_the_plane.step");
+    let turn = DAffine3::from_rotation_translation(glam::DQuat::from_rotation_y(0.5) * glam::DQuat::from_rotation_x(0.8), dvec3(7., -3., 40.));
+    for (side, world) in [1., -1.].into_iter().flat_map(|side| [(side, DAffine3::IDENTITY), (side, turn)]) {
+        let mut turned = touching.clone();
+        turned.structure.nodes = common::nodes(&[world; 2]);
+        turned.structure.nodes[1].body = 1;
+        let section = Section::at(world.transform_vector3(DVec3::Z * side), world.transform_point3(DVec3::Z * 10.)).unwrap();
+        let scene = cut(&turned, section);
+        for (body, area, length) in [(0, 2800., 440.), (1, 100., 40.)] {
+            let found: f64 = areas(&turned, &scene, body).iter().map(|a| a.0).sum();
+            let lines: f64 = edges(&scene, body).iter().map(|e| measure::one(&turned, &scene, *e).unwrap()[0].amount).sum();
+            assert!((found - area).abs() < 1e-3 && (lines - length).abs() < 1e-3, "b{} from {side}: {found} and {lines}", body + 1);
+        }
+    }
+    let ring = open("torus.step");
+    for side in [1., -1.] {
+        let scene = cut(&ring, Section::new([0., 0., side], 5. * side).unwrap());
+        assert_eq!((edges(&scene, 0).len(), scene.outline[&0].1.faces().len()), (0, 0), "a ring that lies on the plane");
+    }
+
+    // A plate of 12 x 12 mm with a pin of radius 1, and 100 times as large: whether its top lies in the plane is the same for the
+    // command, the picture and the kernel. In the plane and above it only the pin is cut, and below it the whole plate.
+    let pin = own("plate_with_a_pin.step");
+    for (size, (side, turn)) in [1., 100.].into_iter().flat_map(|size| [(1., DAffine3::IDENTITY), (-1., DAffine3::IDENTITY), (1., turn)].map(|t| (size, t))) {
+        let mut pin = pin.clone();
+        let world = turn * DAffine3::from_scale(dvec3(size, size, -size)); // mirrored
+        pin.structure.nodes = common::nodes(&[world]);
+        let beside = Scene::of(&pin).beside();
+        assert!((1e-7..1e-6).contains(&(beside / size / 8.5)), "{beside}"); // from corner to corner it is 17.4 mm
+        for (away, area) in [(-3., 144.), (-0.4, pi), (0., pi), (0.4, pi), (3., pi)] {
+            let top = Section::at(world.transform_vector3(DVec3::Z * side), world.transform_point3(DVec3::Z * (1.190625 + away * beside / size))).unwrap();
+            let kernel: f64 = areas(&pin, &cut(&pin, top), 0).iter().map(|a| a.0).sum();
+            let command = report(&pin, &top).unwrap()["area"].as_f64().unwrap();
+            let picture = common::cut_areas(&pin, top)[0];
+            for (what, found, within) in [("kernel", kernel, 1e-6), ("command", command, 1e-6), ("picture", picture, 0.02)] {
+                assert!((found / size / size / area - 1.).abs() < within, "{what}, {size} times, {away} from {side}: {found}");
+            }
+        }
     }
 
     // Radius 5, from z = 0 to 20: a circle, an ellipse, and a rectangle.

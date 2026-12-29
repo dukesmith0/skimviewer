@@ -52,7 +52,7 @@
     <SetProperty Action="TickCommand" Id="COMMAND" Value="command" After="AppSearch" Sequence="first"
       Condition="NOT Installed AND NOT OPTIONS AND (NOT WIX_UPGRADE_DETECTED OR NOW_PATH ~&gt;&lt; &quot;\Programs\SkimViewer;&quot; OR NOW_PATH ~&gt;&gt; &quot;\Programs\SkimViewer&quot;)" />
     <Property Id="NOW_DESKTOP"><RegistrySearch Root="HKCU" Key="Software\SkimViewer setup" Name="Desktop" Type="raw" /></Property>
-    <SetProperty Action="TickDesktop" Id="DESKTOP" Value="1" After="AppSearch" Sequence="first" Condition="NOT Installed AND NOW_DESKTOP" />
+    <SetProperty Action="TickDesktop" Id="DESKTOP" Value="1" After="AppSearch" Sequence="first" Condition="NOT Installed AND NOT OPTIONS AND NOW_DESKTOP" />
 
     <!-- skimviewer.exe tells Windows about itself, as with the other installer, and as Preferences does. -->
     <CustomAction Id="Register" FileRef="App" ExeCommand="--register [OPTIONS] [STEP] [STP] [STL] [THUMBNAILS] [COMMAND]" Execute="deferred" Return="ignore" />

@@ -91,7 +91,7 @@ std::vector<TopoDS_Face> level(const TopoDS_Shape& body, gp_Pln& plane, double b
   return found;
 }
 
-// The lines where a face runs through the plane, so that material and air take turns there. Not those where a round
+// The lines where a face runs through the plane, so that material and air surely take turns there. Not those where a round
 // face only touches it, and not the edges of the body: there, both faces can be on the same side.
 ShapeMap passing(BRepAlgoAPI_Section& section, const gp_Dir& up) {
   ShapeMap found;
@@ -159,34 +159,11 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
       (one == unknown ? one : other) = known == air ? material : air, more = true;
     }
   }
-  // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
-  const auto look = [&](const gp_Pnt& point) -> int {
-    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
-    return !above || !below ? unknown : *above && *below ? material : air;
-  };
-  // Two faces can share a line, such as those of a bore that touches the outside from within, and then air borders on air. Its
-  // other lines contradict that. So look at the areas beside a line that does not fit. Their neighbors follow from them, and are
-  // looked at themselves if that does not fit either.
-  enum { untouched, followed, seen, unclear };
-  std::vector<int> how(what.size(), untouched);
-  for (bool more = true; more;) {
-    more = false;
-    for (int i = 1; i <= sides.Extent(); i++) {
-      const int one = faces.FindIndex(sides(i).First()) - 1, other = faces.FindIndex(sides(i).Last()) - 1;
-      if (what[one] == face || what[one] == unknown || what[one] != (one == other ? int(air) : what[other]) || !passing.Contains(sides.FindKey(i))) continue;
-      if (std::min(how[one], how[other]) == untouched && std::max(how[one], how[other]) == seen) {
-        const int next = how[one] == seen ? other : one;
-        what[next] = what[next] == air ? material : air, how[next] = followed, more = true;
-        continue;
-      }
-      for (const int area : {one, other}) {
-        if (how[area] >= seen) continue;
-        const auto point = middle(area);
-        const int is = point ? look(*point) : unknown;
-        if (is != unknown) what[area] = is;
-        how[area] = is == unknown ? unclear : seen, more = true;
-      }
-    }
+  // Two faces of a body can touch, such as those of a hollow and of the outside, and then air borders on air. OCCT does not see
+  // that. So where lines contradict each other, no area can be trusted.
+  for (int i = 1; i <= sides.Extent(); i++) {
+    const int one = what[faces.FindIndex(sides(i).First()) - 1], other = sides(i).Extent() == 1 ? int(air) : what[faces.FindIndex(sides(i).Last()) - 1];
+    if ((one == air || one == material) && one == other && passing.Contains(sides.FindKey(i))) throw std::runtime_error("the lines of this cut contradict each other");
   }
   // OCCT is asked about each of the others, and nothing follows from its answers, so that a wrong one stays alone. A plate
   // can have a thousand pins.
@@ -203,8 +180,13 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
     for (size_t i = first; i < open.size(); i += threads)
       if (const bool above = in(solid, open[i].second, up); above == in(solid, open[i].second, -up)) what[open[i].first] = above ? material : air;
   });
-  for (const auto& [i, point] : open)
-    if (what[i] == unknown && (what[i] = look(point)) == unknown) throw std::runtime_error("an area of this cut could not be worked out");
+  // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
+  for (const auto& [i, point] : open) {
+    if (what[i] != unknown) continue;
+    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
+    if (!above || !below) throw std::runtime_error("an area of this cut could not be worked out");
+    what[i] = *above && *below ? material : air;
+  }
   Cut found;
   std::optional<BRepClass3d_SolidClassifier> solid;
   for (int i = 0; i < faces.Extent(); i++)
@@ -386,6 +368,7 @@ bool closed(const TopoDS_Shape& body) {
 // one inside: no face is between a point and the closest place to it, so the faces look at it there, or away from it.
 // `faces` are those of the solid.
 std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape& solid, const TopoDS_Shape& faces) {
+  if (solid.ShapeType() != TopAbs_SOLID) return false;
   Bnd_Box box;
   BRepBndLib::Add(faces, box, false);
   if (box.IsOut(points[0])) return false;
@@ -538,10 +521,7 @@ std::string distance(const std::filesystem::path& exact, const std::wstring& fir
       }
       return points;
     };
-    const auto within = [&](const gp_Pnt& first, const TopoDS_Shape& it, const TopoDS_Shape& other, const TopoDS_Shape& faces) {
-      return other.ShapeType() == TopAbs_SOLID ? inside(some(first, it), other, faces) : std::optional(false); // nothing is in a shell
-    };
-    const std::optional<bool> a_in_b = within(p, a, b, faces_b), b_in_a = within(q, b, a, faces_a);
+    const std::optional<bool> a_in_b = inside(some(p, a), b, faces_b), b_in_a = inside(some(q, b), a, faces_a);
     if (a_in_b.value_or(false)) value = 0, q = p;
     else if (b_in_a.value_or(false)) value = 0, p = q;
     else sure &= a_in_b.has_value() && b_in_a.has_value();

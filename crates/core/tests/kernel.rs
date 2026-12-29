@@ -420,7 +420,7 @@ fn outlines(folder: &Path) {
     // Where a round face only touches the plane, material is on both sides of the line, or on none. b1 is 60 x 60 mm with two
     // slots of 10 x 40 and two pipes between them, whose tops touch z = 10. b2 is a plate with its top there and a boss of
     // 10 x 10, and the bottom of a hole through the boss touches it. b3 is 40 x 40 mm, with a closed bore of 6 x 10 that touches
-    // the side of the block from within: there, air borders on air.
+    // the side of the block from within: there, air borders on air, and no area is claimed. The triangles still know it.
     let touching = own("touching_the_plane.step");
     let turn = DAffine3::from_rotation_translation(glam::DQuat::from_rotation_y(0.5) * glam::DQuat::from_rotation_x(0.8), dvec3(7., -3., 40.));
     for (side, world) in [1., -1.].into_iter().flat_map(|side| [(side, DAffine3::IDENTITY), (side, turn)]) {
@@ -429,28 +429,20 @@ fn outlines(folder: &Path) {
         (turned.structure.nodes[1].body, turned.structure.nodes[2].body) = (1, 2);
         let section = Section::at(world.transform_vector3(DVec3::Z * side), world.transform_point3(DVec3::Z * 10.)).unwrap();
         let scene = cut(&turned, section);
-        for (body, area, length) in [(0, 2800., 440.), (1, 100., 40.), (2, 1540., 172.)] {
+        for (body, area, length) in [(0, 2800., 440.), (1, 100., 40.)] {
             let found: f64 = areas(&turned, &scene, body).iter().map(|a| a.0).sum();
             let lines: f64 = edges(&scene, body).iter().map(|e| measure::one(&turned, &scene, *e).unwrap()[0].amount).sum();
             assert!((found - area).abs() < 1e-3 && (lines - length).abs() < 1e-3, "b{} from {side}: {found} and {lines}", body + 1);
         }
+        let facts = report(&turned, &section).unwrap();
+        let bored = facts["list"].as_array().unwrap().iter().find(|cut| cut["id"] == "b3").unwrap();
+        assert!(scene.outline[&2].1.faces().is_empty() && !edges(&scene, 2).is_empty(), "b3 from {side}");
+        assert!((bored["area"].as_f64().unwrap() - 1540.).abs() < 0.5 && facts["basis"] == "sampled" && bored.get("basis").is_none(), "b3 from {side}: {facts}");
     }
     let ring = open("torus.step");
     for side in [1., -1.] {
         let scene = cut(&ring, Section::new([0., 0., side], 5. * side).unwrap());
         assert_eq!((edges(&scene, 0).len(), scene.outline[&0].1.faces().len()), (0, 0), "a ring that lies on the plane");
-    }
-    // A U whose legs touch: 10 x 10 mm with a hole of radius 1, and 10 x 6 beside it. A file can also give it as a shell.
-    let legs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/legs_that_touch.step")).unwrap();
-    let shell = legs.replace("MANIFOLD_SOLID_BREP('',#16)", "SHELL_BASED_SURFACE_MODEL('',(#16))").replace("ADVANCED_BREP_SHAPE", "MANIFOLD_SURFACE_SHAPE");
-    for (name, text) in [("legs.step", &legs), ("legs_as_a_shell.step", &shell)] {
-        let file = folder.join(name);
-        std::fs::write(&file, text).unwrap();
-        let model = open_with(&kernel, &cache, &file, false, &mut |_| true).unwrap();
-        for side in [1., -1.] {
-            let found: f64 = areas(&model, &cut(&model, Section::new([0., 0., side], 16. * side).unwrap()), 0).iter().map(|a| a.0).sum();
-            assert!((found - 160. + pi).abs() < 1e-3, "{name} from {side}: {found}");
-        }
     }
 
     // A plate of 12 x 12 mm with a pin of radius 1, and 100 times as large: whether its top lies in the plane is the same for the

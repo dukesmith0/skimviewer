@@ -61,7 +61,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/answers.py NEW.exe [OLD.exe]` | Length and time of the MCP server's answers to 15 fixed requests | 30 s |
 | `python benchmarks/viewers.py OUT_FOLDER RUNS NAME=PROGRAM... -- FILE...` | Our app alone or with other viewers: window, finished picture, memory, processor time. Opens windows, and nobody may touch the PC | 3 to 6 minutes a file |
-| `python benchmarks/learn.py EXE OUT.json`, then `python benchmarks/charts.py viewers` or `ai` | Tokens of whole files, and the graphs of both READMEs from saved results | seconds |
+| `python benchmarks/learn.py EXE OUT.json`, then `python benchmarks/charts.py viewers` or `ai` | Tokens of whole files, and graphs from saved results: `viewers` for this README, `ai` for the one of `skimviewer-ai` | seconds |
 | `python benchmarks/cache_size.py [FILE...]` | How large the cache gets. Needs 2.5 GB on the disk for a moment | 1 to 2 minutes |
 | `python benchmarks/stl_time.py [RUNS] [NAME...]` | Start to first picture and memory for STL files, from the folder in `SKIMVIEW_STL`. `stress` makes one with 9.5 million triangles and deletes it | 1 minute |
 

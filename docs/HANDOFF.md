@@ -8,13 +8,14 @@
 |---|---|
 | Released | v0.1.1, on 2026-12-26 |
 | On `main` | 0.1.2, not released |
-| In work | `fields`, in both repositories: shorter answers and better texts for assistants. Built, not merged before step 1 |
+| In work | `fields` of `skimviewer-ai` (its pull request 4): the texts and the test for the shorter answers of 0.1.2. Merged after the release |
 
 ## Next action
 
-1. The AI test, version 2 of its questions, on the owner's plan, who allowed 200 sessions in all: 56 to see which of four changes to the texts for AI help, then 140 for the numbers that get published. Then merge `fields`
-2. **The speed of all that 0.1.2 changes, against 0.1.1,** in one quiet run with nothing beside it (O): distances, reading a STEP file, sections (also of a large STL), `diff`, features, search and settings in the app. Then `just bench` and the table against other programs. If something is more than 10 % slower, the owner decides before the release
-3. The owner types `/release`
+1. The owner looks at the new pictures and accepts them (`just accept`), and tries the changes in the app
+2. The owner decides whether `diff` may be slower ("0.1.2 against 0.1.1" in `BENCHMARKS.md`), and whether "the first to fix" below is fixed before the release
+3. The table of other viewers once more, with the screen on and nobody at the PC, 25 minutes. The old one still holds, because 0.1.2 opens files as fast as 0.1.1
+4. The owner types `/release`. Then `fields` of `skimviewer-ai` is merged
 
 ## For the next list
 
@@ -45,8 +46,9 @@ Found on the way, not approved yet.
 - `--fields id,mass_kg` leaves out why a body has no mass
 - A list that was cut short does not always say how to get the rest. `at` does not say how many places it left out
 - `--json` leaves DEL and U+0080 to U+009F as they are. Text turns `_` into a space
-- `charts.py ai` would mix results of two versions of the questions
-- Seen in the AI test. `diff` shows a moved hole only as face numbers, so 3 of 4 AIs missed it. `inspect` does not say that a picture would help, and none of 4 AIs saw that three nameless bodies are a hinge. Calls that often fail: a unit for a STEP file, `check` without a limit, `measure` of "whole"
+- `charts.py ai` would mix results of two versions of the questions. `viewers.py` does not notice a locked screen (`LEARNINGS.md`)
+- **Seen in the AI test, and the first to fix:** `diff` shows a moved hole only as face numbers, and `find` 3 of its 6 places without saying so, also with a higher `limit`. In 6 of 9 sessions the AI then confirmed that nothing had moved, and in none of 5 without SkimViewer
+- Seen there too. For two groups of four holes and a size in inches, the AI took the wrong group in 8 of 9 sessions. `inspect` does not say that a picture would help, and nobody saw that three nameless bodies are a hinge. Calls that often fail: a unit for a STEP file, `check` without a limit, `measure` of "whole"
 
 **App and installer**
 - The search does not find an accent that is stored as a character of its own
@@ -56,7 +58,7 @@ Found on the way, not approved yet.
 
 ## Needed from the owner
 
-Step 3. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
+Steps 1, 2 and 4. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
 
 ## Not tested
 

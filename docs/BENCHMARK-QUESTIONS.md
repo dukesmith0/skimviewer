@@ -1,12 +1,12 @@
 # The questions of the AI benchmark
 
-**Here:** the questions of the AI test, word for word, with the right answers and how we know them. **Version 2 has 14 questions and has not been run yet. All published numbers are of version 1, the ten at the end.** Results of the two cannot be compared.
-**Not here:** how the AI did ([BENCHMARKS.md](BENCHMARKS.md#answers-for-an-ai-alone-with-a-picture-with-skimviewer)).
+**Here:** the questions of the AI test, word for word, with the right answers and how we know them. **Version 2 has 14 questions, version 1 is the ten at the end.** Results of the two cannot be compared.
+**Not here:** how the AI did ([BENCHMARKS.md](BENCHMARKS.md#answers-for-an-ai-alone-and-with-skimviewer)).
 **Rules:** the same words as in [`tests/questions.py`](https://github.com/dukesmith0/skimviewer-ai/blob/main/tests/questions.py) of `skimviewer-ai`, which asks them in a random order. No answer comes from SkimViewer.
 
 ## Version 2
 
-**Where they come from:** an AI that was asked for what people really ask in workshops and forums wrote them. It had seen the names of SkimViewer's tools, but chose without trying them. Questions 4 and 5 are the maintainer's choice. Questions 13 and 14 SkimViewer could not answer when they were written. Because of 14 it now lists the notes of a drawing. Tolerances, as in 13, it still does not read. So the results are also given without question 14. Which of our texts for an AI help was tried with 56 sessions on these same questions, before the first run that is published. That favors SkimViewer a little. Question 11 is only yes or no, so a guess is right half the time.
+**Where they come from:** an AI that was asked for what people really ask in workshops and forums wrote them. It had seen the names of SkimViewer's tools, but chose without trying them. Questions 4 and 5 are the maintainer's choice. Questions 13 and 14 SkimViewer could not answer when they were written. Because of 14 it now lists the notes of a drawing. Tolerances, as in 13, it still does not read. So the results are also given without question 14. Which of our texts for an AI help was tried with 56 sessions on these same questions, before the first run that is published. That favors SkimViewer a little. The answers are in [`assets/answers.json`](https://github.com/dukesmith0/skimviewer-ai/blob/main/assets/answers.json) of `skimviewer-ai`. Question 11 is only yes or no, so a guess is right half the time.
 
 | | Level | Question | File | Right answer | How we know |
 |---|---|---|---|---|---|
@@ -46,4 +46,4 @@
 | 9 | Which flatness tolerance does this file state for datum feature A? | <img src="questions/nist_ctc_01_asme1_ap242-e1.png" width="160" alt="NIST test part with a hexagon boss, nist_ctc_01_asme1_ap242-e1.stp"><br><sub><code>nist_ctc_01_asme1_ap242-e1.stp</code></sub> | **0.2 mm** | It is written in the text of the file |
 | 10 | How many parts are in this assembly, and what is the volume of the largest one? | <img src="questions/bodies_1000_unique.png" width="160" alt="Rows of small cubes, bodies_1000_unique.step"><br><sub><code>bodies_1000_unique.step</code></sub> | **1,000 parts. The largest has 3,321.16 mm³** | We made the file: the largest is a cube of 14.99 mm with a hole of 2 mm through it |
 
-The 150 answers that the AI gave to these ten are in [`assets/answers.json`](https://github.com/dukesmith0/skimviewer-ai/blob/main/assets/answers.json) of `skimviewer-ai`.
+The 150 answers that the AI gave to these ten are in [`assets/answers-1.json`](https://github.com/dukesmith0/skimviewer-ai/blob/main/assets/answers-1.json) of `skimviewer-ai`.

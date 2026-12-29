@@ -45,6 +45,8 @@
 - **A DLL that Windows has loaded cannot be deleted or replaced, but it can be renamed.** cargo stops with "access denied". Move the old one aside, or run `target\release\skimviewer.exe --register` and wait
 - **Nothing says which way up a bitmap from `IShellItemImageFactory` is stored.** `GetObject` gives a positive height for both. `GetDIBits` with a negative height always gives it from the top down
 - **On Windows 11 a folder that a script opens can become a tab in the window that somebody is using,** with the handle of that window. Do not photograph or steer Explorer that way
+- **A pipe does not say whether anybody read what was sent.** `FlushFileBuffers` also succeeds when the other end is gone, and what was read can still be dropped by a window that closes. Only an answer counts, sent after the work is done (`handover.rs`)
+- **Windows lets everybody at the computer connect to a named pipe,** also to one that they may not write to, and then nobody else gets in. Give it rules of its own
 - **WinHTTP has a time limit for each step and none for everything together** (60 s to connect, for each address). `skimview-update.exe` ends itself after 10 s
 
 ## Installers and updates

@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use ui::Ask;
@@ -49,12 +50,16 @@ use winit::window::{CustomCursor, Icon, Theme, Window, WindowId};
 /// From other threads.
 type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
 
+/// Files, and whom to tell that they are open. Whoever brought them waits for that, and opens them in a window of its own if
+/// this is dropped.
+type Handed = (Vec<PathBuf>, Sender<()>);
+
 enum Happened {
     /// `App::receive` has something to do.
     Arrived,
     Chosen(Vec<PathBuf>),
     /// Somebody has started the app again, for these files.
-    Handed(Vec<PathBuf>),
+    Handed(Handed),
     /// Where to export to, and what that makes. Taken before the question, because another file may arrive meanwhile.
     Target(PathBuf, Make),
     /// A question without an answer.
@@ -71,8 +76,9 @@ struct Main {
     open: Option<Open>,
     /// The dialog is there.
     choosing: bool,
-    /// To open with the next picture. Files that are dropped together, or opened together in Explorer, come one by one.
+    /// To open with the next picture. Files that are dropped together come one by one.
     files: Vec<PathBuf>,
+    handed: Option<Handed>,
     /// Before this there is no other picture, because of the limit in the settings.
     next: Option<Instant>,
     /// From then on it takes no more files from others.
@@ -148,7 +154,10 @@ fn main() {
     let window = proxy.clone();
     let closing = Arc::new(AtomicBool::new(false));
     if let Some(pipe) = pipe {
-        handover::listen(pipe, closing.clone(), move |files| _ = window.send_event(Happened::Handed(files)));
+        handover::listen(pipe, closing.clone(), move |files| {
+            let (opened, answer) = channel();
+            window.send_event(Happened::Handed((files, opened))).is_ok() && answer.recv().is_ok()
+        });
     }
     if updated.is_some() || settings.reopen.is_some() {
         // Without a kernel, what the update has put aside may be all that is left of the old version.
@@ -159,7 +168,7 @@ fn main() {
         }
     }
     app.open(files);
-    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), next: None, closing };
+    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), handed: None, next: None, closing };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -360,6 +369,21 @@ impl Main {
         });
     }
 
+    /// Opens what somebody has handed over, and says so. Windows asks for a picture only when no other message is left, so a
+    /// click on X from before the files came has been seen. What egui has not seen yet comes first as well: it could close the
+    /// window, or the tab on the screen.
+    fn take(&mut self, events: &ActiveEventLoop) {
+        let seen = self.open.as_ref().is_some_and(|open| open.input.egui_input().events.is_empty());
+        let Some((files, opened)) = self.handed.take_if(|_| seen && !events.exiting()) else { return };
+        self.app.settings.library = false; // files are only handed over with tabs, so another window has switched to them
+        self.app.open(files);
+        let _ = opened.send(());
+        // More may follow at once, and a picture for each of 100 files would hold up the others.
+        let now = Instant::now();
+        self.next = self.next.filter(|next| *next > now).or(Some(now + Duration::from_millis(10)));
+        self.redraw();
+    }
+
     fn redraw(&self) {
         if let Some(open) = &self.open {
             open.window.request_redraw();
@@ -427,18 +451,18 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
+        if let Happened::Handed(handed) = event {
+            self.handed = Some(handed);
+            if let Some(open) = &self.open {
+                open.window.set_minimized(false);
+                open.window.focus_window();
+            }
+            return self.redraw(); // and there they are opened
+        }
         self.next = None; // what has arrived is shown at once
-        self.choosing &= matches!(event, Happened::Arrived | Happened::Handed(_));
+        self.choosing &= matches!(event, Happened::Arrived);
         match event {
             Happened::Chosen(files) => self.files.extend(files),
-            Happened::Handed(files) => {
-                self.files.extend(files);
-                self.app.settings.library = false; // files are only handed over with tabs, so another window has switched to them
-                if let Some(open) = &self.open {
-                    open.window.set_minimized(false);
-                    open.window.focus_window();
-                }
-            }
             Happened::Target(path, make) => self.app.save(path, make),
             _ => {}
         }
@@ -453,11 +477,13 @@ impl ApplicationHandler<Happened> for Main {
         match &event {
             WindowEvent::CloseRequested => return events.exit(),
             WindowEvent::RedrawRequested => {
+                self.take(events);
                 // A mouse can ask a thousand times a second. It is all seen in the next picture.
                 if let Some(next) = self.next.filter(|next| Instant::now() < *next) {
                     return events.set_control_flow(ControlFlow::WaitUntil(next));
                 }
-                return self.frame(events);
+                self.frame(events);
+                return self.take(events);
             }
             // While its border is dragged, Windows leaves no time for waiting.
             WindowEvent::Resized(_) => self.next = None,
@@ -477,6 +503,7 @@ impl ApplicationHandler<Happened> for Main {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.closing.store(true, Ordering::Relaxed);
+        self.handed = None;
         self.app.finish_saving();
         let Some(open) = &self.open else { return };
         let settings = &mut self.app.settings;

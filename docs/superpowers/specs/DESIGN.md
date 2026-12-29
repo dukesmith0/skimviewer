@@ -593,7 +593,8 @@ What is not said above.
 |---|---|
 | One file is read at a time: the one on the screen, then the others, as long as the tabs together have less than 256 MB of geometry | The next file is ready, and 100 large files do not fill the memory |
 | Tabs in the background keep up to 512 MB of geometry. Beyond that, those not looked at for longest are read again on return. Their place on the graphics card is given back at once | A file from the cache is there at once. Camera, section and hidden bodies stay anyway |
-| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can write to it |
+| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can use it |
+| It ends only when that window has opened them. While the window is busy it waits, without a limit, and if the window closes it opens one itself | A file is never lost |
 | Only parallel projection | Straight views and sizes can be compared. Common in CAD |
 | A size box shows only sizes that can be seen in the view | From the front, the depth has no length |
 | Labels that do not fit are left out and counted | An AI would read the wrong one |

@@ -17,7 +17,7 @@ mod window;
 use app::App;
 use egui::ViewportId;
 use registration::{Registration, Switches};
-use settings::Settings;
+use settings::{Saved, Settings};
 use skimview_core::PRODUCT;
 use skimview_core::load::Kernel;
 use skimview_core::model::Id;
@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use ui::Ask;
@@ -49,12 +50,16 @@ use winit::window::{CustomCursor, Icon, Theme, Window, WindowId};
 /// From other threads.
 type Make = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
 
+/// Files, and whom to tell that they are open. Whoever brought them waits for that, and opens them in a window of its own if
+/// this is dropped.
+type Handed = (Vec<PathBuf>, Sender<()>);
+
 enum Happened {
     /// `App::receive` has something to do.
     Arrived,
     Chosen(Vec<PathBuf>),
     /// Somebody has started the app again, for these files.
-    Handed(Vec<PathBuf>),
+    Handed(Handed),
     /// Where to export to, and what that makes. Taken before the question, because another file may arrive meanwhile.
     Target(PathBuf, Make),
     /// A question without an answer.
@@ -63,16 +68,16 @@ enum Happened {
 
 struct Main {
     app: App,
-    /// As they were when this window opened.
-    settings: Settings,
+    saved: Saved,
     proxy: EventLoopProxy<Happened>,
     /// Started before the window, because it takes as long.
     renderer: Option<JoinHandle<windows::core::Result<Renderer>>>,
     open: Option<Open>,
     /// The dialog is there.
     choosing: bool,
-    /// To open with the next picture. Files that are dropped together, or opened together in Explorer, come one by one.
+    /// To open with the next picture. Files that are dropped together come one by one.
     files: Vec<PathBuf>,
+    handed: Option<Handed>,
     /// Before this there is no other picture, because of the limit in the settings.
     next: Option<Instant>,
     /// From then on it takes no more files from others.
@@ -148,7 +153,10 @@ fn main() {
     let window = proxy.clone();
     let closing = Arc::new(AtomicBool::new(false));
     if let Some(pipe) = pipe {
-        handover::listen(pipe, closing.clone(), move |files| _ = window.send_event(Happened::Handed(files)));
+        handover::listen(pipe, closing.clone(), move |files| {
+            let (opened, answer) = channel();
+            window.send_event(Happened::Handed((files, opened))).is_ok() && answer.recv().is_ok()
+        });
     }
     if updated.is_some() || settings.reopen.is_some() {
         // Without a kernel, what the update has put aside may be all that is left of the old version.
@@ -159,7 +167,7 @@ fn main() {
         }
     }
     app.open(files);
-    let mut main = Main { app, settings, proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), next: None, closing };
+    let mut main = Main { app, saved: Saved::new(settings), proxy, renderer: Some(renderer), open: None, choosing: false, files: Vec::new(), handed: None, next: None, closing };
     events.run_app(&mut main).unwrap_or_else(|e| fail(e));
 }
 
@@ -224,7 +232,6 @@ impl Main {
         open.letters(app);
         let mut screen = open.screen.take().expect("put back below");
         let input = open.input.take_egui_input(&open.window);
-        let mut changed = app.document.as_ref().is_some_and(|d| d.scene.changed());
         let mut ask = None;
         let ctx = open.input.egui_ctx().clone();
         let output = ctx.run_ui(input, |ui| ask = ui::show(ui, app, &mut screen.renderer).or(ask));
@@ -248,8 +255,7 @@ impl Main {
         let mut drawn = Ok(());
         let picture = match &mut app.document {
             Some(document) if !document.too_large => {
-                changed |= document.scene.changed() || open.drawn != Some(view);
-                if changed {
+                if document.scene.changed() || open.drawn != Some(view) {
                     drawn = screen.renderer.draw(&mut document.scene, &view).map(drop);
                     document.too_large = drawn.is_err();
                 }
@@ -294,18 +300,19 @@ impl Main {
             Some(what) => self.choose_target(what),
             None => {}
         }
-        self.remember();
         if good && self.app.loading.is_none() {
             self.app.look_at_start();
         }
     }
 
-    /// What the next start of the app and other windows have to know at once.
-    fn remember(&mut self) {
-        let (before, now) = (&mut self.settings, &self.app.settings);
-        if (before.library, before.check_for_updates, &before.reopen) != (now.library, now.check_for_updates, &now.reopen) {
-            now.save(before);
-            (before.library, before.check_for_updates, before.reopen) = (now.library, now.check_for_updates, now.reopen.clone());
+    /// Where the window is. Minimized, it keeps what it was before.
+    fn note_place(&mut self) {
+        let Some(open) = self.open.as_ref().filter(|open| open.window.is_minimized() != Some(true)) else { return };
+        let settings = &mut self.app.settings;
+        settings.maximized = open.window.is_maximized();
+        if let (false, Ok(at)) = (settings.maximized, open.window.outer_position()) {
+            let size = open.window.inner_size();
+            settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
         }
     }
 
@@ -341,9 +348,15 @@ impl Main {
 
     fn choose_target(&mut self, what: Ask) {
         let (Some(open), Some(document), false) = (&self.open, &self.app.document, self.choosing) else { return };
+        self.app.left_out = 0;
         let (ending, part, make): (_, _, Make) = if let Ask::ExportStl(body) = what {
+            let (bodies, left_out) = match document.to_export(body) {
+                Ok(chosen) => chosen,
+                Err(problem) => return self.app.error = Some(problem),
+            };
+            self.app.left_out = left_out;
             let model = document.model.clone(); // shares its triangles
-            (stl::EXTENSION, body.map_or(String::new(), |b| format!(" {}", Id::Body(b))), Box::new(move || stl::write(&model, body)))
+            (stl::EXTENSION, body.map_or(String::new(), |b| format!(" {}", Id::Body(b))), Box::new(move || stl::write(&model, &bodies)))
         } else {
             match open.screen.as_ref().expect("only away during a picture").renderer.image() {
                 Ok(image) => ("png", String::new(), Box::new(move || png(&image).map_err(|e| e.to_string()))),
@@ -360,6 +373,21 @@ impl Main {
                 None => Happened::Nowhere,
             })
         });
+    }
+
+    /// Opens what somebody has handed over, and says so. Windows asks for a picture only when no other message is left, so a
+    /// click on X from before the files came has been seen. What egui has not seen yet comes first as well: it could close the
+    /// window, or the tab on the screen.
+    fn take(&mut self, events: &ActiveEventLoop) {
+        let seen = self.open.as_ref().is_some_and(|open| open.input.egui_input().events.is_empty());
+        let Some((files, opened)) = self.handed.take_if(|_| seen && !events.exiting()) else { return };
+        self.app.settings.library = false; // files are only handed over with tabs, so another window has switched to them
+        self.app.open(files);
+        let _ = opened.send(());
+        // More may follow at once, and a picture for each of 100 files would hold up the others.
+        let now = Instant::now();
+        self.next = self.next.filter(|next| *next > now).or(Some(now + Duration::from_millis(10)));
+        self.redraw();
     }
 
     fn redraw(&self) {
@@ -404,7 +432,7 @@ impl Open {
         let wide = |text: &str| text.chars().any(|c| c >= '\u{2e80}');
         let paths = app.settings.recent.iter().chain(app.tabs.iter().map(|t| &t.path));
         let in_file = app.document.iter().flat_map(|d| app::texts(&d.model.structure));
-        if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) {
+        if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) || wide(&app.search) {
             self.wide_fonts = true;
             if let Ok(fonts) = ui::fonts(true) {
                 self.input.egui_ctx().set_fonts(fonts);
@@ -429,18 +457,18 @@ impl ApplicationHandler<Happened> for Main {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Happened) {
+        if let Happened::Handed(handed) = event {
+            self.handed = Some(handed);
+            if let Some(open) = &self.open {
+                open.window.set_minimized(false);
+                open.window.focus_window();
+            }
+            return self.redraw(); // and there they are opened
+        }
         self.next = None; // what has arrived is shown at once
-        self.choosing &= matches!(event, Happened::Arrived | Happened::Handed(_));
+        self.choosing &= matches!(event, Happened::Arrived);
         match event {
             Happened::Chosen(files) => self.files.extend(files),
-            Happened::Handed(files) => {
-                self.files.extend(files);
-                self.app.settings.library = false; // files are only handed over with tabs, so another window has switched to them
-                if let Some(open) = &self.open {
-                    open.window.set_minimized(false);
-                    open.window.focus_window();
-                }
-            }
             Happened::Target(path, make) => self.app.save(path, make),
             _ => {}
         }
@@ -453,13 +481,19 @@ impl ApplicationHandler<Happened> for Main {
             self.app.look_for_changes();
         }
         match &event {
+            WindowEvent::Focused(false) => {
+                self.note_place();
+                self.saved.save_changes(&mut self.app.settings);
+            }
             WindowEvent::CloseRequested => return events.exit(),
             WindowEvent::RedrawRequested => {
+                self.take(events);
                 // A mouse can ask a thousand times a second. It is all seen in the next picture.
                 if let Some(next) = self.next.filter(|next| Instant::now() < *next) {
                     return events.set_control_flow(ControlFlow::WaitUntil(next));
                 }
-                return self.frame(events);
+                self.frame(events);
+                return self.take(events);
             }
             // While its border is dragged, Windows leaves no time for waiting.
             WindowEvent::Resized(_) => self.next = None,
@@ -472,22 +506,29 @@ impl ApplicationHandler<Happened> for Main {
             WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true) if open.dark.is_some() => open.title_bar(),
             _ => {}
         }
+        let Some(open) = &mut self.open else { return };
         if open.input.on_window_event(&open.window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
             open.window.request_redraw();
         }
     }
 
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.note_place();
+        self.saved.look(&mut self.app.settings, Instant::now());
+        // A picture that is wanted later is asked for again by the one that comes with this.
+        if let Some(due) = self.saved.due.filter(|due| !matches!(events.control_flow(), ControlFlow::WaitUntil(at) if at <= *due)) {
+            events.set_control_flow(ControlFlow::WaitUntil(due));
+        }
+    }
+
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.closing.store(true, Ordering::Relaxed);
+        self.handed = None;
         self.app.finish_saving();
-        let Some(open) = &self.open else { return };
-        let settings = &mut self.app.settings;
-        settings.maximized = open.window.is_maximized();
-        if let (false, Ok(at)) = (settings.maximized || open.window.is_minimized() == Some(true), open.window.outer_position()) {
-            let size = open.window.inner_size();
-            settings.window = Some([at.x, at.y, size.width as i32, size.height as i32]);
+        if self.open.is_some() {
+            self.note_place();
+            self.saved.save(&mut self.app.settings);
         }
-        settings.save(&self.settings);
     }
 }
 

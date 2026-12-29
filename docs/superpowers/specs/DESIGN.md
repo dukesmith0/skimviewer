@@ -14,6 +14,11 @@ A very fast, very simple STEP and STL viewer for Windows. One engine, three fron
 
 All analysis is ordinary geometry code, with no language models and no trained models.
 
+**The two goals (O):**
+
+- **SkimViewer:** a solid, free and open-source app for quick, efficient viewing of 3D object files, with some tools built in. Very production ready and accurate
+- **`skimviewer-ai`:** a token-efficient, fast and high-quality way for an AI to understand supported 3D geometry (what the object is), to measure it, and to read the metadata of the files. The comparison, in speed, tokens and quality, is an AI that is just handed a STEP file, without any tool for 3D geometry
+
 Open source under MIT (O). The owner does not review C++, so prefer designs where the compiler, the tests or process isolation catch mistakes.
 
 ### Packaging (O)
@@ -26,7 +31,7 @@ Open source under MIT (O). The owner does not review C++, so prefer designs wher
 - **The installer never mentions AI.** The command `skimview` is a ticked checkbox, because it harms nobody who does not use it
 - **The MCP plugin and the skill do not need each other,** and people take one. Both need SkimViewer. They are offered as equals, the MCP server first. The MCP server reads only allowed folders, the command whatever the shell can
 - **A repository of their own,** so that the skill can be corrected without a release of the app
-- **The MCP server stays inside `skimview`:** one kernel, one cache, the same answers as the CLI
+- **The MCP server is inside `skimview`** until it moves (section 11): one kernel, one cache, the same answers as the CLI
 - **No separate repository or installer for core, CLI or MCP server.** Each would need the same large kernel, and two versions on one PC would convert and cache every model twice
 
 **Names:** the product is SkimViewer, the repository `skimviewer`, the command `skimview`. Keep the name in one constant and one build variable.
@@ -231,6 +236,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 
 **Left sidebar, collapsible:** file, metadata and body tree scroll together. The selection is below them, always in view, up to 45 % of the window. Facts are tables with every other row shaded.
 - Tree: show, hide, isolate, select, expand all, collapse all. A double-click zooms in
+- With more than 10 bodies, a search field above the tree leaves only the names with that text, whatever the letter case, and what is above and below them. Groups are open meanwhile, and folded as before once the field is empty. Esc empties it before it does anything else
 - Long names and values scroll sideways in their place, with Shift + wheel or the bar below. What is cut off with "…" shows in full under the mouse
 - A click on a row selects its value, `Ctrl+C` copies it, dragging selects a part
 - File: name, size, STEP version (AP203, AP214, AP242), schema, author, organisation, source system, date, native units. If stated: security classification, approval, revision, design date, modeling accuracy. Security and approval also for single parts
@@ -241,7 +247,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 **Bottom bar:** pointer with a menu (Select, drag to rotate; Pan, Shift + drag; Zoom to box), Measure, and an in/mm switch that updates every number at once.
 - All tools are line icons in one style and the text's color: a pointer, a hand, a dashed box, a ruler. The button shows the active tool, and name and key appear under the mouse. Views, Section and Display match: a cube, a cube with a cut, an eye
 
-**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
+**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. Settings, recent files and place are saved 2 s after the last change, when the window loses the focus, and when it closes. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
 **Views:** Home (`4`), Fit (`F`), a clickable cube with faces, edges and corners, "Keep cube". Shift + arrows go to the cube's next view: from the front, right shows the edge between front and right, and up from there the corner with the top.
 
@@ -379,7 +385,7 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group.
-- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties, notes. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted
+- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties, notes. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted. Texts in the answers are cut after 200 letters. In `--expand metadata` and `--expand file` a value is cut after 2,000, and the list of metadata ends before the entry with which it would have more than 20,000 letters
 - **Notes are shown word for word and never interpreted** (O). A note is a property that the file calls "semantic text", the standard name, or a `TEXT_LITERAL` of older files. Properties of a face with another name are not notes, and neither are the checksums ("validation property"), which repeat the same texts. The summary counts the notes, and without a material it says that a note may name one
 
 **Volume, surface area and center of mass** are part of `inspect`, for the file and each body.
@@ -447,7 +453,6 @@ One page with choices, a progress bar, the end. The README lists the options and
 - **For many PCs:** the README has the commands. What is not named is off. Without a list, the presets count
 - **Portable:** the same switches under Preferences. They only show what points to this very folder. After it was moved they are off, and one click registers the new place
 - **Licenses:** OCCT is LGPL-2.1, as separate DLLs beside the kernel program. `THIRD_PARTY_NOTICES.txt` has every license and says where the source is
-- **Later (O):** winget, and a signature through SignPath Foundation's free program for open source, whose certificate names SignPath as the publisher
 
 ### How a version is made (O)
 
@@ -476,13 +481,19 @@ For `.stl`, `.step` and `.stp` (O). Reference: [Papa's Best STL Thumbnails](http
 
 Nothing here is started before the owner says so. The order is not fixed (O).
 
-- **After 0.1.1** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice
-- **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository. This replaces "The MCP server stays inside `skimview`" in section 1. Still open is how: who builds and installs it, how it keeps a model in memory between two questions, how it gives the same answers as the CLI, with which it now shares `desk.rs` and `request.rs`, and where the guard for allowed folders goes. `skimview mcp` stays until the plugins no longer use it
+- **Damaged files** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice. In a first look, 45 of 700, 88 of 500, 35 of 500 and 60 of 377 damaged variants of small files crashed the kernel, which the app survived and reported
+- **Signing and winget** (O): Windows warns everybody who installs. SignPath Foundation signs open source programs for free, and its certificate names SignPath as the publisher. The owner has to apply
+- **Measure again** (O), because the published timings most likely come from a slow power mode ("How it is measured" in `BENCHMARKS.md`). First `viewers.py` and `bench.py` ask Windows for the mode (`PowerGetEffectiveOverlayScheme` in `powrprof.dll`) and write it into the result, in 10 to 20 lines. Then `viewers.py` with its five files, with nobody at the PC, `just bench`, `stl_time.py`, `answers.py` and the timings inside the app
+- **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository
+  - **How (O):** a thin connector there holds the protocol, the tools' texts and the instructions. The engine, the open model and the folder guard stay in `skimview`, behind a neutral mode such as `skimview serve --allow FOLDER`, which speaks lines of JSON and says nothing about AI. The descriptions of the fields come from `request.rs`, so that they cannot drift apart
+  - **Cost,** measured with a relay in PowerShell: the start takes 229 ms instead of 10, each question 0.5 to 1 ms more, and the answers are equal
+  - **Not chosen:** a program of its own, because it is a second download of about 6 MB that has to match the installed kernel, or every model is converted and kept twice. Starting `skimview` for each question, because that takes 13 to 23 ms instead of 0.6 to 3, a picture 101 ms instead of 4.6, and every command would need the folder guard
+  - **Still open:** a PowerShell script, which some companies forbid, or a small program, which needs builds and releases
+  - `skimview mcp` stays until no plugin uses it any more
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
-- **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
-- **`.obj` and `.3mf` files**
-- **PMI:** tolerances and datums, in app, CLI and MCP, and notes in the app. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
+- **`.obj` and `.3mf` files** (O). They fit the goal of viewing 3D object files
+- **PMI** (O): tolerances and datums, in app, CLI and MCP, and notes in the app. The largest gain for assistants, because all that they got wrong with SkimViewer in the AI test was a tolerance. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
 
 **Change metadata** in app, CLI and MCP. It can never change the shape:
 
@@ -595,7 +606,8 @@ What is not said above.
 |---|---|
 | One file is read at a time: the one on the screen, then the others, as long as the tabs together have less than 256 MB of geometry | The next file is ready, and 100 large files do not fill the memory |
 | Tabs in the background keep up to 512 MB of geometry. Beyond that, those not looked at for longest are read again on return. Their place on the graphics card is given back at once | A file from the cache is there at once. Camera, section and hidden bodies stay anyway |
-| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can write to it |
+| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can use it |
+| It ends only when that window has opened them. While the window is busy it waits, without a limit, and if the window closes it opens one itself | A file is never lost |
 | Only parallel projection | Straight views and sizes can be compared. Common in CAD |
 | A size box shows only sizes that can be seen in the view | From the front, the depth has no length |
 | Labels that do not fit are left out and counted | An AI would read the wrong one |
@@ -613,6 +625,7 @@ What is not said above.
 | In the app, a selected face or body is only tinted, a little darker than what is under the mouse (O) | For people who cannot tell the colors apart, the tree and the table say what is selected |
 | In pictures of CLI and MCP, what is highlighted gets thicker lines around it, at most 500 | Whoever gets only the picture must not depend on color. The graphics card looks for each line |
 | Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved elsewhere has to come back first. Nothing runs while idle, and a slow network drive stops nothing |
+| Everything is saved soon after a change, not only at the end. Of what another window has saved, only what was changed here is replaced | Windows can shut down without the app hearing of it (winit 0.30) |
 | Reference pictures of the tests keep a white background | They were compared with other programs' pictures |
 | Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of text and buttons. It is not remembered | egui brings it along, and it helps whoever finds 13 point text too small |
 | No support for screen readers (O) | It would take another library (`accesskit_winit`). Names and roles are there already |
@@ -668,7 +681,8 @@ What is not said above.
 | Decision | Why |
 |---|---|
 | Export writes mm, or the file's own numbers for an STL without a unit. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
-| An assistant gets at most 100 entries of a list. The command line has no such limit | Long answers cost tokens. A script may want everything |
+| Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
+| An assistant gets at most 100 entries of a list. The command line has no such limit. For both, a list of metadata ends before 20,000 letters and says where to go on | Long answers cost tokens. A script may want everything, but a note can be as long as a book |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
 | Curved faces that no rule fits are listed as "unknown" with the reason, also a boss, a pin or the outside of a pipe | Never a guess |
 | A `check` of the whole file never passes if a part is missing from it, and says which | The volume of the rest once passed |

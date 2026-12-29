@@ -316,6 +316,8 @@ struct Prepared {
     /// Around every visible instance: its middle and radius.
     balls: Vec<Option<(DVec3, f64)>>,
     cuts: Option<Cuts>,
+    /// Whether a picture shows this. It is also made when somebody only asks what is under the mouse.
+    drawn: bool,
 }
 
 /// From corner to corner of a body as it is placed. An STL file in meters is enlarged 1000 times.
@@ -424,7 +426,7 @@ impl Scene {
 
     /// Since the last picture. The exact lines of a cut arrive later than the cut.
     pub fn changed(&self) -> bool {
-        self.prepared.as_ref().is_none_or(|p| p.cuts.as_ref().is_some_and(|cuts| cuts.traced() != self.outline.len()))
+        self.prepared.as_ref().is_none_or(|p| !p.drawn || p.cuts.as_ref().is_some_and(|cuts| cuts.traced() != self.outline.len()))
     }
 
     pub fn show(&self) -> &Show {
@@ -544,7 +546,7 @@ impl Scene {
         }
     }
 
-    fn visible(&self) -> impl Iterator<Item = u32> {
+    pub fn visible(&self) -> impl Iterator<Item = u32> {
         (0..self.instances.len() as u32).filter(|&i| !self.show.hidden[i as usize])
     }
 
@@ -979,6 +981,7 @@ impl Renderer {
             center,
             balls,
             cuts: None,
+            drawn: false,
         });
         Ok(())
     }
@@ -1236,6 +1239,7 @@ impl Renderer {
             c.OMSetRenderTargets(None, None);
             c.ResolveSubresource(&targets.resolved, 0, &targets.color.texture, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
         }
+        scene.prepared.as_mut().expect("prepared above").drawn = true;
         Ok(targets.resolved.clone())
     }
 

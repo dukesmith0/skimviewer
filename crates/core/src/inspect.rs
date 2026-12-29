@@ -5,7 +5,7 @@ use crate::mass::{self, Mass, Solid};
 use crate::measure::{Basis, scale};
 use crate::model::{FACE_KINDS, Geometry, Id, Model, Structure};
 use crate::render::Scene;
-use crate::reply::{cut, ranges, rounded, short, shorten};
+use crate::reply::{LONGEST_METADATA, cut, ranges, rounded, short, shorten, shorten_to};
 use crate::shot::color;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -95,7 +95,11 @@ pub fn group(model: &Model, scene: &Scene, matter: &Matter, name: &str, range: R
         "features" => return features(model, scene, matter, None, None, range),
         "radii" if !model.structure.mesh => some(&radii(scene), range, Value::clone),
         "radii" => return Err(crate::stl::NO_FACES.into()),
-        "file" => json!({ "file": header(model) }),
+        "file" => {
+            let mut facts = json!({ "file": header(model) });
+            shorten_to(&mut facts, ROUGH, LONGEST_METADATA);
+            return Ok(facts);
+        }
         "metadata" => return Ok(metadata(model, scene, range)),
         _ => return Err(format!("There is no group {name}. Use {}", GROUPS.join(", "))),
     };
@@ -118,12 +122,13 @@ fn header(model: &Model) -> Value {
 /// Everything the file says in words, in its own words: first about the whole file, then about its parts. What is the same
 /// for several parts is there once.
 fn metadata(model: &Model, scene: &Scene, range: Range<usize>) -> Value {
-    const LONGEST: usize = 2000; // letters
+    // Of the list, as JSON. One entry is always less, so that one always comes.
+    const MOST: usize = 20_000;
     let Structure { file, bodies, .. } = &model.structure;
     let mut rows: Vec<(&str, &str, String, BTreeSet<u32>)> = Vec::new();
     let mut place = HashMap::new();
     let mut say = |of, name, value: &str, about: &[u32]| {
-        let value = cut(value.trim(), LONGEST);
+        let value = cut(value.trim(), LONGEST_METADATA);
         if !value.is_empty() {
             let at = *place.entry((of, name, value.clone(), about.is_empty())).or_insert(rows.len());
             if at == rows.len() {
@@ -159,6 +164,11 @@ fn metadata(model: &Model, scene: &Scene, range: Range<usize>) -> Value {
             false => ranges(&placed.map(|(id, _)| id).collect::<Vec<_>>()),
         };
         json!({ "of": of, "name": cut(name, NAME), "value": value })
+    });
+    let mut letters = 0;
+    let list = list.take_while(|entry| {
+        letters += entry.to_string().chars().count();
+        letters <= MOST
     });
     json!({ "count": rows.len(), "list": list.collect::<Vec<_>>() })
 }

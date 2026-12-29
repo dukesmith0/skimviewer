@@ -74,7 +74,7 @@ const KEYBOARD: [(&str, &str); 15] = [
     ("Ctrl+Plus, Ctrl+Minus", "Larger and smaller text and buttons"),
     ("Ctrl+0", "Normal size of text and buttons"),
     ("F1", "This list"),
-    ("Esc", "Put the tool away, or close the tab, and the window after the last one"),
+    ("Esc", "Empty the search, leave the tool, close the tab, then the window"),
 ];
 
 fn mouse(middle_rotates: bool) -> [(&'static str, &'static str); 9] {

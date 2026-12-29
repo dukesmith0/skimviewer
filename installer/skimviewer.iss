@@ -60,8 +60,7 @@ Name: command; Description: "The command skimview for terminals and scripts"; Gr
 Name: desktop; Description: "Shortcut on the desktop"; GroupDescription: "Also:"; Flags: unchecked
 
 [InstallDelete]
-; What an older version had and this one does not. Never the first time: with /DIR= the folder may belong to somebody else
-Type: filesandordirs; Name: "{app}\kernel"; Check: IsUpdate
+; Never the first time: with /DIR= the folder may belong to somebody else. What goes from the kernel is in CurStepChanged
 Type: files; Name: "{app}\skimview_thumbnail*.old"; Check: IsUpdate
 
 [Files]
@@ -228,7 +227,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Names: String;
-  All: TArrayOfString;
+  All, Dropped: TArrayOfString;
   I: Integer;
 begin
   if CurStep <> ssPostInstall then
@@ -238,6 +237,14 @@ begin
     if WizardIsTaskSelected(All[I]) then
       Names := Names + ' ' + All[I];
   Register(Names, 'You can switch them on or off in SkimViewer, under Preferences.');
+  { What an older version had in the folder kernel and this one does not. By name, because somebody else may have files there.
+    install_check.py finds a missing name, but only of the version that it updates from. }
+  Dropped := ['FreeImage.dll', 'Iex.dll', 'IlmThread.dll', 'Imath.dll', 'Lerc.dll', 'OpenEXR.dll', 'OpenEXRCore.dll', 'VCOMP140.DLL', 'brotlicommon.dll',
+    'brotlidec.dll', 'deflate.dll', 'freetype.dll', 'jpeg8.dll', 'lcms2.dll', 'liblzma.dll', 'libpng16.dll', 'libsharpyuv.dll', 'libwebp.dll',
+    'libwebpmux.dll', 'openjp2.dll', 'openjph.dll', 'raw.dll', 'tiff.dll', 'zlib.dll', 'zstd.dll'];
+  if Update then
+    for I := 0 to GetArrayLength(Dropped) - 1 do
+      DeleteFile(ExpandConstant('{app}\kernel\') + Dropped[I]);
   { An update that does not want it any more }
   if Update and not WizardIsTaskSelected('desktop') then
     DeleteFile(ExpandConstant('{autodesktop}\{#Name}.lnk'));

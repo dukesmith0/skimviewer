@@ -11,7 +11,7 @@ use crate::theme;
 use crate::update;
 use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, menu_style};
 use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
-use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Label, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rangef, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Slider, SliderClamping, Stroke, Ui, UiBuilder, vec2};
+use egui::{Align, Align2, Area, Button, CentralPanel, CollapsingHeader, ColorImage, ComboBox, CursorIcon, DragValue, FontId, Frame, Grid, Id as Key, Key as K, Label, LayerId, Layout, Margin, MenuBar, Modifiers, Order, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rangef, Rect, RectAlign, RichText, ScrollArea, Sense, SetOpenCommand, Shape, Slider, SliderClamping, Stroke, TextEdit, Ui, UiBuilder, vec2};
 use glam::{DQuat, DVec2, DVec3, Vec3};
 use skimview_core::PRODUCT;
 use skimview_core::annotate::box_lines;
@@ -136,6 +136,7 @@ fn keys(ui: &Ui, app: &mut App, renderer: &mut Renderer) -> Option<Ask> {
     // egui itself closes an open menu, and has already left the field or button that the keyboard was on.
     if !Popup::is_any_open(ctx) && !app.focused && pressed(Modifiers::NONE, K::Escape) {
         match app.tool {
+            _ if app.sidebar && app.document.as_ref().is_some_and(Document::searched) => app.search.clear(),
             Tool::Select if app.tabs.len() > 1 => app.close(app.tab),
             Tool::Select => return Some(Ask::Exit),
             _ => app.use_tool(Tool::Select),
@@ -350,7 +351,7 @@ fn copy_picture(ui: &Ui, app: &mut App, renderer: &mut Renderer) {
     match picture.and_then(|image| renderer.draw(scene, &view).map(|_| image)) {
         Ok(image) => {
             ui.ctx().copy_image(ColorImage::new([image.width as usize, image.height as usize], bytemuck::cast_slice(&image.rgba).to_vec()));
-            app.toast = Some((if background { "Copied view" } else { "Copied view (transparent)" }, ui.input(|i| i.time) + 1.5));
+            app.toast = Some((if background { "Copied view" } else { "Copied view (transparent)" }.into(), ui.input(|i| i.time) + 1.5));
         }
         Err(error) => app.error = Some(graphics(error)),
     }
@@ -361,7 +362,7 @@ fn toast(ui: &Ui, app: &mut App, rect: Rect, room: f32) {
     if let Some(text) = app.say.take() {
         app.toast = Some((text, ui.input(|i| i.time) + 5.));
     }
-    let Some((text, until)) = app.toast else { return };
+    let Some((text, until)) = &app.toast else { return };
     let left = until - ui.input(|i| i.time);
     let shown = left > 0. && Area::new(Key::unique("toast")).constrain_to(rect).anchor(Align2::RIGHT_BOTTOM, vec2(-10., -12. - room)).show(ui.ctx(), |ui| {
         let line = |ui: &mut Ui| {
@@ -1484,9 +1485,7 @@ fn table(ui: &mut Ui, salt: &str, facts: &[(&str, String)]) {
 }
 
 fn tree(ui: &mut Ui, app: &mut App) {
-    let Some(document) = &app.document else { return };
-    let rows = document.rows();
-    let show = document.scene.show();
+    let Some(document) = &mut app.document else { return };
     let (mut all, mut fold) = (false, None);
     ui.horizontal(|ui| {
         ui.label(format!("Bodies ({})", document.scene.instances.len()));
@@ -1498,9 +1497,27 @@ fn tree(ui: &mut Ui, app: &mut App) {
                     }
                 }
             }
-            all = show.hidden.contains(&true) && ui.small_button("Show all").clicked();
+            all = document.scene.show().hidden.contains(&true) && ui.small_button("Show all").clicked();
         });
     });
+    let many = document.scene.instances.len() > 10;
+    if many {
+        // Each tab has a field of its own, or Ctrl+Z would bring back the text of another one.
+        let id = Key::unique(("search", app.tabs.get(app.tab).map(|t| t.number)));
+        let field = ui.add(TextEdit::singleline(&mut app.search).id(id).hint_text("Search bodies").desired_width(f32::INFINITY).char_limit(1000));
+        // egui has already left the field.
+        if field.lost_focus() && ui.input(|i| i.key_pressed(K::Escape)) {
+            app.search.clear();
+        }
+        app.new_texts |= field.changed() && !app.search.is_ascii();
+    }
+    document.search(if many { &app.search } else { "" });
+    let document = &*document;
+    let rows = document.rows();
+    let show = document.scene.show();
+    if rows.is_empty() && document.searched() {
+        ui.weak("No body has this name");
+    }
     let mut chosen: Vec<bool> = vec![false; show.hidden.len()];
     app.selection.iter().for_each(|id| chosen[id.body() as usize] = true);
     let reveal = app.reveal.take();
@@ -1700,7 +1717,7 @@ mod tests {
     use crate::app::Document;
     use crate::update::{Notice, fetch, tests::stand_in};
     use skimview_core::update::{BLOCKED, IN_USE};
-    use crate::app::tests::{beside, no_updater, opened, opened_and_known, opened_mesh, opened_with_a_hole, unanswered};
+    use crate::app::tests::{beside, no_updater, opened, opened_and_known, opened_mesh, opened_tree, opened_with_a_hole, opening, unanswered, until};
     use crate::registration::{Switches, tests::Corner};
     use skimview_core::section::Look;
     use crate::window::Painter;
@@ -2362,6 +2379,102 @@ mod tests {
         me.choose("Expand all");
         assert_eq!(rows(&me), all);
         assert!(Person::new("block").find("Expand all").is_none(), "there is nothing to expand");
+    }
+
+    /// The names of the bodies and groups in the list, from top to bottom.
+    fn listed(me: &Person) -> Vec<String> {
+        let document = me.app.document.as_ref().unwrap();
+        let names = document.rows().into_iter().map(|node| one_line(name_of(&document.model.structure, node)));
+        names.filter(|name| me.find(name).is_some()).collect()
+    }
+
+    #[test]
+    fn bodies_are_searched_by_name() {
+        assert!(Person::at(opened_tree(10), (1000, 700), 1.).find("Search bodies").is_none(), "so few need no search");
+        let mut me = Person::at(opened_tree(11), (1000, 700), 1.);
+        me.app.document.as_mut().unwrap().fold_all(true);
+        me.sees(Vec::new());
+        assert_eq!(listed(&me), ["Machine", "Frame", "Wheels"]);
+        me.app.touched = false;
+        let (camera, display) = (me.app.camera, me.app.display);
+        me.choose("Search bodies");
+        me.key(K::Tab, Modifiers::NONE);
+        me.key(K::Tab, Modifiers::SHIFT);
+        for (key, text) in [(K::F, "\u{e4}"), (K::Num4, "r"), (K::M, "m"), (K::T, "E")] {
+            me.sees(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: if key == K::T { Modifiers::SHIFT } else { Modifiers::NONE } }, Event::Text(text.into())]);
+        }
+        // Already in the picture with the last letter, and nothing has to happen for it.
+        assert_eq!(listed(&me), ["Machine", "Frame", "\u{c4}rmel", "Hex BOLT", "Stra\u{df}e Links"]);
+        assert!(me.app.camera == camera && !me.app.touched && me.app.display == display && me.app.tool == Tool::Select, "a letter was a shortcut");
+
+        // A group does what its row says, with all that is in it.
+        me.choose("\u{c4}rmel");
+        assert_eq!(me.app.selection, [Id::Body(0), Id::Body(1)]);
+        // A click on the model selects also what the list leaves out, and nothing moves.
+        me.app.select(vec![Id::Body(5)]);
+        me.app.show_in_tree(Id::Body(5));
+        me.sees(Vec::new());
+        assert_eq!((listed(&me).len(), me.app.search.as_str()), (5, "\u{e4}rmE"));
+
+        // The keyboard is somewhere else now. Esc empties the field before it leaves the tool, and that before it closes the window.
+        me.app.use_tool(Tool::Measure);
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((me.app.search.as_str(), me.app.tool, me.asked), ("", Tool::Measure, None));
+        assert_eq!(listed(&me), ["Machine", "Frame", "Wheels"], "folded as before");
+        me.choose("Search bodies");
+        me.sees(vec![Event::Text("x7".into())]);
+        assert!(listed(&me).is_empty() && me.find("No body has this name").is_some(), "{:?}", me.seen);
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((me.app.search.as_str(), me.app.tool, me.asked), ("", Tool::Measure, None), "with the keyboard in the field");
+        assert_eq!(listed(&me), ["Machine", "Frame", "Wheels"]);
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!((me.app.tool, me.asked), (Tool::Select, None));
+        // What nobody can see is not in the way.
+        me.app.search = "x7".into();
+        me.sees(Vec::new());
+        me.app.sidebar = false;
+        me.sees(Vec::new());
+        me.key(K::Escape, Modifiers::NONE);
+        assert_eq!(me.asked, Some(Ask::Exit));
+    }
+
+    #[test]
+    fn typing_goes_on_while_the_file_arrives() {
+        let mut me = Person::at(opened_tree(11), (1000, 700), 1.);
+        let model = me.app.document.as_ref().unwrap().model.clone();
+        me.choose("Search bodies");
+        me.sees(vec![Event::Text("b".into())]);
+        // Somebody has saved the file again.
+        let file = opening(&mut me.app, "tree");
+        file.send(Ok(skimview_core::load::Event::Structure(model.structure.clone()))).unwrap();
+        until(&mut me.app, |a| !a.document.as_ref().unwrap().complete);
+        me.sees(vec![Event::Text("o".into())]);
+        assert_eq!(listed(&me).len(), 4);
+        file.send(Ok(skimview_core::load::Event::Body(model.geometry[0].clone().unwrap()))).unwrap();
+        until(&mut me.app, |a| a.document.as_ref().unwrap().finished() == 1);
+        me.sees(vec![Event::Text("l".into())]);
+        file.send(Err(Ok(model))).unwrap();
+        until(&mut me.app, |a| a.loading.is_none());
+        me.sees(vec![Event::Text("t".into())]);
+        assert_eq!((me.app.search.as_str(), listed(&me).len()), ("bolt", 4));
+        assert!(me.ctx.egui_wants_keyboard_input());
+    }
+
+    #[test]
+    fn each_tab_has_a_search_of_its_own() {
+        let mut me = Person::at(opened_tree(11), (1000, 700), 1.);
+        me.choose("Search bodies");
+        me.sees(vec![Event::Text("bolt".into())]);
+        beside(&mut me.app, "block");
+        me.sees(Vec::new());
+        assert!(me.find("Search bodies").is_none() && me.app.search.is_empty());
+        // The keyboard was in a field that is not there any more.
+        me.app.touched = true;
+        me.key(K::F, Modifiers::NONE);
+        assert!(!me.app.touched, "the key was lost");
+        me.app.go(0);
+        me.sees(Vec::new());
+        assert_eq!((me.app.search.as_str(), listed(&me).len()), ("bolt", 4));
     }
 
     #[test]
@@ -3704,6 +3817,18 @@ mod tests {
             instance.color = color;
         }
         me.photo("parts");
+        for (scale, size) in [(1., (1000, 700)), (2., (2000, 1400))] {
+            let mut me = person(opened_tree(30), size, scale);
+            me.photo(&format!("search-empty-{scale}"));
+            me.choose("Search bodies");
+            for (name, text) in [("found", "bolt"), ("nothing", "s")] {
+                me.sees(vec![Event::Text(text.into())]);
+                me.photo(&format!("search-{name}-{scale}"));
+            }
+            me.key(K::Escape, Modifiers::NONE);
+            me.drag(pos2(270., 400.), pos2(180., 400.), PointerButton::Primary);
+            me.photo(&format!("search-narrow-{scale}"));
+        }
     }
 
     #[test]

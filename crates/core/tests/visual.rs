@@ -131,6 +131,11 @@ fn asking_for_something_that_is_not_there_says_what_is() {
     assert!(fail(Shot { hide: vec![Id::Face(1, 0)], ..shot("iso") }).contains("use b2 instead"));
     assert!(fail(Shot { hide: (0..6).map(Id::Body).collect(), ..shot("iso") }).contains("nothing to draw"));
     assert!(fail(Shot { width: 100_000, ..shot("iso") }).contains("16 to 8192"));
+    // The range is that of the body that is left, and it says so. b1 is 60 wide.
+    let boxes = common::model("nested_boxes");
+    let one = Shot { isolate: vec![Id::Body(2)], section: Some(Section::new([0., 0., 1.], -100.).unwrap()), ..shot("iso") };
+    let error = take(&mut renderer, &boxes, &mut Scene::of(&boxes), &one).err().unwrap();
+    assert!(error.contains("what is shown goes from -10 to 10 mm"), "{error}");
 }
 
 #[test]
@@ -169,6 +174,28 @@ fn a_mirrored_part_is_lit_like_any_other() {
     let (a, _) = picture_of(&placed("block", &[DAffine3::IDENTITY]), &shot("iso"));
     let (b, _) = picture_of(&placed("block", &[mirrored]), &shot("iso"));
     assert!(difference(&a, &b) < 0.1, "{}", difference(&a, &b));
+}
+
+#[test]
+fn asking_what_is_under_the_mouse_is_not_a_picture() {
+    let model = model("nested_assembly_colors");
+    let (mut scene, view) = (Scene::of(&model), view("iso", &model));
+    let mut renderer = Renderer::new(true).unwrap();
+    renderer.draw(&mut scene, &view).unwrap();
+    assert!(!scene.changed());
+
+    let mut hidden = scene.show().clone();
+    hidden.hidden[0] = true;
+    scene.set_show(hidden);
+    renderer.ids(&mut scene, &view).unwrap();
+    assert!(scene.changed(), "what is shown");
+    renderer.draw(&mut scene, &view).unwrap();
+    assert!(!scene.changed());
+
+    // As after the graphics driver was restarted.
+    let mut other = Renderer::new(true).unwrap();
+    other.ids(&mut scene, &view).unwrap();
+    assert!(scene.changed(), "another device");
 }
 
 #[test]

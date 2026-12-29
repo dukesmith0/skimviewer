@@ -204,6 +204,7 @@ fn mistakes_are_explained_and_do_not_end_the_conversation() {
         assert!(error.contains(message), "{arguments}: {error}");
     }
     assert!(session.error("inspect", json!({"file": "block.skim", "expand": "bodies", "from": 7})).contains("only 1"));
+    assert!(session.error("find", json!({"file": "block.skim", "radius": 0})).contains("above 0"));
     assert!(session.error("inspect", json!({"file": "block.skim", "expand": "holes"})).contains("parts, bodies"));
     // Wrong names and types, and things that are not even JSON.
     for (tool, arguments) in [("render", json!({"file": "block.skim", "viev": "top"})), ("render", json!({"file": 3})), ("render", json!({})), ("explode", json!({}))] {
@@ -246,6 +247,39 @@ fn a_cancelled_model_does_not_hold_up_the_next_one() {
     assert_eq!(session.facts("inspect", json!({"file": "block.step"}))["bodies"], 1);
     assert!(began.elapsed() < Duration::from_millis(1800), "the next answer took {:?}", began.elapsed()); // all of it takes over 3 s
     session.end();
+}
+
+/// Metadata is what was asked for, so it comes in full. But not without end.
+#[test]
+fn metadata_comes_in_full() {
+    let folder = std::env::temp_dir().join(format!("skimview-metadata-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut model = skimview_core::load::open(&fixtures().join("block.skim"), false, &mut |_| true).unwrap();
+    // 37 letters stand around each value here, such as {"name":"p00","of":"file","value":""}. So 20 entries are 20,000.
+    let stated = |i: usize| skimview_core::model::Stated { of: String::new(), name: format!("p{i:02}"), value: "ö".repeat(963), bodies: Vec::new() };
+    model.structure.file = skimview_core::model::FileInfo { stated: (0..50).map(stated).collect(), ..Default::default() };
+    model.structure.bodies[0] = skimview_core::model::Part { properties: vec![("note".into(), "ö".repeat(300))], ..Default::default() };
+    let cache = skimview_core::cache::Cache::new(folder.clone(), u64::MAX);
+    cache.store("many", &model).unwrap();
+    (model.structure.file.stated, model.structure.file.description) = (vec![stated(0)], "ö".repeat(1500));
+    model.structure.file.stated[0].value = "ö".repeat(3000);
+    cache.store("long", &model).unwrap();
+    let mut session = Session::start(&folder);
+    let mut ask = |file: &str, expand: &str, from: usize| session.facts("inspect", json!({"file": file, "expand": expand, "from": from, "limit": 100}));
+
+    let (whole, cut) = ("ö".repeat(1500), format!("{}…", "ö".repeat(2000)));
+    assert_eq!(ask("long.skim", "file", 1)["file"]["description"], whole);
+    let all = ask("long.skim", "metadata", 1);
+    assert_eq!((&all["list"][0]["value"], &all["list"][1]["value"]), (&json!(whole), &json!(cut)));
+    assert_eq!(ask("long.skim", "parts", 1)["list"][0]["properties"]["note"], format!("{}…", "ö".repeat(200)));
+
+    // 50 of the file and one of the body, which is short.
+    let first = ask("many.skim", "metadata", 1);
+    assert_eq!((first["list"].as_array().unwrap().len(), &first["count"], &first["omitted"]), (20, &json!(51), &json!({"count": 31, "next_from": 21})));
+    let last = ask("many.skim", "metadata", 41);
+    assert_eq!((last["list"].as_array().unwrap().len(), &last["list"][0]["name"], &last["omitted"]), (11, &json!("p40"), &Value::Null));
+    session.end();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Whoever made the file can write anything into it.

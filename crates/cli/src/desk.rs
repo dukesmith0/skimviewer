@@ -2,7 +2,7 @@
 //! both call these, so that they give the same answers.
 
 use crate::folders::Folders;
-use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, Render, hex};
+use crate::request::{self, Check, Diff, FOUR, Find, Inspect, Measure, NO_DIRECTION, NO_RADIUS, Render, hex};
 use serde_json::{Value, json};
 use skimview_core::camera::{Camera, VIEWS};
 use skimview_core::check::{self, Limit};
@@ -14,7 +14,7 @@ use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{BACKGROUND, Image, Renderer, Scene, Style};
-use skimview_core::reply::{ranges, several, shorten};
+use skimview_core::reply::{LONGEST_METADATA, ranges, several, shorten, shorten_to};
 use skimview_core::section::{Section, closed};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::{cut, inspect, load, stl};
@@ -90,6 +90,10 @@ impl Open {
     /// Adds what every answer has to say.
     fn reply(&self, mut facts: Value) -> Value {
         shorten(&mut facts, FINE);
+        self.stamp(facts)
+    }
+
+    fn stamp(&self, mut facts: Value) -> Value {
         (facts["schema"], facts["hash"], facts["units"]) = (shot::SCHEMA.into(), self.hash.as_str().into(), self.model.structure.units().into());
         let failed = shot::failed_faces(&self.model, &self.scene);
         if !failed.is_empty() {
@@ -152,10 +156,19 @@ impl Desk {
             open.name_features();
         }
         let matter = open.matter(ask.density);
-        let facts = match &ask.expand {
+        let mut facts = match &ask.expand {
             None => inspect::summary(&open.model, &open.scene, &matter),
-            Some(group) => rest(inspect::group(&open.model, &open.scene, &matter, group, range.clone())?, range)?,
+            Some(group) => {
+                let facts = inspect::group(&open.model, &open.scene, &matter, group, range.clone())?;
+                // A list of long texts ends before its limit.
+                let given = facts["list"].as_array().map_or(0, Vec::len);
+                rest(facts, range.start..range.start + given)?
+            }
         };
+        if matches!(ask.expand.as_deref(), Some("file" | "metadata")) {
+            shorten_to(&mut facts, FINE, LONGEST_METADATA);
+            return Ok(open.stamp(facts));
+        }
         Ok(open.reply(facts))
     }
 
@@ -170,6 +183,9 @@ impl Desk {
         }
         if ask.feature.as_deref().is_some_and(|f| !FEATURES.contains(&f)) {
             return Err(format!("The feature is one of {}", FEATURES.join(", ")));
+        }
+        if ask.radius.is_some_and(|r| r.is_nan() || r <= 0.) {
+            return Err(NO_RADIUS.into());
         }
         let bend = |name: &str| [Bend::Convex, Bend::Concave, Bend::Tangent, Bend::Unknown].into_iter().find(|b| b.name() == name).ok_or_else(|| format!("The edge is one of {}", Bend::NAMES.join(", ")));
         let bend = ask.edge.as_deref().map(bend).transpose()?;
@@ -287,7 +303,7 @@ impl Desk {
         Ok((image, open.reply(facts)))
     }
 
-    /// As a binary STL file.
+    /// As a binary STL file. Without what the file hides, unless `only` names it.
     pub fn export(&mut self, file: &Path, units: Option<&str>, only: Option<&str>, coarse: bool) -> Result<(Vec<u8>, Value), String> {
         let only = only.map(body).transpose()?;
         if coarse {
@@ -295,8 +311,12 @@ impl Desk {
         }
         let open = self.open(file, units, false, &|| true)?;
         only.map_or(Ok(()), |b| shot::check(&open.model, &open.scene, Id::Body(b)))?;
-        let bytes = stl::write(&open.model, only)?;
-        let facts = open.reply(json!({ "triangles": stl::count(&bytes) }));
+        let bodies: Vec<u32> = only.map_or_else(|| open.scene.visible().collect(), |b| vec![b]);
+        if bodies.is_empty() {
+            return Err("Every body is hidden, so there is nothing to export. The file itself hides them all. Use --body for the one you want.".into());
+        }
+        let bytes = stl::write(&open.model, &bodies)?;
+        let facts = open.reply(json!({ "triangles": stl::count(&bytes), "hidden_in_file": ranges(&shot::hidden_in_file(&open.scene)) }));
         Ok((bytes, facts))
     }
 

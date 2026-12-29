@@ -19,9 +19,15 @@ pub fn exported(model: &Model) -> Vec<u8> {
 /// A saved model as it would be after a trip through an STL file, without some of its triangles.
 #[allow(dead_code)] // not every test program uses it
 pub fn mesh(name: &str, without: usize) -> Model {
-    let mut mesh = stl::read(&exported(&model(name))).unwrap();
-    mesh.corners.drain(..without * 3);
-    let mut model = Model::new(mesh.structure(name));
+    mesh_of(&model(name), |corners| _ = corners.drain(..without * 3))
+}
+
+/// Every body of a model as it would be after a trip through an STL file, with other triangles.
+#[allow(dead_code)] // not every test program uses it
+pub fn mesh_of(model: &Model, change: impl FnOnce(&mut Vec<[f32; 3]>)) -> Model {
+    let mut mesh = stl::read(&exported(model)).unwrap();
+    change(&mut mesh.corners);
+    let mut model = Model::new(mesh.structure("mesh"));
     model.geometry[0] = Some(mesh.body().unwrap());
     model
 }

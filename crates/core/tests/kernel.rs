@@ -361,28 +361,52 @@ fn outlines(folder: &Path) {
     let top = scene.geometry(2).unwrap().faces().iter().zip(0..).max_by(|a, b| (a.0.origin[2]).total_cmp(&b.0.origin[2])).unwrap();
     let values = measure::two(&boxes, &scene, outer, Item::Whole(Id::Face(2, top.1))).unwrap().values;
     assert_eq!(values.iter().map(|v| (v.name, v.amount, v.basis)).collect::<Vec<_>>(), [("angle", 0., Basis::Exact), ("plane distance", 10., Basis::Exact)]);
-    // A plane beside a body gives an empty outline, and one that lies on a face gives the outline of that face.
+    // A plane beside a body gives an empty outline, and one that lies on its outermost face too.
     let scene = cut(&boxes, Section::new([0., 0., 1.], 22.).unwrap());
     assert_eq!([0, 1, 2].map(|b| edges(&scene, b).len()), [8, 0, 0]);
     let block = open("block.step");
     let scene = cut(&block, Section::new([0., 0., 1.], 15.).unwrap());
-    near(length(&block, &scene, 0), 60.);
-    // On the floor of a pocket, on the flat face around a boss, and on the bottom of the part, looking from below: what counts
-    // is the material just behind the plane, as in the picture and for the CLI.
+    assert_eq!((edges(&scene, 0).len(), scene.outline[&0].1.faces().len()), (0, 0));
+    // On the floors of two pockets, on the flat face around a boss, and on the bottom: only material on both sides counts.
     let plate = open("features.step");
     let file = folder.join("splines.step");
     std::fs::write(&file, flat_faces_as_splines("features.step")).unwrap();
     let splines = open(file.to_str().unwrap());
-    for (normal, offset) in [([0., 0., 1.], 14.), ([0., 0., 1.], 12.), ([0., 0., 1.], 20.), ([0., 0., -1.], 0.), ([0., 0., -1.], -14.)] {
-        let section = Section::new(normal, offset).unwrap();
-        let want = cut::report(&|| Ok((common::kernel(), plate.exact.clone().unwrap())), &plate, &Scene::of(&plate), &[], &section, None, 0..9, &|| true).unwrap()["area"].as_f64().unwrap();
-        let scene = cut(&plate, section);
-        let found: f64 = areas(&plate, &scene, 0).iter().map(|a| a.0).sum();
-        assert!((found / want - 1.).abs() < 1e-3, "at {offset} mm along {normal:?}: {found} instead of {want}");
-        // Some programs write flat faces as splines too.
-        let scene = cut(&splines, section);
-        let found: f64 = areas(&splines, &scene, 0).iter().map(|a| a.0).sum();
-        assert!((found / want - 1.).abs() < 1e-3, "with splines at {offset} mm along {normal:?}: {found} instead of {want}");
+    let report = |model: &Model, section: &Section| cut::report(&|| Ok((common::kernel(), model.exact.clone().unwrap())), model, &Scene::of(model), &[], section, None, 0..9, &|| true);
+    let holes = 6000. - 25. * (1. - pi / 4.) - 4.5 - (16. + 9. + 9. + 6.25) * pi; // the plate where all holes are straight
+    let around = 320. - 10. + 2.5 * pi - 6. + 3. * 2f64.sqrt() + (8. + 6. + 6. + 5.) * pi;
+    let (upper, lower) = (192. - 9. * (4. - pi), 140. - 4. * (4. - pi)); // the soft pocket 2 mm above its floor, and its floor
+    for (z, area, length) in [(14., holes - 240. - upper, around + 64. + 32. + 6. * pi), (12., holes - lower, around + 32. + 4. * pi), (20., 25. * pi, 10. * pi), (0., 0., 0.), (28., 0., 0.)] {
+        for side in [1., -1.] {
+            let section = Section::new([0., 0., side], z * side).unwrap();
+            // Some programs write flat faces as splines too.
+            for (what, model) in [("planes", &plate), ("splines", &splines)] {
+                let scene = cut(model, section);
+                let found: f64 = areas(model, &scene, 0).iter().map(|a| a.0).sum();
+                assert!((found - area).abs() < 1e-3, "{what} at {z} mm, side {side}: {found} instead of {area}");
+                let found: f64 = edges(&scene, 0).iter().map(|e| measure::one(model, &scene, *e).unwrap()[0].amount).sum();
+                assert!((found - length).abs() < 1e-3, "{what} at {z} mm, side {side}: {found} instead of {length}");
+                let Ok(facts) = report(model, &section) else {
+                    assert_eq!(area, 0., "{what} at {z} mm, side {side}");
+                    continue;
+                };
+                assert!((facts["area"].as_f64().unwrap() - area).abs() < 1e-3 && (facts["length"].as_f64().unwrap() - length).abs() < 1e-3, "{what} at {z} mm, side {side}: {facts}");
+            }
+        }
+    }
+    // One body with all that can happen at z = 10: 30 x 30 mm go on, with a hole whose top touches the plane along a line.
+    // On one side a step ends there, with an oval pin of 6 x 3 mm on it, and on the other side something hangs over.
+    let level = open_with(&kernel, &cache, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/level_with_the_plane.step"), false, &mut |_| true).unwrap();
+    // OCCT sees that a face lies in the plane up to 1e-7 mm.
+    for (side, beside) in [1., -1.].into_iter().flat_map(|side| [0., 1e-7, -1e-7, 1e-6, -1e-6, 1e-5, -1e-5].map(|beside| (side, beside))) {
+        let section = Section::new([0., 0., side], (10. + beside) * side).unwrap();
+        let scene = cut(&level, section);
+        let found: f64 = areas(&level, &scene, 0).iter().map(|a| a.0).sum();
+        assert!((found - 900. - 18. * pi).abs() < 0.01, "{side} {beside}: {found}");
+        let lines: f64 = edges(&scene, 0).iter().map(|e| measure::one(&level, &scene, *e).unwrap()[0].amount).sum();
+        assert!((lines - 120. - 29.0653).abs() < 0.01, "{side} {beside}: {lines}"); // the oval by its series
+        let facts = report(&level, &section).unwrap();
+        assert!((facts["area"].as_f64().unwrap() - 900. - 18. * pi).abs() < 0.6 && (facts["length"].as_f64().unwrap() - 149.0653).abs() < 0.3, "{side} {beside}: {facts}");
     }
 
     // Radius 5, from z = 0 to 20: a circle, an ellipse, and a rectangle.

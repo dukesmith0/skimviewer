@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{mesh, model, placed, without_face};
+use common::{mesh, mesh_of, model, placed, without_face};
 use glam::{DAffine3, DQuat, DVec2, DVec3};
 use skimview_core::camera::Camera;
 use skimview_core::model::{Id, Model};
@@ -886,13 +886,82 @@ fn a_plane_beside_the_model_changes_nothing() {
 }
 
 #[test]
-fn a_plane_on_a_face_cuts_the_face_away_and_fills_it() {
-    // The top of the block, where the plane touches it.
-    assert_areas(&cut_areas(&model("block"), Section::new([0., 0., 1.], 15.).unwrap()), &[200.]);
-    // The bottom of the hollow in the outer box, from both sides.
-    let boxes = model("nested_boxes");
-    assert_areas(&cut_areas(&boxes, Section::new([0., 0., 1.], -25.).unwrap()), &[3600., 0., 0.]);
-    assert_areas(&cut_areas(&boxes, Section::new([0., 0., -1.], 25.).unwrap()), &[1100., 0., 0.]);
+fn a_face_in_the_plane_is_not_filled() {
+    let turn = DAffine3::from_rotation_translation(DQuat::from_rotation_y(0.5) * DQuat::from_rotation_x(0.8), DVec3::new(7., -3., 40.));
+    let plate = model("features"); // 20 mm high, and a pin of radius 5 goes on
+    let inside_out = mesh_of(&plate, |corners| corners.as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(0, 1)));
+    for side in [1., -1.] {
+        let at = |z: f64| Section::new([0., 0., side], z * side).unwrap();
+        for z in [-15., 15.] {
+            assert_eq!(cut_areas(&model("block"), at(z)), [0.]);
+        }
+        // The floor of the hollow in the outer box: only the wall goes on. And pins that stand on brackets.
+        assert_areas(&cut_areas(&model("nested_boxes"), at(-25.)), &[1100., 0., 0.]);
+        assert_eq!(cut_areas(&model("nested_assembly_colors"), at(2.5)), [0.; 6]);
+        for (what, model) in [("exact", &plate), ("STL", &mesh_of(&plate, |_| ())), ("tidied", &tidied(&mesh_of(&plate, |_| ()))), ("inside out", &tidied(&inside_out))] {
+            let found = cut_areas(model, at(20.));
+            assert!((found[0] / (25. * std::f64::consts::PI) - 1.).abs() < 0.02, "{what} {side}: {found:?}");
+        }
+        let normal = turn.transform_vector3(DVec3::Z * side);
+        let found = cut_areas(&placed("features", &[turn]), Section::at(normal, turn.transform_point3(DVec3::Z * 20.)).unwrap());
+        assert!((found[0] / (25. * std::f64::consts::PI) - 1.).abs() < 0.02, "turned {side}: {found:?}");
+    }
+}
+
+/// A picture, the pixels of each body's cut, and the bodies that are cut.
+fn seen(model: &Model, view: &View, hidden: &[usize]) -> (Image, usize, Vec<Id>) {
+    let (mut scene, mut renderer) = (Scene::of(model), Renderer::new(true).unwrap());
+    let mut show = scene.show().clone();
+    hidden.iter().for_each(|b| show.hidden[*b] = true);
+    scene.set_show(show);
+    renderer.draw(&mut scene, view).unwrap();
+    let image = renderer.image().unwrap();
+    let filled = renderer.ids(&mut scene, view).unwrap().iter().flatten().filter(|(_, face)| *face == CAP).count();
+    (image, filled, scene.cuts().0)
+}
+
+/// It is as plain as without a section, with its lines, and what stood on it leaves no trace.
+#[test]
+fn a_face_in_the_plane_looks_as_if_nothing_was_cut() {
+    for from in ["top", "iso", "front"] {
+        let block = model("block");
+        let plain = view(from, &block);
+        let (whole, ..) = seen(&block, &plain, &[]);
+        let (image, filled, cuts) = seen(&block, &View { section: cut([0., 0., 1.], 15.), ..plain }, &[]);
+        assert!(image.rgba == whole.rgba && filled == 0 && cuts.is_empty(), "{from}");
+        // Pins that stand on brackets.
+        let pins = model("nested_assembly_colors");
+        for style in [Style::Solid, Style::Transparent] {
+            let plain = View { style, ..view(from, &pins) };
+            let on_top: Vec<usize> = Scene::of(&pins).instances.iter().enumerate().filter(|(_, i)| pins.geometry[i.body].as_ref().unwrap().faces().len() == 3).map(|(i, _)| i).collect();
+            assert_eq!(on_top.len(), 4);
+            let (image, filled, cuts) = seen(&pins, &View { section: cut([0., 0., 1.], 2.5), ..plain }, &[]);
+            assert!(difference(&image, &seen(&pins, &plain, &on_top).0) < 0.01 && filled == 0 && cuts.is_empty(), "{from} {style:?}");
+        }
+    }
+    // From below only the pin is left. The large face around it is gone, and so are its lines.
+    let plate = model("features");
+    for model in [&plate, &tidied(&mesh_of(&plate, |_| ()))] {
+        let view = View { edges: !model.structure.mesh, section: cut([0., 0., -1.], -20.), ..view("bottom", model) };
+        let (image, filled, cuts) = seen(model, &view, &[]);
+        let drawn = pixels(&image).filter(|p| p.2 != [255; 3]).count();
+        assert!(cuts == [Id::Body(0)] && filled > 700 && drawn < filled + 200, "{drawn} pixels, {filled} of them filled");
+    }
+    // It can still be clicked, also where rounding puts it a little above the plane.
+    let turn = DAffine3::from_rotation_translation(DQuat::from_rotation_y(0.5) * DQuat::from_rotation_x(0.8), DVec3::new(7., -3., 40.));
+    let block = placed("block", &[turn]);
+    let [up, top] = [turn.transform_vector3(DVec3::Z), turn.transform_point3(DVec3::Z * 15.)];
+    let view = View { section: Section::at(up, top), ..view("iso", &block) };
+    for (at, edge) in [(top, false), (turn.transform_point3(DVec3::new(5., 0., 15.)), true)] {
+        let found = Renderer::new(true).unwrap().pick(&mut Scene::of(&block), &view, view.camera.pixel(at, 400, 400), 4).unwrap().unwrap();
+        assert!(matches!(found.id, Id::Edge(..)) == edge && !matches!(found.id, Id::Body(_)) && found.point.distance(at) < 1., "{found:?}");
+    }
+}
+
+fn tidied(raw: &Model) -> Model {
+    let mut model = raw.clone();
+    model.geometry[0] = Some(stl::tidy(raw.geometry[0].as_ref().unwrap()).unwrap());
+    model
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use crate::model::Geometry;
 use std::fmt::{Display, Formatter};
-use glam::{DAffine3, DVec2, DVec3};
+use glam::{DAffine3, DVec2, DVec3, Vec3};
 
 /// How a cut is drawn, wherever the plane is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -132,6 +132,18 @@ pub fn closed(g: &Geometry) -> bool {
         [(a, b), (b, c), (c, a)]
     });
     !triangles.is_empty() && sides.filter(|(a, b)| a != b).fold(0, |all, (a, b)| all ^ mix(a.wrapping_add(b))) == 0
+}
+
+/// Whether the triangles of a closed mesh are the wrong way round, so that its volume is below zero.
+pub fn inward(g: &Geometry) -> bool {
+    let positions = g.positions();
+    let Some(first) = positions.first().map(|p| Vec3::from(*p).as_dvec3()) else { return false };
+    let (triangles, _) = g.indices().as_chunks::<3>();
+    let volume = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| Vec3::from(positions[i as usize]).as_dvec3() - first);
+        a.dot(b.cross(c))
+    };
+    triangles.iter().map(volume).sum::<f64>() < 0.
 }
 
 /// Spreads every bit over all others (the last step of SplitMix64).

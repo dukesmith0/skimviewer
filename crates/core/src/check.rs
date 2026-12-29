@@ -57,6 +57,9 @@ pub fn check(file: &Path, model: &Model, scene: &Scene, matter: &Matter, items: 
         Err(why) => return Err(why),
     };
     let Some(value) = found.iter().find(|v| v.name == limit.value) else {
+        if let ("thickness", [Item::Whole(face @ Id::Face(..))]) = (limit.value, items) {
+            return Err(format!("The thickness behind {face} cannot be checked: it is only sampled, and a thinner place can be missed. Use measure to see it"));
+        }
         let mut names: Vec<&str> = found.iter().map(|v| v.name.as_str()).collect();
         // Only weighed if one of them is asked for, but the whole file and a body have them all the same.
         if matter.masses.is_empty() && matches!(items, [] | [Item::Whole(Id::Body(_))]) {

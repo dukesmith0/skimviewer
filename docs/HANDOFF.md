@@ -8,13 +8,14 @@
 |---|---|
 | Released | v0.1.1, on 2026-12-26 |
 | On `main` | 0.1.2, not released |
-| In work | `fields`, in both repositories: shorter answers and better texts for assistants. Built, not merged before step 1 |
+| In work | `fields` of `skimviewer-ai` (its pull request 4): the texts and the test for the shorter answers of 0.1.2. Merged after the release |
 
 ## Next action
 
-1. The AI test, version 2 of its questions, on the owner's plan, who allowed 200 sessions in all: 56 to see which of four changes to the texts for AI help, then 140 for the numbers that get published. Then merge `fields`
-2. **The speed of all that 0.1.2 changes, against 0.1.1,** in one quiet run with nothing beside it (O): distances, reading a STEP file, sections (also of a large STL), `diff`, features, search and settings in the app. Then `just bench` and the table against other programs. If something is more than 10 % slower, the owner decides before the release
-3. The owner types `/release`
+1. The owner looks at the new pictures and accepts them (`just accept`), and tries the changes in the app
+2. The owner decides whether `diff` may be slower ("0.1.2 against 0.1.1" in `BENCHMARKS.md`), and whether "the first to fix" below is fixed before the release
+3. The table of other viewers once more, with the screen on and nobody at the PC, 25 minutes. The old one still holds, because 0.1.2 opens files as fast as 0.1.1
+4. The owner types `/release`. Then `fields` of `skimviewer-ai` is merged
 
 ## For the next list
 
@@ -42,9 +43,12 @@ Found on the way, not approved yet.
 **CLI and assistants**
 - `skimview diff` without `--json` does not warn of missing faces in the old file
 - `--expand file --from 99` ignores the 99, and MCP ignores `limit` and `from` without `expand`
+- `--fields id,mass_kg` leaves out why a body has no mass
 - A list that was cut short does not always say how to get the rest. `at` does not say how many places it left out
 - `--json` leaves DEL and U+0080 to U+009F as they are. Text turns `_` into a space
-- `charts.py ai` would mix results of two versions of the questions
+- `charts.py ai` would mix results of two versions of the questions. `viewers.py` does not notice a locked screen (`LEARNINGS.md`)
+- **Seen in the AI test, and the first to fix:** `diff` shows a moved hole only as face numbers, and `find` 3 of its 6 places without saying so, also with a higher `limit`. In 6 of 9 sessions the AI then confirmed that nothing had moved, and in none of 5 without SkimViewer
+- Seen there too. For two groups of four holes and a size in inches, the AI took the wrong group in 8 of 9 sessions. `inspect` does not say that a picture would help, and nobody saw that three nameless bodies are a hinge. Calls that often fail: a unit for a STEP file, `check` without a limit, `measure` of "whole"
 
 **App and installer**
 - The search does not find an accent that is stored as a character of its own
@@ -52,9 +56,16 @@ Found on the way, not approved yet.
 - `replace()` in `crates/update/src/install.rs` takes a folder inside `kernel` for a file
 - A sender that ends before the window listens may end the listener (`handover.rs`)
 
+**Building and code**
+- `just fixtures` with the test build takes 3 instead of 64 s. Then `just build` has to come before the correctness check
+- `lto = "off"` and `debug = "line-tables-only"` for tests: building after an edit in `core` takes 9 to 11 instead of 16 to 18 s, and the tests are as fast. A debugger then shows no variables
+- A new worktree with the built dependencies copied from another one: its first test build takes 60 instead of 173 s. Never copy our own crates (`skim*`), cargo could take another branch's code as current
+- GitHub: one cache for everything was missed by 11 of 22 runs. Split, a miss would cost 2 to 3 minutes less (estimated)
+- `filled` in `exact.cpp` makes `faces_of(body)` twice. The help "Entries to list. The default is 20" stands three times in `request.rs`
+
 ## Needed from the owner
 
-Step 3. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
+Steps 1, 2 and 4. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
 
 ## Not tested
 

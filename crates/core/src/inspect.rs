@@ -31,6 +31,21 @@ pub struct Matter<'a> {
     pub density: Option<f64>,
 }
 
+/// What the entries of a group can say. None of them says all of it.
+pub fn fields(group: &str) -> &'static [&'static str] {
+    match group {
+        "parts" => &["ids", "name", "size", "color", "copies", "faces", "failed_faces", "part_id", "description", "material", "layers", "properties", "more_properties"],
+        "bodies" => &["id", "name", "in", "size", "middle", "size_basis", "color", "hidden_in_file", "area", "volume", "basis", "center_of_mass", "mass_kg", "density"],
+        "features" => &[
+            "feature", "count", "diameter", "depth", "radius", "leg", "angle_degrees", "length", "width", "at", "axis", "faces", "tip_angle_degrees", "counterbore_diameter", "counterbore_depth",
+            "countersink_diameter", "countersink_angle_degrees", "groove_diameter", "groove_width", "why", "basis",
+        ],
+        "radii" => &["radius", "faces", "such_as"],
+        "metadata" => &["of", "name", "value"],
+        _ => &[], // not a list
+    }
+}
+
 pub fn summary(model: &Model, scene: &Scene, matter: &Matter) -> Value {
     let mut facts = Value::Null;
     for (entries, letters) in [(5, NAME), (4, 20), (2, 10), (1, 4)] {
@@ -47,7 +62,8 @@ fn brief(model: &Model, scene: &Scene, matter: &Matter, entries: usize, letters:
     let (parts, radii) = (parts(model, scene), radii(scene));
     let hidden = scene.instances.iter().filter(|i| i.hidden).count();
     let few = |list: &[Value]| list.iter().take(entries).cloned().collect::<Vec<_>>();
-    let shown: Vec<Value> = parts.iter().take(entries).map(|p| p.brief(model, scene, letters)).collect();
+    let whole = whole(model, scene, matter);
+    let shown: Vec<Value> = parts.iter().take(entries).map(|p| p.weighed(model, scene, matter, letters, whole["basis"].as_str())).collect();
     let mut materials: Vec<String> = structure.bodies.iter().map(|b| cut(&b.material, letters)).filter(|m| !m.is_empty()).collect();
     materials.sort();
     materials.dedup();
@@ -80,7 +96,7 @@ fn brief(model: &Model, scene: &Scene, matter: &Matter, entries: usize, letters:
         facts["features_inferred"] = named(scene, matter);
     }
     shorten(&mut facts, ROUGH);
-    (facts["envelope"], facts["whole"]) = (around(model, scene), whole(model, scene, matter)); // exact, and they stay that
+    (facts["envelope"], facts["whole"]) = (around(model, scene), whole); // exact, and they stay that
     facts
 }
 
@@ -238,6 +254,17 @@ impl Part {
         json!({ "ids": ranges(&self.placed), "name": cut(name, letters), "size": self.size, "color": one })
     }
 
+    /// With the volume of one copy, as large as it is there. `named` is the basis that the answer already has for all volumes.
+    fn weighed(&self, model: &Model, scene: &Scene, matter: &Matter, letters: usize, named: Option<&str>) -> Value {
+        let mut out = self.brief(model, scene, letters);
+        if let Some(id) = self.placed.first() {
+            let mass = weigh(model, scene, matter, Some(id.body() as usize)).0;
+            let basis = Some(mass.basis.name()).filter(|b| mass.solid.is_ok() && *b != named.unwrap_or(Basis::Exact.name()));
+            (out["volume"], out["volume_basis"]) = (or_why(mass.solid.map(|s| s.volume)), json!(basis));
+        }
+        out
+    }
+
     fn full(&self, model: &Model, scene: &Scene) -> Value {
         const MOST: usize = 20; // properties
         let part = &model.structure.bodies[self.body];
@@ -303,8 +330,11 @@ pub fn solid(model: &Model, scene: &Scene, matter: &Matter, b: usize) -> Value {
     told(weigh(model, scene, matter, Some(b)))
 }
 
+fn or_why(known: Result<f64, String>) -> Value {
+    known.map_or_else(|why| json!(format!("not available: {why}")), |v| json!(short(v)))
+}
+
 fn told((mass, kg, density): (Mass, Option<f64>, String)) -> Value {
-    let or_why = |known: Result<f64, String>| known.map_or_else(|why| json!(format!("not available: {why}")), |v| json!(short(v)));
     let mut out = json!({ "area": or_why(mass.area.clone()), "volume": or_why(mass.solid.clone().map(|s| s.volume)) });
     if mass.area.is_ok() {
         out["basis"] = mass.basis.name().into();

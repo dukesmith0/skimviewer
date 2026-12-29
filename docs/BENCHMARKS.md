@@ -10,7 +10,7 @@
 
 - **Small files are on screen in 0.15 to 0.24 s the first time.** F3D takes 0.67 to 0.83 s, Foxtrot 0.54 s, Papa's Best STL Viewer 0.53 s
 - **Not the fastest at everything:** Foxtrot opens 1,000 different parts in 0.67 s, SkimViewer in 3.07 s the first time and 0.16 s after that
-- **An AI answers 48 of 50 questions about CAD files right with SkimViewer,** 36 alone and 8 with a picture. A typical answer takes 5.8 s instead of 24, and a third of the tokens
+- **An AI answers questions about CAD files in 0.40 of the time with SkimViewer, and with a third fewer tokens,** but not more often right: 56 of 70, and 58 alone. It loses on a tolerance, and on a hole that only moved
 - **Lost faces are counted:** 8 of 4,123 in `KR600`, all under 1.6 mm, and none in the other 38 real files
 - **Explorer thumbnails** come 9 to 24 times faster than from PowerToys, which makes none for STEP
 
@@ -50,9 +50,60 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 | nasa_rover_simplified | 385,000 | 133 (140) | 3170 (3201) |
 | nasa_vesta | 807,000 | 253 (260) | 5557 (5855) |
 
+### Answers for an AI: alone, and with SkimViewer
+
+2026-12-29, 0.1.2 before its release (`2348253`). Version 2 of the questions: 14 as people really ask them, five times each, every time in a new session, to the same AI: with its normal tools, and with these and our MCP server. 140 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. Both ways of one question ran at the same moment. Tokens are read and written together. Seconds and tokens are medians, slowest in brackets.
+
+| Question | Alone | | | SkimViewer | | |
+|---|---|---|---|---|---|---|
+| | Right | Seconds | Tokens | Right | Seconds | Tokens |
+| 1. Smallest piece to buy | 5 | 23.6 (42.6) | 205,521 | 5 | 6.1 (7.7) | 74,648 |
+| 2. Screws to order | 5 | 23.7 (46.3) | 196,862 | 5 | 7.8 (9.2) | 98,854 |
+| 3. Size and thread of blind holes | 5 | 23.7 (27.7) | 188,057 | 5 | 7.9 (9.0) | 101,074 |
+| 4. Thickness of a wall | 3 | 36.9 (76.5) | 195,623 | **5** | 13.0 (16.3) | 137,222 |
+| 5. Weight of two parts | 5 | 62.1 (112.2) | 217,247 | 5 | 6.8 (7.6) | 74,283 |
+| 6. What changed in the new version | 1 | 25.9 (37.5) | 136,577 | **2** | 21.1 (32.6) | 142,012 |
+| 7. Cutter for a pocket | 4 | 24.9 (37.5) | 192,608 | **5** | 12.6 (13.3) | 107,725 |
+| 8. Screw that is too long | **5** | 144.7 (173.2) | 528,244 | 4 | 33.3 (46.1) | 265,799 |
+| 9. Does it fit the printer | 5 | 8.0 (8.2) | 70,684 | 5 | 7.1 (8.7) | 99,839 |
+| 10. Filament for a print | 5 | 11.2 (13.7) | 75,040 | 5 | 6.8 (8.0) | 74,082 |
+| 11. Is the mesh closed | 5 | 14.0 (15.2) | 73,449 | 5 | 4.9 (5.9) | 72,748 |
+| 12. What is this part | 0 | 11.0 (11.7) | 98,510 | 0 | 6.2 (8.3) | 96,777 |
+| 13. Is a hole within its tolerance | **5** | 67.5 (90.1) | 647,111 | 0 | 45.1 (64.3) | 484,049 |
+| 14. Material, from a note | 5 | 15.9 (21.4) | 153,154 | 5 | 7.7 (10.7) | 94,622 |
+| **All** | **58 of 70** | **23.1** | **189,686** | **56 of 70** | **7.9** | **100,545** |
+| Without 14 | **53 of 65** | 23.7 (173.2) | 191,314 | 51 of 65 | 7.9 (64.3) | 100,958 |
+
+[The questions, word for word, with the right answers](BENCHMARK-QUESTIONS.md#version-2).
+
+- **Faster and with fewer tokens, but not more often right.** Question by question, an answer with SkimViewer takes 0.40 of the seconds (0.28 to 0.58) and 0.66 of the tokens (0.52 to 0.83). In brackets is where the true value lies with a certainty of 95 %, for questions like these. It is faster on average for all 14, and needs fewer tokens for 12. 56 and 58 right answers show no difference, in either direction
+- **SkimViewer loses question 13.** It cannot read tolerances. It lists both groups of four holes with their right sizes, and the AI took the first every time, although 0.425 inch cannot be one of its holes of 0.281 inch. Alone, the AI found the tolerance in the text of the file, every time
+- **On question 6 it is worse than the marks say.** Alone, the AI always noticed that something had moved by 3 mm, but only once called it a hole. Read more kindly, it would have up to 61 right answers. With SkimViewer it said three times of five that the supplier was right: `diff` names a moved hole only by the numbers of its faces, and `find` shows three of the six places without saying so
+- **It wins where a program would have to be written:** the thickness of the wall, where the AI alone twice missed a cut corner, and the weight. For small STL files it saves time, but hardly any tokens
+- **Nobody recognized the hinge** of question 12. All ten answers were about the file, such as "STEP 3D CAD assembly", and nobody looked at a picture
+- **Installing:** in 8 of its 70 sessions the AI alone installed a CAD library for Python, all for questions 5 and 8. Without that time, SkimViewer takes 0.45 of the seconds (0.35 to 0.57)
+- **Limits:** one AI, one of the small ones, one PC, locked and with its screen off, one hour, and mostly small files. The seconds include the AI's provider. Which of our texts help was tried on these same questions before, which favors SkimViewer
+- **Checked:** a second reviewer worked everything out again from the logs, without knowing the first result, and came to the same marks and ratios
+
+### Which changes to our texts help an AI
+
+2026-12-29, at `skimviewer` `bf8ae44`. Four changes, each on in half of 16 programs that were otherwise the same. Version 2 of the questions, each of the 14 asked to four new sessions at the same moment, with four different programs: 56 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. Less is better. In brackets, where the true value lies with a certainty of 97.5 %. The score is the middle of tokens and seconds. A change is taken if its score is better, or better on the harder questions and at most 3 % worse over all, and if it does not cost two or more right answers. This rule was written down before the first session. A second reviewer worked it out again from the logs, without knowing the first result, and came to the same.
+
+| Change | Tokens | Seconds | Score, all | Score, harder questions | |
+|---|---|---|---|---|---|
+| "Send calls that do not need each other's answer together" | +8.8 % (−5 to +25) | +18.6 % (−0.4 to +41) | +13.6 % | −0.2 % | **left out** |
+| The tools for each kind of question instead of "Start with inspect" | −2.9 % (−15 to +12) | −3.1 % (−19 to +15) | −3.0 % | +1.9 % | taken, **low** |
+| The volume of each of the largest parts in `inspect` | −8.8 % (−21 to +5) | −7.5 % (−22 to +10) | −8.1 % | −6.3 % | taken, **medium** |
+| The file types and what can be asked, at the beginning of the server's instructions | −6.5 % (−19 to +7) | −2.7 % (−18 to +16) | −4.6 % | −4.0 % | taken, **low** |
+
+- **Nothing here is proven.** All intervals include zero. Without any effect, a change would still be called "medium" in about one of three such tests. "High" was kept for a proven one
+- **Right answers: 46 of 56,** and for each change 23 of 28 with it and 23 without
+- **The volumes did what they were meant to:** for the weight of two parts, one call was enough. The first change made the AI call tools before it knew how, so that more calls failed
+- **The second change did not keep its main promise:** asked what an unnamed part is, no AI looked at a picture, and all four said "three bodies" instead of "a hinge"
+
 ### Answers for an AI: alone, with a picture, with SkimViewer
 
-2026-12-25. Version 1 of the questions: ten, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
+An older test with simpler questions. Its results cannot be compared with those of version 2. 2026-12-25, a build between 0.1.0 and 0.1.1. Version 1 of the questions: ten, five times each, every time in a new session, to the same AI: with its normal tools, with one picture of 512 px, and with its normal tools and our MCP server. 150 sessions, none failed. Claude Haiku 5.5 at medium effort, Claude Code 2.1.358. The three ways of one question ran at the same moment. Seconds and tokens are medians, slowest in brackets.
 
 | Question | Alone | | | Picture | | | SkimViewer | | |
 |---|---|---|---|---|---|---|---|---|---|
@@ -69,8 +120,6 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 | Largest of 1,000 parts | 3 | 150.9 (255.5) | 358,365 | 0 | 4.1 (5.2) | 4,291 | **5** | 10.8 (12.8) | 61,545 |
 | **All** | **36 of 50** | **23.8** | **103,746** | **8 of 50** | **4.5** | **6,884** | **48 of 50** | **5.8** | **33,142** |
 
-[The questions, word for word, with the right answers](BENCHMARK-QUESTIONS.md).
-
 Read and written together, one answer takes a median of 34,091 tokens with SkimViewer, 108,333 alone and 7,380 with a picture.
 
 - **The AI alone is better than one might think.** It writes programs that read the text of the file. For the change between two versions it needs no help, and reads fewer tokens
@@ -84,11 +133,11 @@ Read and written together, one answer takes a median of 34,091 tokens with SkimV
 
 | File | The file itself | `inspect` |
 |---|---|---|
-| `features.step`, one part, 0.1 MB | 47,665 | **480** |
-| `as1-oc-214.stp`, 18 parts, 0.4 MB | 177,296 | **463** |
-| `bodies_1000_unique.step`, 24 MB | 8,640,219 | **467** |
+| `features.step`, one part, 0.1 MB | 47,665 | **487** |
+| `as1-oc-214.stp`, 18 parts, 0.4 MB | 177,296 | **493** |
+| `bodies_1000_unique.step`, 24 MB | 8,640,219 | **498** |
 
-**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 23,878 bytes and take 156 ms once the models are loaded. A distance between two bodies takes 45 ms, a picture of 10,000 bodies with labels 46 ms, everything else under 6 ms.
+**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 20,628 bytes, 7,862 of them the list of tools, instead of 23,878 and 11,186 in 0.1.1. They take 120 ms once the models are loaded, as in 0.1.1. A distance between two bodies takes 32 ms, a picture of 10,000 bodies with labels 41 ms, everything else up to 5 ms.
 
 ### Answers for an AI: Ottogeo 0.10.1
 
@@ -245,6 +294,26 @@ Words in the tables:
 # All timings
 
 Newest first. The full tables of the first steps are in git: `git show v0.1.0:docs/BENCHMARKS.md`.
+
+## 0.1.2 against 0.1.1 (2026-12-29)
+
+`2348253` before its release, against the published 0.1.1. The two took turns, with nothing beside them. The screen was locked and off, in which this PC is slower than otherwise, so only the differences count and not the times. Whole program of the CLI, median, 100 timings with 12 files, of which 5 are more than 10 % slower:
+
+| | 0.1.1 | 0.1.2 | |
+|---|---|---|---|
+| `diff` of `RC_Buggy` with itself | 80 ms | 111 ms | +38 % |
+| `diff` of `KR600` with itself | 60 ms | 82 ms | +36 % |
+| `diff` of the 1,000 bodies with themselves | 72 ms | 92 ms | +27 % |
+| `section` through the 10,000 screws | 210 ms | 242 ms | +15 % |
+| `diff` of `11752` with itself | 55 ms | 62 ms | +14 % |
+| `measure`, two bodies of `as1` | 83 ms | 62 ms | −26 % |
+| `measure`, two bodies of `KR600` | 536 ms | 163 ms | −70 % |
+
+- **`diff` is slower because it compares more,** so that two exports of the same part show no difference
+- **Opening a file for the first time,** with all volumes: −6 to +8 %, the most for `RC_Buggy` (5.4 to 5.9 s). The kernel alone (`just bench`) is within 3 % for the real files, and so is the finished picture in the window for five files
+- **`inspect`, `find`, pictures and all other cuts and distances:** −7 to +8 %
+- **STL files** are on screen as soon as before: `3dbenchy` after 114 ms in both, `nasa_moon_tycho` after 158 and 160 ms
+- **Drawing** is as fast: turning, zooming, the mouse, and a section that is turned or moved, for `RC_Buggy`, 10,000 screws, 1,000 bodies and `nasa_moon_tycho`. The middle frame takes at most 14.4 and 14.2 ms
 
 ## How large the cache gets (2026-12-25)
 

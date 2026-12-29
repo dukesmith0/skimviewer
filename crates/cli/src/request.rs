@@ -1,5 +1,6 @@
 //! What one can ask for. The command line and the MCP server read these same fields, so that they cannot drift apart.
-//! The comments are the help of both.
+//! The comments are the help of both. What the server's instructions say once for all of its tools is `help =`, which only
+//! the command line shows.
 
 use clap::Args;
 use rmcp::schemars;
@@ -15,27 +16,34 @@ use skimview_core::shot::Labels;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+const FILE: &str = "The file: .step, .stp or .stl";
+const ITEM: &str = "A body b3, a face b3.f17, an edge b3.e5, a point of an edge (b3.e5.start, .end, .middle or .center), or any point in mm, such as 10,20,30";
+const LIMIT: &str = "Entries to list. The default is 20. A list of metadata can end earlier";
+const FROM: &str = "The first entry to list, counted from 1";
+const STL_UNITS: &str = "For an STL file: what its numbers mean. Only if somebody told you. Lengths are in mm then, and otherwise in file units";
+
 /// The view that shows four in one picture.
 pub const FOUR: &str = "four";
 
 #[derive(Args, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Inspect {
-    /// The file: .step, .stp or .stl
+    #[arg(help = FILE)]
     pub file: PathBuf,
-    /// What the numbers in an STL file mean: mm, cm, m or in. Only if you know. Lengths are in mm then, and otherwise in the file's own units
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    /// For an STL file: mm, cm, m or in
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    /// List one group in full: parts, bodies, features, radii, file or metadata
+    /// One group in full: parts, bodies, features, radii, file, or metadata: everything the file says in words, like notes, approvals, revisions, dates, people, materials and custom properties
     #[arg(long, value_name = "GROUP", value_parser = GROUPS)]
     pub expand: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100. A list of metadata can end earlier
-    #[arg(long, value_name = "N", requires = "expand")]
+    #[arg(long, value_name = "N", requires = "expand", help = LIMIT)]
     pub limit: Option<usize>,
-    /// Start the list at this entry. The first is 1
-    #[arg(long, value_name = "N", requires = "expand")]
+    #[arg(long, value_name = "N", requires = "expand", help = FROM)]
     pub from: Option<usize>,
-    /// In kg/m³, to get the mass. Only one that somebody told you. Without it, only a density in the file counts
+    /// With expand: only these fields of each entry, such as ids and name
+    #[arg(long, value_name = "NAME,...", value_delimiter = ',', requires = "expand")]
+    pub fields: Option<Vec<String>>,
+    /// In kg/m³, for the mass. Without it, a density in the file counts
     #[arg(long, value_name = "KG/M3")]
     pub density: Option<f64>,
 }
@@ -43,69 +51,66 @@ pub struct Inspect {
 #[derive(Args, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Find {
-    /// The STEP file, .step or .stp
+    #[arg(help = "The STEP file, .step or .stp")]
     pub file: PathBuf,
-    /// Only the faces of this body, such as b3
+    /// Only in this body, such as b3
     #[arg(long, value_name = "ID", value_parser = checked::<Id>)]
     pub body: Option<String>,
     /// plane, cylinder, cone, sphere, torus or freeform
     #[arg(long = "type", value_name = "TYPE", value_parser = FACE_KINDS)]
     pub r#type: Option<String>,
-    /// Only cylinders and spheres with this radius in mm. Halve a diameter first
+    /// Cylinders and spheres with this radius in mm, half of a diameter
     #[arg(long, value_name = "MM", value_parser = radius)]
     pub radius: Option<f64>,
-    /// Only the faces next to this one, such as b3.f17, with the edges in between and how they meet there
+    /// The faces next to this one, with the edges in between and how they meet
     #[arg(long, value_name = "ID", value_parser = checked::<Id>)]
     pub next_to: Option<String>,
-    /// With next_to: only at edges that are convex, concave, tangent or unknown
+    /// With next_to: only at convex, concave, tangent or unknown edges
     #[arg(long, value_name = "KIND", value_parser = Bend::NAMES, requires = "next_to")]
     pub edge: Option<String>,
-    /// Instead of faces: hole, fillet, chamfer, pocket or unknown, by rules of geometry. Equal ones are one entry
+    /// hole, fillet, chamfer, pocket or unknown, by rules of geometry. Not with type, radius or next_to
     #[arg(long, value_name = "NAME", value_parser = FEATURES, conflicts_with_all = ["type", "radius", "next_to"])]
     pub feature: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
     pub limit: Option<usize>,
-    /// Start the list at this entry. The first is 1
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,
+    /// Only these fields of each entry, such as id and axis_point
+    #[arg(long, value_name = "NAME,...", value_delimiter = ',')]
+    pub fields: Option<Vec<String>>,
 }
 
 #[derive(Args, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Measure {
-    /// The file: .step, .stp or .stl
+    #[arg(help = FILE)]
     pub file: PathBuf,
-    /// A body b3, a face b3.f17, an edge b3.e5, a point of an edge (b3.e5.start, .end, .middle or .center), or any point in mm, such as 10,20,30
-    #[arg(allow_hyphen_values = true, value_parser = checked::<Item>)]
+    /// A body, face, edge or point
+    #[arg(allow_hyphen_values = true, value_parser = checked::<Item>, help = ITEM)]
     pub item: String,
-    /// A second item, to measure the distance and the angle to it
+    /// A second item
     #[arg(allow_hyphen_values = true, value_parser = checked::<Item>)]
     pub to: Option<String>,
-    /// For an STL file: mm, cm, m or in, as in inspect
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
 }
 
 #[derive(Args, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
-    /// The file: .step, .stp or .stl
+    #[arg(help = FILE)]
     pub file: PathBuf,
-    /// A direction x, y, z, and the plane's distance from the origin along it in mm, as in render: 0,0,1,25 is the plane z = 25
+    /// A direction x, y, z, and the distance from the origin along it in mm: 0,0,1,25 is z = 25
     #[arg(value_name = "NX,NY,NZ,OFFSET", value_parser = plane, allow_hyphen_values = true)]
     pub plane: [f64; 4],
     /// Only this body, such as b3
     #[arg(long, value_name = "ID", value_parser = checked::<Id>)]
     pub body: Option<String>,
-    /// For an STL file: mm, cm, m or in, as in inspect
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
     pub limit: Option<usize>,
-    /// Start the list at this entry. The first is 1
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,
 }
 
@@ -114,43 +119,37 @@ pub struct Section {
 pub struct Diff {
     /// The file as it was
     pub old: PathBuf,
-    /// The file as it is now. Both are STEP files, or both are STL files
+    /// The file as it is now, of the same type
     pub new: PathBuf,
-    /// For two STL files: mm, cm, m or in, as in inspect
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = "Entries to list. The default is 20")]
     pub limit: Option<usize>,
-    /// Start the list at this entry. The first is 1
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", help = FROM)]
     pub from: Option<usize>,
 }
 
 #[derive(Args, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
-    /// The file: .step, .stp or .stl
+    #[arg(help = FILE)]
     pub file: PathBuf,
-    /// A body, face, edge or point, as in measure. Without it, the whole file
+    /// A body, face, edge or point. Without it, the whole file
     #[arg(allow_hyphen_values = true, value_parser = checked::<Item>)]
     pub item: Option<String>,
-    /// A second item, to check the distance or the angle to it
+    /// A second item
     #[arg(allow_hyphen_values = true, value_parser = checked::<Item>)]
     pub to: Option<String>,
-    /// What to check, by its name in measure and inspect: diameter, radius, distance, axis_distance, angle_degrees, length, area, x_size, volume, mass_kg or bodies
+    /// diameter, radius, area, length, x_size, y_size, z_size, volume, mass_kg or bodies. Of two items: distance, angle_degrees, axis_distance or plane_distance. Not thickness, which is only sampled
     #[arg(long, value_name = "NAME")]
     pub value: String,
-    /// The smallest value allowed. Lengths are in mm
-    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    #[arg(long, value_name = "N", allow_hyphen_values = true, help = "The smallest value allowed. Lengths are in mm")]
     pub min: Option<f64>,
-    /// The largest value allowed
-    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    #[arg(long, value_name = "N", allow_hyphen_values = true, help = "The largest value allowed")]
     pub max: Option<f64>,
-    /// For an STL file: mm, cm, m or in, as in inspect
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    /// In kg/m³, to check mass_kg, as in inspect
+    /// In kg/m³, for mass_kg
     #[arg(long, value_name = "KG/M3")]
     pub density: Option<f64>,
 }
@@ -159,57 +158,56 @@ pub struct Check {
 #[group(skip)] // it is part of a command with the same name
 #[serde(deny_unknown_fields)]
 pub struct Render {
-    /// The file: .step, .stp or .stl
+    #[arg(help = FILE)]
     pub file: PathBuf,
-    /// For an STL file: mm, cm, m or in, as in inspect
-    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0))]
+    #[arg(long, value_name = "UNIT", value_parser = UNITS.map(|u| u.0), help = STL_UNITS)]
     pub units: Option<String>,
-    /// iso, front, back, left, right, top or bottom, or four for iso, front, top and right in one picture. The default is iso
+    /// iso (the default), front, back, left, right, top, bottom, or four: iso, front, top and right in one picture
     #[arg(long, value_name = "NAME", value_parser = VIEWS.iter().map(|v| v.0).chain([FOUR]).collect::<Vec<_>>())]
     pub view: Option<String>,
-    /// Look from azimuth and elevation in degrees, instead of a view: 0,0 is the front and 90,0 the right side. To repeat a picture, pass all six numbers of the camera in its reply
+    /// Instead of a view: azimuth and elevation in degrees (0,0 is the front, 90,0 the right side), or the six numbers of the camera in a reply, to repeat that picture
     #[arg(long, value_name = "AZ,EL", value_parser = camera, allow_hyphen_values = true, conflicts_with = "view")]
     pub camera: Option<Numbers>,
-    /// Fill the picture with these bodies, faces or edges, such as b3, b3.f17 or b3.f1-f6
+    /// Fill the picture with these bodies, faces or edges, such as b3 or b3.f1-f6
     #[arg(long, value_name = "ID,...", value_delimiter = ',', value_parser = checked_range)]
     #[serde(default)]
     pub fit: Vec<String>,
-    /// Enlarge the middle of the picture: 2 is twice as large
+    /// Enlarge the middle: 2 is twice as large
     #[arg(long, value_name = "N")]
     pub zoom: Option<f64>,
-    /// Width and height in pixels. The default is 512 by 512, and an assistant gets at most 2048. A small picture costs fewer tokens
-    #[arg(long, value_name = "WxH", value_parser = size)]
+    /// Width and height in pixels: 512, 512 if left out, at most 2048. Small pictures cost fewer tokens
+    #[arg(long, value_name = "WxH", value_parser = size, help = "Width and height in pixels. The default is 512x512. Small pictures cost an assistant fewer tokens")]
     pub size: Option<[u32; 2]>,
-    /// solid, or transparent to see what is inside. The default is solid
+    /// solid (the default), or transparent to see inside
     #[arg(long, value_name = "NAME", value_parser = ["solid", "transparent"])]
     pub style: Option<String>,
-    /// Leave these bodies out, to see what is behind them, such as b3 or b1-b4
+    /// Leave these bodies out, such as b1-b4
     #[arg(long, value_name = "ID,...", value_delimiter = ',', value_parser = checked_range)]
     #[serde(default)]
     pub hide: Vec<String>,
-    /// Draw only these bodies
+    /// Draw only these bodies, also ones that the file hides
     #[arg(long, value_name = "ID,...", value_delimiter = ',', value_parser = checked_range)]
     #[serde(default)]
     pub isolate: Vec<String>,
-    /// Draw these bodies, faces or edges in orange, also several as in b3.f1-f6
+    /// Draw these bodies, faces or edges in orange
     #[arg(long, value_name = "ID,...", value_delimiter = ',', value_parser = checked_range)]
     #[serde(default)]
     pub highlight: Vec<String>,
-    /// Write IDs on the picture: bodies or faces. The default is none
+    /// Write IDs on the picture: bodies, faces or none (the default)
     #[arg(long, value_name = "WHAT", value_parser = Labels::NAMES)]
     pub labels: Option<String>,
-    /// Draw the box around the model, with its three sizes
+    /// Draw the box around the model and its three sizes
     #[arg(long)]
     #[serde(default)]
     pub envelope: bool,
-    /// Cut the model open with a plane, to see inside: a direction x, y, z, and the plane's distance from the origin along it in mm. The side that the direction points to is removed: 0,0,1,25 removes everything above z = 25. Look from that side
+    /// Cut the model open with a plane: a direction x, y, z, and its distance from the origin along it in mm. 0,0,1,25 removes the side it points to, everything above z = 25. Look from there
     #[arg(long, value_name = "NX,NY,NZ,OFFSET", value_parser = plane, allow_hyphen_values = true)]
     pub section: Option<[f64; 4]>,
-    /// Find and draw the sharp edges of an STL file
+    /// Draw the sharp edges of an STL file
     #[arg(long)]
     #[serde(default)]
     pub stl_edges: bool,
-    /// The color behind the model, such as FFFFFF. The default is E9EBED
+    /// The color behind the model: E9EBED if left out
     #[arg(long, value_name = "RRGGBB", value_parser = |text: &str| hex(text).map(|_| text.to_string()))]
     pub background: Option<String>,
 }
@@ -224,6 +222,7 @@ pub fn hex(text: &str) -> Result<[u8; 3], String> {
 /// Two or six of them.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
+#[schemars(inline)]
 pub struct Numbers(pub Vec<f64>);
 
 /// So that a slip on the command line is wrong usage, and not a failure after a long wait.

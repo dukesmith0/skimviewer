@@ -196,6 +196,7 @@ mod tests {
             "inspect a.step --expand everything",
             "inspect a.step --limit 1",
             "inspect a.step --from 2",
+            "inspect a.step --fields ids",
             "find a.step --radius 0",
             "find a.step --radius=-3",
             "find a.step --radius nan",

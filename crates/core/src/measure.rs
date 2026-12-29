@@ -689,6 +689,9 @@ fn tell(out: &mut Json, values: &[Value], basis: Basis) {
     }
 }
 
+/// What `list` and `neighbors` can say about a face.
+pub const FACE_FIELDS: &[&str] = &["id", "type", "area", "radius", "half_angle_degrees", "ring_radius", "tube_radius", "point", "normal", "axis_point", "axis", "center", "edges", "basis", "area_basis", "problem"];
+
 /// Which faces to list. What is `None` does not matter.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter<'a> {

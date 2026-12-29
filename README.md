@@ -111,7 +111,7 @@ skimview render  bracket.step -o bracket.png --view iso
 skimview export  bracket.step -o bracket.stl
 ```
 
-`skimview help` lists everything. Add `--json` for scripts.
+`skimview help` lists everything. Add `--json` for scripts. For a short list, name the fields you want: `skimview find bracket.step --type cylinder --fields id,radius`.
 
 ## For AI assistants
 

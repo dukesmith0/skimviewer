@@ -211,7 +211,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **A very large STL file needs much memory:** 2.8 GB for a moment and then 1.1 GB for 9.5 million triangles, 0.42 and then 0.33 GB for 950,000. If there is not enough, it says so and does not open
 - **`plate_5000_holes`,** with 5,000 holes in one face, does not finish with any repair. A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **10,000 bodies** are slower than 60 pictures a second when a section cuts them, and miss the 50 ms for an MCP picture with face labels
-- **The distance between two rings written as splines can be too large,** and is still marked "exact": 2 of 30,869 random pairs of boxes, balls, cylinders, cones and rings, by up to 0.7 mm
+- **The distance between two rings can be too large** if they are almost equally close in two places, and is still marked "exact": 2 of 3,000 random pairs of rings, by up to 0.8 mm
 - **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The whole body is not affected
 - **Tolerances and other notes in a STEP file (PMI) are not read.** Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different

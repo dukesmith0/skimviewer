@@ -399,17 +399,21 @@ class Distances(unittest.TestCase):
         self.assertAlmostEqual(self.distance(ball, "p1,2,3", "b0")["distance"], 0, delta=1e-6)  # inside the solid
         self.assertAlmostEqual(self.distance(ball, "p1,2,3", "f0.0")["distance"], 12 - math.sqrt(14), delta=1e-6)  # to its surface
 
+    def both(self, first, second):
+        """The exact geometry of two STEP files as the bodies b0 and b1 of one."""
+        file, exact = self.dir / "both.step", self.dir / "both.brep"
+        file.write_text(first[:first.index("ENDSEC;\nEND-ISO")] + re.sub(r"#(\d+)", r"#1000\1", second[second.index("DATA;") + 5:]))
+        run = bench(file, "--exact", exact)
+        self.assertEqual((json.loads(run.stdout)["bodies"], json.loads(run.stdout)["failed_faces"]), (2, 0))
+        return exact
+
     def test_a_turned_cylinder_beside_a_cone(self):
         """OCCT alone finds a place on the cone that is not the closest one."""
         cone, cylinder = ((MODELS / f"{name}.step").read_text() for name in ("cone", "cylinder"))
         for old, new in (("(4.,-9.797174393179E-16,15.)", "(0.,0.,25.)"), ("(#20,#54,#77,#104)", "(#54,#77,#104)"), ("(#17,#105,#109)", "(#17,#109)")):
             self.assertEqual(cone.count(old), 1, old)
             cone = cone.replace(old, new)  # up to its tip, so without the face on top
-        cylinder = re.sub(r"#(\d+)", r"#1000\1", cylinder[cylinder.index("DATA;") + 5:])
-        file, both = self.dir / "both.step", self.dir / "both.brep"
-        file.write_text(cone[:cone.index("ENDSEC;\nEND-ISO")] + cylinder)
-        run = bench(file, "--exact", both)
-        self.assertEqual((json.loads(run.stdout)["bodies"], json.loads(run.stdout)["failed_faces"]), (2, 0))
+        both = self.both(cone, cylinder)
 
         def search(cos, sin, move):
             """From points all over the cone (radius 10, height 25), the distance to the cylinder (radius 5, height 20) by its formula."""
@@ -434,6 +438,47 @@ class Distances(unittest.TestCase):
                 got = self.distance(both, "b0", "b1", move, ((1, 0, 0), (0, cos, -sin), (0, sin, cos)))
                 self.assertAlmostEqual(got["distance"], search(cos, sin, move), delta=1e-6)
                 self.assertAlmostEqual(math.dist(*got["points"]), got["distance"], delta=1e-9)
+
+    def test_a_ball_beside_a_turned_ellipse(self):
+        """OCCT alone takes some places beside it for places inside it, and says 0."""
+        ball = (MODELS / "sphere.step").read_text()  # radius 12
+        egg = ball
+        for old, new in (("-1.799711739194E-31,-12.)", "0.,-20.)"), ("#22 = SPHERICAL_SURFACE('',#23,12.);", """#22 = SURFACE_OF_REVOLUTION('',#90,#93);
+#90 = ELLIPSE('',#91,30.,20.);
+#91 = AXIS2_PLACEMENT_3D('',#24,#92,#26);
+#92 = DIRECTION('',(0.,-1.,0.));
+#93 = AXIS1_PLACEMENT('',#24,#25);""")):
+            self.assertEqual(egg.count(old), 1, old)
+            egg = egg.replace(old, new)
+        both = self.both(egg, ball)
+        places = [((3, 1, 2), 0)]  # inside
+        for t in range(-75, 90, 15):  # on the normal of the ellipse, 2.5 mm from it
+            t = math.radians(t)
+            x, z = math.cos(t) / 30, math.sin(t) / 20
+            out = (2.5 + 12) / math.hypot(x, z)
+            r = 30 * math.cos(t) + out * x
+            places += [((r * math.cos(u), r * math.sin(u), 20 * math.sin(t) + out * z), 2.5) for u in (0, 1, 3)]
+        for move, want in places:
+            with self.subTest(move):
+                back = self.distance(both, "b1", "b0", [-v for v in move])
+                for got in (self.distance(both, "b0", "b1", move), back):
+                    self.assertAlmostEqual(got["distance"], want, delta=1e-6)
+                    self.assertAlmostEqual(math.dist(*got["points"]), want, delta=1e-6)
+                    self.assertTrue(got["exact"])
+
+    def test_two_rings_that_are_close_in_two_places(self):
+        """OCCT alone finds the other place, 0.87 mm apart."""
+        c, s, move = math.cos(math.radians(15)), math.sin(math.radians(15)), (-10, 30, 15)
+        turn = ((c, -s * c, s * s), (s, c * c, -c * s), (0, s, c))
+        def apart(t):  # from the middle line of the second ring (radius 20, 5 thick) to the one of the first
+            x, y, z = (20 * (row[0] * math.cos(t) + row[1] * math.sin(t)) + d for row, d in zip(turn, move))
+            return math.hypot(math.hypot(x, y) - 20, z)
+        best, reach = 0, math.pi
+        while reach > 1e-10:
+            best, reach = min((best + i / 100 * reach for i in range(-100, 101)), key=apart), reach / 20
+        got = self.distance(self.exact("torus"), "b0", "b0", move, turn)
+        self.assertAlmostEqual(got["distance"], apart(best) - 10, delta=1e-6)
+        self.assertTrue(got["exact"])
 
     def test_bad_questions(self):
         block = self.exact("block")

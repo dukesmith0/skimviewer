@@ -159,7 +159,7 @@ fn distances(folder: &Path) {
     let distance = |model: &Model, a: &str, b: &str| {
         let scene = Scene::of(model);
         let question = measure::question(model, &scene, a.parse().unwrap(), b.parse().unwrap()).unwrap();
-        let [p, q] = measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+        let ([p, q], _) = measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
         (p.distance(q), p, q)
     };
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
@@ -332,7 +332,7 @@ fn outlines(folder: &Path) {
     };
     let apart = |model: &Model, scene: &Scene, a: Item, b: Item| {
         let question = measure::question(model, scene, a, b)?;
-        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|([p, q], _)| p.distance(q))
     };
     let length = |model: &Model, scene: &Scene, body: u32| {
         edges(scene, body).iter().map(|e| measure::one(model, scene, *e).unwrap()[0]).inspect(|v| assert_eq!((v.name, v.basis), ("length", Basis::Exact))).map(|v| v.amount).sum::<f64>()
@@ -395,7 +395,7 @@ fn outlines(folder: &Path) {
     near(length(&cylinder, &cut(&cylinder, Section::new([1., 0., 0.], 0.).unwrap()), 0), 60.);
     // The kernel measures from an outline too. The plane is in the question.
     let question = measure::question(&cylinder, &scene, circle, "20,0,13".parse().unwrap()).unwrap();
-    let [p, q] = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+    let ([p, q], _) = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
     near(p.distance(q), 15f64.hypot(3.));
     let disc = Item::Whole(Id::CutFace(0, 0));
     assert_eq!(areas(&cylinder, &scene, 0).len(), 1);
@@ -505,7 +505,7 @@ fn awkward_shapes(folder: &Path) {
     };
     let measured = |model: &Model, a: &str, b: &str| {
         let question = measure::question(model, &Scene::of(model), a.parse().unwrap(), b.parse().unwrap())?;
-        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|([p, q], _)| p.distance(q))
     };
     let amount = |model: &Model, item: &str, name: &str| {
         let values = measure::one(model, &Scene::of(model), item.parse().unwrap()).unwrap();

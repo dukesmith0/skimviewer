@@ -42,6 +42,22 @@ pub fn short(value: f64) -> f64 {
     rounded(value, (6 - value.abs().log10().floor().clamp(-9., 6.) as i32) as usize)
 }
 
+/// Leaves only these fields in each entry of a list, and what says how good they are or that some are missing.
+pub fn only(facts: &mut Value, fields: &[&str]) {
+    let asked = |name: &str| fields.contains(&name);
+    let stays = |name: &str| asked(name) || matches!(name, "basis" | "failed_faces" | "problem") || name.strip_suffix("_basis").or(name.strip_prefix("more_")).is_some_and(asked);
+    for list in ["list", "faces"] {
+        let Some(entries) = facts.get_mut(list).and_then(Value::as_array_mut) else { continue };
+        entries.iter_mut().filter_map(Value::as_object_mut).for_each(|entry| entry.retain(|name, _| stays(name)));
+        let basis = entries.first().and_then(|entry| entry.get("basis")).cloned();
+        if let Some(basis) = basis.filter(|basis| !asked("basis") && entries.iter().all(|entry| entry.get("basis") == Some(basis))) {
+            // The same for all of them, so the list says it once.
+            entries.iter_mut().filter_map(Value::as_object_mut).for_each(|entry| drop(entry.remove("basis")));
+            facts["basis"] = basis;
+        }
+    }
+}
+
 pub fn cut(text: &str, letters: usize) -> String {
     match text.char_indices().nth(letters) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -115,6 +131,29 @@ mod tests {
         shorten(&mut value, 3);
         assert_eq!(value["name"].as_str().unwrap().chars().count(), LONGEST_TEXT + 1);
         assert_eq!(value.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn what_a_list_cannot_be_trusted_with_stays_in_it() {
+        let good = json!({"id": "b1.f1", "area": 2, "radius": 1});
+        let bad = json!({"id": "b1.f2", "area": 2, "area_basis": "sampled", "radius": 1, "basis": "fitted", "problem": "could not be displayed"});
+        let mut facts = json!({"basis": "exact", "count": 2, "failed_faces": {"count": 1, "ids": "b1.f2"}, "faces": [good, bad]});
+        let whole = facts.clone();
+        only(&mut facts, &["radius"]);
+        assert_eq!(facts["faces"], json!([{"radius": 1}, {"radius": 1, "basis": "fitted", "problem": "could not be displayed"}]));
+        assert_eq!((&facts["basis"], &facts["count"], &facts["failed_faces"]), (&whole["basis"], &whole["count"], &whole["failed_faces"]));
+        let mut facts = whole.clone();
+        only(&mut facts, &["area"]);
+        assert_eq!(facts["faces"][1]["area_basis"], "sampled");
+        let fitted = json!({"basis": "exact", "faces": [{"id": "b1.f1", "basis": "fitted", "radius": 1}, {"id": "b1.f2", "basis": "fitted", "radius": 1}]});
+        let (mut once, mut each) = (fitted.clone(), fitted);
+        only(&mut once, &["id"]);
+        only(&mut each, &["id", "basis"]);
+        assert_eq!(once, json!({"basis": "fitted", "faces": [{"id": "b1.f1"}, {"id": "b1.f2"}]}));
+        assert_eq!(each, json!({"basis": "exact", "faces": [{"id": "b1.f1", "basis": "fitted"}, {"id": "b1.f2", "basis": "fitted"}]}));
+        let mut parts = json!({"list": [{"ids": "b1", "name": "a", "failed_faces": 2, "properties": {"a": 1}, "more_properties": 5}]});
+        only(&mut parts, &["ids", "properties"]);
+        assert_eq!(parts["list"], json!([{"ids": "b1", "failed_faces": 2, "properties": {"a": 1}, "more_properties": 5}]));
     }
 
     #[test]

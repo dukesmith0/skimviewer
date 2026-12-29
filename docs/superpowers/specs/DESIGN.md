@@ -335,7 +335,7 @@ skimview open    FILE...                                 # in the app's window, 
 skimview mcp
 ```
 
-- Every command that lists things takes `--limit N` and `--from N`
+- Every command that lists things takes `--limit N` and `--from N`. `find` and `inspect --expand` also take `--fields NAME,...`
 - `--view four` shows iso, front, top and right in one image. `--camera` also takes the six numbers from an earlier reply, and repeats that picture
 - `--json` on every command, with a versioned schema. Always with units
 - Data goes to stdout, messages to stderr. Exit codes: 0 done, 1 could not be done, 2 wrong usage. For `check`, 0 is only a pass, 3 a fail, 4 not verified
@@ -687,6 +687,7 @@ What is not said above.
 | Export writes mm, or the file's own numbers for an STL without a unit. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
 | Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
 | An assistant gets at most 100 entries of a list. The command line has no such limit. For both, a list of metadata ends before 20,000 letters and says where to go on | Long answers cost tokens. A script may want everything, but a note can be as long as a book |
+| `fields` leaves only the named fields in the entries of `find` and `inspect --expand`. What says how good an entry is (`basis`, `failed_faces`, `problem`) or that something is missing stays. A `basis` that all listed entries share is said once, as that of the list. An unknown name is an error with the known ones, and a known one that an entry lacks is not | ID and radius of 20 cylinders of `as1` take 655 letters instead of 2,990, but shorter must not look better than it is |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
 | Then the volume, the side of a round face that the material is on, the middle of a curved face and that of its edges must be the same too, within what other triangles can change | A dimple and a dome have all the rest in common |
 | Two STL files are the same if every corner and the middle of every triangle of one lies on the other, facing the same way. On a curve, where triangles meet at less than 30°, it may lie up to three times as far away as an arc of that bend would. On a flat face, and everywhere if both have the same number of triangles, 1/100,000 of the largest coordinate. The volumes may differ by what the triangles of curves can cut off. If the triangles differ, `note` says how far apart the surfaces are | Two exports of one part have no difference (O), also with other mesh settings or six digits. The same settings give the same number of triangles, so an edit is all that can have moved them |

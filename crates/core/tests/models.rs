@@ -9,9 +9,9 @@ use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
 use skimview_core::mass::{Mass, Solid};
-use skimview_core::measure::Basis;
+use skimview_core::measure::{self, Basis, Filter};
 use skimview_core::render::Scene;
-use skimview_core::model::{Model, Part, Stated};
+use skimview_core::model::{Id, Model, Part, Stated};
 use skimview_core::{features, inspect, shot};
 
 fn expected() -> Value {
@@ -181,6 +181,32 @@ fn what_was_left_out_is_said() {
     let some = group("bodies", 1..3).unwrap();
     assert_eq!((some["count"].as_u64(), some["list"].as_array().unwrap().len(), some["list"][0]["id"].as_str()), (Some(6), 2, Some("b2")));
     assert!(group("holes", 0..9).unwrap_err().contains("parts, bodies, features, radii, file"));
+}
+
+/// Whoever asks for only some fields gets an error for a name that is not in these lists.
+#[test]
+fn every_field_of_an_entry_is_known() {
+    let mut seen = 0;
+    let mut known = |entries: &Value, fields: &[&str]| {
+        for name in entries.as_array().unwrap().iter().flat_map(|e| e.as_object().unwrap().keys()) {
+            assert!(fields.contains(&name.as_str()), "{name} is not in {fields:?}");
+            seen += 1;
+        }
+    };
+    for name in ["features", "inch_block", "nested_assembly_colors", "cone", "torus", "sphere", "spline_cylinder"] {
+        let mut model = model(name);
+        let part = &mut model.structure.bodies[0];
+        (part.description, part.material, part.layers) = ("a".into(), "b".into(), vec!["c".into()]);
+        part.properties = (0..21).map(|i| (i.to_string(), "d".into())).collect();
+        let (scene, masses) = (Scene::of(&model), some_masses(&model));
+        let matter = Matter { masses: &masses, features: &features::of(&model), density: Some(7850.) };
+        for group in inspect::GROUPS.into_iter().filter(|g| *g != "file") {
+            known(&inspect::group(&model, &scene, &matter, group, 0..usize::MAX).unwrap()["list"], inspect::fields(group));
+        }
+        known(&measure::list(&model, &scene, Filter::default(), 0..usize::MAX).unwrap()["faces"], measure::FACE_FIELDS);
+        known(&measure::neighbors(&model, &scene, Id::Face(0, 0), None, Filter::default(), 0..usize::MAX).unwrap()["faces"], measure::FACE_FIELDS);
+    }
+    assert!(seen > 500, "{seen}");
 }
 
 /// All bodies of a cached model are in one block of memory. Counted once for each body, a large assembly had gigabytes.

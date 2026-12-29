@@ -31,6 +31,21 @@ pub struct Matter<'a> {
     pub density: Option<f64>,
 }
 
+/// What the entries of a group can say. None of them says all of it.
+pub fn fields(group: &str) -> &'static [&'static str] {
+    match group {
+        "parts" => &["ids", "name", "size", "color", "copies", "faces", "failed_faces", "part_id", "description", "material", "layers", "properties", "more_properties"],
+        "bodies" => &["id", "name", "in", "size", "middle", "size_basis", "color", "hidden_in_file", "area", "volume", "basis", "center_of_mass", "mass_kg", "density"],
+        "features" => &[
+            "feature", "count", "diameter", "depth", "radius", "leg", "angle_degrees", "length", "width", "at", "axis", "faces", "tip_angle_degrees", "counterbore_diameter", "counterbore_depth",
+            "countersink_diameter", "countersink_angle_degrees", "groove_diameter", "groove_width", "why", "basis",
+        ],
+        "radii" => &["radius", "faces", "such_as"],
+        "metadata" => &["of", "name", "value"],
+        _ => &[], // not a list
+    }
+}
+
 pub fn summary(model: &Model, scene: &Scene, matter: &Matter) -> Value {
     let mut facts = Value::Null;
     for (entries, letters) in [(5, NAME), (4, 20), (2, 10), (1, 4)] {

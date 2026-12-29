@@ -35,6 +35,9 @@ pub struct Inspect {
     /// Start the list at this entry. The first is 1
     #[arg(long, value_name = "N", requires = "expand")]
     pub from: Option<usize>,
+    /// With expand: only these fields of each entry, such as ids and name. That makes long lists short
+    #[arg(long, value_name = "NAME,...", value_delimiter = ',', requires = "expand")]
+    pub fields: Option<Vec<String>>,
     /// In kg/m³, to get the mass. Only one that somebody told you. Without it, only a density in the file counts
     #[arg(long, value_name = "KG/M3")]
     pub density: Option<f64>,
@@ -69,6 +72,9 @@ pub struct Find {
     /// Start the list at this entry. The first is 1
     #[arg(long, value_name = "N")]
     pub from: Option<usize>,
+    /// Only these fields of each entry, such as id and radius. That makes long lists short
+    #[arg(long, value_name = "NAME,...", value_delimiter = ',')]
+    pub fields: Option<Vec<String>>,
 }
 
 #[derive(Args, Debug, Deserialize, JsonSchema)]

@@ -11,10 +11,10 @@ use skimview_core::features::{self, Bend, Feature};
 use skimview_core::inspect::{FEATURES, Matter};
 use skimview_core::load::Kernel;
 use skimview_core::mass::{self, Mass};
-use skimview_core::measure::{self, Filter, Item};
+use skimview_core::measure::{self, FACE_FIELDS, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{BACKGROUND, Image, Renderer, Scene, Style};
-use skimview_core::reply::{LONGEST_METADATA, ranges, several, shorten, shorten_to};
+use skimview_core::reply::{LONGEST_METADATA, only, ranges, several, shorten, shorten_to};
 use skimview_core::section::{Section, closed};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::{cut, inspect, load, stl};
@@ -149,6 +149,7 @@ impl Desk {
 
     pub fn inspect(&mut self, ask: &Inspect, wanted: Wanted) -> Result<Value, String> {
         possible(ask.density)?;
+        let fields = known(ask.fields.as_deref(), ask.expand.as_deref().map_or(&[], inspect::fields))?;
         let range = self.range(ask.from, ask.limit);
         let open = self.open(&ask.file, ask.units.as_deref(), true, wanted)?;
         open.weigh(wanted)?;
@@ -162,7 +163,7 @@ impl Desk {
                 let facts = inspect::group(&open.model, &open.scene, &matter, group, range.clone())?;
                 // A list of long texts ends before its limit.
                 let given = facts["list"].as_array().map_or(0, Vec::len);
-                rest(facts, range.start..range.start + given)?
+                pick(rest(facts, range.start..range.start + given)?, fields)
             }
         };
         if matches!(ask.expand.as_deref(), Some("file" | "metadata")) {
@@ -193,6 +194,7 @@ impl Desk {
         if face.is_some_and(|f| body.is_some_and(|b| b != f.body())) {
             return Err("The faces next to that one belong to its own body".into());
         }
+        let fields = known(ask.fields.as_deref(), if ask.feature.is_some() { inspect::fields("features") } else { FACE_FIELDS })?;
         let range = self.range(ask.from, ask.limit);
         let open = self.open(&ask.file, None, false, wanted)?;
         if ask.feature.is_some() {
@@ -204,7 +206,7 @@ impl Desk {
             (None, Some(face)) => measure::neighbors(&open.model, &open.scene, face, bend, filter, range.clone())?,
             (None, None) => measure::list(&open.model, &open.scene, filter, range.clone())?,
         };
-        Ok(open.reply(rest(facts, range)?))
+        Ok(open.reply(pick(rest(facts, range)?, fields)))
     }
 
     pub fn measure(&mut self, ask: &Measure, wanted: Wanted) -> Result<Value, String> {
@@ -337,6 +339,26 @@ fn rest(mut facts: Value, range: Range<usize>) -> Result<Value, String> {
         facts["omitted"] = json!({ "count": count - range.len(), "next_from": range.end + 1 });
     }
     Ok(facts)
+}
+
+/// The fields that somebody asked for, if this list can have them.
+fn known<'a>(asked: Option<&'a [String]>, list: &[&str]) -> Result<Option<Vec<&'a str>>, String> {
+    let Some(asked) = asked.filter(|names| !names.is_empty()) else { return Ok(None) };
+    if list.is_empty() {
+        return Err("fields only goes with expand, and there with parts, bodies, features, radii or metadata".into());
+    }
+    let names: Vec<_> = asked.iter().flat_map(|text| text.split(',')).map(str::trim).collect();
+    match names.iter().find(|name| !list.contains(name)) {
+        Some(name) => Err(format!("There is no field {name}. Use {}", list.join(", "))),
+        None => Ok(Some(names)),
+    }
+}
+
+fn pick(mut facts: Value, fields: Option<Vec<&str>>) -> Value {
+    if let Some(names) = fields {
+        only(&mut facts, &names);
+    }
+    facts
 }
 
 fn ids(list: &[String]) -> Result<Vec<Id>, String> {

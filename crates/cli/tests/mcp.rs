@@ -282,6 +282,71 @@ fn metadata_comes_in_full() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Twenty cylinders are 2,000 letters and more, and mostly only their IDs and radii matter.
+#[test]
+fn a_list_has_only_the_fields_that_were_asked_for() {
+    let folder = std::env::temp_dir().join(format!("skimview-fields-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut model = skimview_core::load::open(&fixtures().join("features.skim"), false, &mut |_| true).unwrap();
+    // The same plate twice has 32 cylinders. One face of it failed.
+    let placed = model.structure.nodes.iter().find(|n| n.body == 0).unwrap().clone();
+    model.structure.nodes.push(placed);
+    let cache = skimview_core::cache::Cache::new(folder.clone(), u64::MAX);
+    cache.store("two", &model).unwrap();
+    let mut session = Session::start(&folder);
+    let names = |entry: &Value| entry.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+
+    let ask = json!({"file": "two.skim", "type": "cylinder", "fields": ["id", "radius"]});
+    let result = session.call("find", ask.clone());
+    let letters = result["content"][0]["text"].as_str().unwrap();
+    assert!(letters.len() < 800, "{} letters: {letters}", letters.len());
+    let facts = session.facts("find", ask);
+    assert_eq!((facts["faces"].as_array().unwrap().len(), &facts["count"], &facts["basis"]), (20, &json!(32), &json!("exact")));
+    assert!(facts["faces"].as_array().unwrap().iter().all(|f| names(f) == ["id", "radius"]), "{facts}");
+    let all = session.facts("find", json!({"file": "two.skim", "type": "cylinder", "fields": null}));
+    assert_eq!(all, session.facts("find", json!({"file": "two.skim", "type": "cylinder"})));
+    assert_eq!((&all["faces"][3]["id"], &all["faces"][3]["radius"]), (&facts["faces"][3]["id"], &facts["faces"][3]["radius"]));
+
+    // A plane has no radius, and that is no mistake.
+    let planes = session.facts("find", json!({"file": "two.skim", "type": "plane", "limit": 1, "fields": ["radius", " normal, id"]}));
+    assert_eq!(names(&planes["faces"][0]), ["id", "normal"]);
+    let next = session.facts("find", json!({"file": "two.skim", "next_to": "b1.f3", "fields": ["edges"]}));
+    assert_eq!(names(&next["faces"][0]), ["edges"]);
+    let holes = session.facts("find", json!({"file": "two.skim", "feature": "hole", "fields": ["diameter", "count"]}));
+    assert_eq!((names(&holes["list"][0]), &holes["names"]), (vec!["count".to_string(), "diameter".into()], &json!("inferred from the geometry")));
+    let parts = session.facts("inspect", json!({"file": "two.skim", "expand": "parts", "fields": ["ids", "copies"]}));
+    assert_eq!(parts["list"], json!([{"ids": "b1-b2", "copies": 2}]));
+
+    for (tool, more, message) in [
+        ("find", json!({"fields": ["diametre"]}), "no field diametre. Use id, type, area, radius"),
+        ("find", json!({"fields": ["diameter"]}), "no field diameter"), // only a hole has one
+        ("find", json!({"feature": "hole", "fields": ["id"]}), "Use feature, count"),
+        ("inspect", json!({"expand": "radii", "fields": ["ids"]}), "Use radius, faces, such_as"),
+        ("inspect", json!({"expand": "file", "fields": ["name"]}), "only goes with expand"),
+        ("inspect", json!({"fields": ["ids"]}), "only goes with expand"),
+    ] {
+        let mut arguments = json!({"file": "two.skim"});
+        arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let error = session.error(tool, arguments.clone());
+        assert!(error.contains(message), "{arguments}: {error}");
+    }
+    session.end();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Whatever says how good an entry is comes with it, asked for or not.
+#[test]
+fn fields_never_hide_how_good_an_entry_is() {
+    let folder = std::env::temp_dir().join(format!("skimview-good-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(fixtures().join("spline_cylinder.skim"), folder.join("spline.skim")).unwrap();
+    let mut session = Session::start(&folder);
+    let facts = session.facts("find", json!({"file": "spline.skim", "type": "cylinder", "fields": ["id"]}));
+    assert_eq!((&facts["basis"], &facts["faces"]), (&json!("fitted"), &json!([{"id": "b1.f1"}])), "{facts}");
+    session.end();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Whoever made the file can write anything into it.
 #[test]
 fn a_long_list_of_long_texts_is_cut() {
@@ -356,6 +421,7 @@ fn the_command_line_gives_the_same_answers() {
         (json!({"file": "nested_assembly_colors.skim", "body": "b2", "type": "cylinder", "limit": 1}), vec!["find", "nested_assembly_colors.skim", "--body", "b2", "--type", "cylinder", "--limit", "1"]),
         (json!({"file": "block.skim", "item": "b1.e1.start", "to": "0,0,0"}), vec!["measure", "block.skim", "b1.e1.start", "0,0,0"]),
         (json!({"file": "features.skim", "expand": "features", "limit": 3}), vec!["inspect", "features.skim", "--expand", "features", "--limit", "3"]),
+        (json!({"file": "features.skim", "body": "b1", "fields": ["id", "area"]}), vec!["find", "features.skim", "--body", "b1", "--fields", "id,area"]),
         (json!({"file": "features.skim", "feature": "hole"}), vec!["find", "features.skim", "--feature", "hole"]),
         (json!({"file": "features.skim", "next_to": "b1.f3", "edge": "convex"}), vec!["find", "features.skim", "--next-to", "b1.f3", "--edge", "convex"]),
         (json!({"file": "block.skim", "item": "b1.e1", "value": "length", "min": 1}), vec!["check", "block.skim", "b1.e1", "--value", "length", "--min", "1"]),

@@ -222,6 +222,10 @@ impl Desk {
                     _ => facts[name] = value.clone(),
                 }
             }
+            // Without a volume there is no center of mass, and only its box says where it is.
+            if facts.get("center_of_mass").is_none() {
+                facts["middle"] = json!(open.scene.envelope(b).map(|(low, high, _)| ((low + high) / 2.).to_array()));
+            }
         }
         Ok(open.reply(facts))
     }

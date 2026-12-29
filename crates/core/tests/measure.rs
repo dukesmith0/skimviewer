@@ -5,7 +5,7 @@ mod common;
 use common::{model, placed};
 use glam::{DAffine3, DQuat, DVec3, dvec3};
 use skimview_core::measure::{self, Basis, Filter, Item, Spot, Value, along, describe, faces, on_model, one, two};
-use skimview_core::model::{FACE_KINDS, Id, Model};
+use skimview_core::model::{FACE_KINDS, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use std::path::Path;
 
@@ -384,5 +384,146 @@ fn the_material_behind_a_face_has_a_thickness() {
         let face = round.geometry[0].as_ref().unwrap().faces().iter().position(|f| FACE_KINDS[f.kind as usize] == kind).unwrap();
         let [least, most] = thickness(&round, 0, face as u32);
         assert!(least > 0.98 * across && most <= across, "{name}: {least} to {most}");
+    }
+}
+
+fn told(model: &Model, items: &[Item]) -> serde_json::Value {
+    measure::report(Path::new("none.step"), model, &Scene::of(model), items, &|| true).unwrap()
+}
+
+fn at(facts: &serde_json::Value, name: &str) -> DVec3 {
+    let list = facts[name].as_array().unwrap_or_else(|| panic!("no {name} in {facts}"));
+    DVec3::from_slice(&list.iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_face_that_moved_is_somewhere_else() {
+    // As it is, moved, turned a quarter around x and moved, and mirrored in x and moved.
+    let turned = DAffine3::from_rotation_translation(DQuat::from_rotation_x(90f64.to_radians()), dvec3(3., 0., 0.));
+    let mirrored = DAffine3 { translation: dvec3(3., 0., 0.), ..DAffine3::from_scale(dvec3(-1., 1., 1.)) };
+    let places = [DAffine3::IDENTITY, DAffine3::from_translation(dvec3(3., 4., 0.)), turned, mirrored];
+
+    // 10 mm wide in x, so the side that looks along x lies at 5, and 3 mm further on in the others.
+    let block = placed("block", &places);
+    let scene = Scene::of(&block);
+    for (body, x) in (0..).zip([5., 8., 8., 8.]) {
+        let all = faces(&scene, Filter { body: Some(body), ..Default::default() });
+        let side = all.iter().map(|(id, _)| told(&block, &[Item::Whole(*id)])).find(|f| at(f, "normal").distance(DVec3::X) < 1e-9).unwrap();
+        assert!((at(&side, "point").x - x).abs() < 1e-9 && side["basis"] == "exact" && side["point_basis"].is_null(), "{side}");
+    }
+
+    // A radius of 5 around z.
+    let cylinder = placed("cylinder", &places);
+    for ((id, _), (x, y)) in faces(&Scene::of(&cylinder), Filter { kind: Some("cylinder"), ..Default::default() }).into_iter().zip([(0., Some(0.)), (3., Some(4.)), (3., None), (3., Some(0.))]) {
+        let facts = told(&cylinder, &[Item::Whole(id)]);
+        let (point, axis) = (at(&facts, "axis_point"), at(&facts, "axis"));
+        assert!((point.x - x).abs() < 1e-9 && y.is_none_or(|y| (point.y - y).abs() < 1e-9), "{facts}");
+        assert!(axis.abs().distance(if y.is_none() { DVec3::Y } else { DVec3::Z }) < 1e-9, "{facts}");
+    }
+    let ball = placed("sphere", &places);
+    assert_eq!(at(&told(&ball, &[item("b2.f1")]), "center") - at(&told(&ball, &[item("b1.f1")]), "center"), dvec3(3., 4., 0.));
+
+    // As `find` says it.
+    for (id, _) in faces(&scene, Filter::default()) {
+        let (one, listed) = (told(&block, &[Item::Whole(id)]), describe(&block, &scene, id).unwrap());
+        assert_eq!((&one["point"], &one["normal"]), (&listed["point"], &listed["normal"]));
+    }
+}
+
+#[test]
+fn the_place_of_a_spline_is_not_called_exact() {
+    let fitted = common::altered("block", |_, faces, _, _| faces[0].flags |= RECOGNIZED);
+    let facts = told(&fitted, &[item("b1.f1")]);
+    assert_eq!((&facts["basis"], &facts["point_basis"], &facts["normal_basis"]), (&"exact".into(), &"fitted".into(), &"fitted".into()), "{facts}");
+
+    // Of a freeform face, only its triangles tell where it is. The sides of a block are 5, 10 or 15 mm from its middle.
+    let freeform = common::altered("block", |_, faces, _, _| faces[0].kind = 0);
+    let facts = told(&freeform, &[item("b1.f1")]);
+    let middle = at(&facts, "middle");
+    assert!([5., 10., 15.].iter().any(|d| (middle.length() - d).abs() < 1e-4) && middle.abs().max_element() == middle.length(), "{facts}");
+    assert_eq!((&facts["basis"], &facts["middle_basis"]), (&"exact".into(), &"sampled".into()), "{facts}");
+    assert!(facts["point"].is_null());
+}
+
+#[test]
+fn an_edge_that_moved_is_somewhere_else() {
+    let places = [DAffine3::IDENTITY, DAffine3::from_translation(dvec3(3., 4., 7.))];
+    let block = placed("block", &places);
+    for line in edges(&block, 1) {
+        let Id::Edge(_, i) = line else { unreachable!() };
+        let [here, moved] = [0, 1].map(|b| told(&block, &[Item::Whole(Id::Edge(b, i))]));
+        for (name, spot) in [("start", Spot::Start), ("end", Spot::End)] {
+            assert_eq!(at(&here, name).abs(), dvec3(5., 10., 15.), "a corner of the block");
+            assert_eq!(at(&moved, name) - at(&here, name), dvec3(3., 4., 7.));
+            assert_eq!(at(&here, name), at(&told(&block, &[Item::Spot(line, spot)]), "point"));
+        }
+    }
+    let cylinder = placed("cylinder", &places);
+    for circle in edges(&cylinder, 2) {
+        let Id::Edge(_, i) = circle else { unreachable!() };
+        let facts = told(&cylinder, &[Item::Whole(Id::Edge(1, i))]);
+        assert!((at(&facts, "center") - dvec3(3., 4., 0.)).truncate().length() < 1e-9 && at(&facts, "axis").abs() == DVec3::Z, "{facts}");
+        assert!(facts["start"].is_null() && facts["end"].is_null(), "a whole circle starts anywhere: {facts}");
+    }
+    // An arc can turn around its center.
+    let round = model("features");
+    let arcs: Vec<_> = edges(&round, 2).into_iter().map(|e| told(&round, &[Item::Whole(e)])).filter(|f| f["length"].as_f64().unwrap() < 6. * f["radius"].as_f64().unwrap()).collect();
+    assert!(!arcs.is_empty() && arcs.iter().all(|f| (at(f, "start").distance(at(f, "center")) - f["radius"].as_f64().unwrap()).abs() < 2e-3 && f["end"].is_array()), "{arcs:?}");
+}
+
+#[test]
+fn a_distance_of_0_says_what_it_leaves_open() {
+    const OPEN: Option<&str> = Some("touching or overlapping, not known which");
+    const TOUCH: Option<&str> = Some("none, they only touch");
+    const POINT: Option<&str> = Some("on the surface or inside, not known which");
+    // 10 x 20 x 30 mm around the origin, and a second one at another place.
+    let pair = |second: DAffine3| Scene::of(&placed("block", &[DAffine3::IDENTITY, second]));
+    let up = |z: f64| DAffine3::from_translation(dvec3(0., 0., z));
+    let both = |scene: &Scene, a: &str, b: &str| {
+        let (one, other) = (measure::overlap(scene, item(a), item(b)), measure::overlap(scene, item(b), item(a)));
+        assert_eq!(one, other);
+        one
+    };
+    for (second, expected) in [
+        (up(29.), OPEN),
+        (up(30.), TOUCH),
+        (up(-30.), TOUCH),
+        (up(30. - 1e-12), TOUCH), // what rounding leaves over
+        (up(30. - 1e-6), OPEN),
+        // Its 20 mm lie along z now, and it is 25 mm further up.
+        (DAffine3::from_rotation_translation(DQuat::from_rotation_x(90f64.to_radians()), dvec3(0., 0., 25.)), TOUCH),
+        (DAffine3::from_rotation_translation(DQuat::from_rotation_x(90f64.to_radians()), dvec3(0., 0., 24.)), OPEN),
+        (DAffine3 { translation: dvec3(10., 0., 0.), ..DAffine3::from_scale(dvec3(-1., 1., 1.)) }, TOUCH),
+        // It does lie on top, but the box of a turned body comes from triangles.
+        (DAffine3::from_rotation_translation(DQuat::from_rotation_z(0.5), dvec3(0., 0., 30.)), OPEN),
+    ] {
+        let scene = pair(second);
+        for (a, b) in [("b1", "b2"), ("b1.f1", "b2.f1"), ("b1", "b2.f3"), ("b1.e1", "b2"), ("b1.e1", "b2.e2")] {
+            assert_eq!(both(&scene, a, b), expected, "{a} {b} {second:?}");
+        }
+    }
+    let scene = pair(up(29.));
+    for (a, b) in [("b1.f1", "b1.f2"), ("b1", "b1.f1"), ("b1.e1", "b1.f2"), ("b1.f1", "1,2,3"), ("b1.e1", "b2.e1.start"), ("1,2,3", "1,2,3.0"), ("b1", "b1.e1.start"), ("b1", "b1.e1.middle")] {
+        assert_eq!(both(&scene, a, b), None, "{a} {b}");
+    }
+    for (a, b) in [("b1", "1,2,3"), ("b1", "b2.e1.start"), ("b1", "b1.e1.center")] {
+        assert_eq!(both(&scene, a, b), POINT, "{a} {b}");
+    }
+
+    // A box that misses a face says nothing.
+    let mut broken = common::failed_face("block", 0);
+    broken.structure.nodes = common::nodes(&[DAffine3::IDENTITY, up(30.)]);
+    assert_eq!(both(&Scene::of(&broken), "b1", "b2"), OPEN);
+
+    // In the answer it stands only beside a distance of 0. The edges at x = -5, y = -10 stand on each other.
+    let ask = |z: f64| {
+        let model = placed("block", &[DAffine3::IDENTITY, up(z)]);
+        let upright = edges(&model, 1).into_iter().find(|e| { let f = told(&model, &[Item::Whole(*e)]); (at(&f, "start") - at(&f, "end")).truncate().length() < 1e-9 }).unwrap();
+        let Id::Edge(_, i) = upright else { unreachable!() };
+        told(&model, &[Item::Whole(upright), Item::Whole(Id::Edge(1, i))])
+    };
+    for (z, distance, expected) in [(29., 0., OPEN), (30., 0., TOUCH), (31., 1., None)] {
+        let facts = ask(z);
+        assert_eq!((facts["distance"].as_f64(), facts["overlap"].as_str()), (Some(distance), expected), "{facts}");
     }
 }

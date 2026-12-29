@@ -35,7 +35,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Measure from the geometry. One item: size, volume, area, length, radius, diameter, and the thickness of the material behind a face. That is sampled at a few places and can miss a thinner one, so also measure from the other side, such as the floor of a pocket. Two items: the smallest distance, the angle, and the distance between axes or parallel planes. Distance 0 means that they touch or overlap, but not which.",
+        description = "Measure from the geometry. One item: place, size, volume, area, length, radius, diameter, and the thickness of the material behind a face. That is sampled at a few places and can miss a thinner one, so also measure from the other side, such as the floor of a pocket. Two items: the smallest distance, the angle, and the distance between axes or parallel planes. At distance 0, `overlap` says whether they only touch, or that it is not known.",
         annotations(title = "Measure", read_only_hint = true, open_world_hint = false)
     )]
     async fn measure(&self, Parameters(ask): Parameters<Measure>, context: RequestContext<RoleServer>) -> CallToolResult {

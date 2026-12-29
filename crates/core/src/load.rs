@@ -234,19 +234,17 @@ fn or_remake<T>(exact: &Path, result: Result<T, String>) -> Result<T, String> {
 
 /// Lets the kernel work out the volume, area and center of mass of every body. The JSON is described in kernel/src/exact.h.
 pub fn mass(kernel: &Kernel, exact: &Path, wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
-    or_remake(exact, answer(kernel, &["mass".as_ref(), exact.as_os_str()], wanted))
+    or_remake(exact, answer(kernel, "mass", exact, &[], wanted))
 }
 
 /// Lets the kernel work out the distance between two items. What they and the answer look like is in kernel/src/exact.h.
 pub fn measure(kernel: &Kernel, exact: &Path, question: [&str; 3], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
-    let mut arguments = vec!["measure".as_ref(), exact.as_os_str()];
-    arguments.extend(question.map(OsStr::new));
-    or_remake(exact, answer(kernel, &arguments, wanted))
+    or_remake(exact, answer(kernel, "measure", exact, &question.map(OsStr::new), wanted))
 }
 
 /// For what has one record as its answer.
-fn answer(kernel: &Kernel, arguments: &[&OsStr], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
-    let answer = run(kernel, arguments, &mut |record| match record {
+fn answer(kernel: &Kernel, command: &str, file: &Path, arguments: &[&OsStr], wanted: &mut dyn FnMut() -> bool) -> Result<model::Bytes, String> {
+    let answer = run(kernel, command, file, arguments, &mut |record| match record {
         Some(record) => Ok(Some(record.payload)),
         None if wanted() => Ok(None),
         None => Err(STOPPED.into()),
@@ -262,8 +260,7 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
     let mut failed = 0;
     for (part, cuts) in cuts.chunks(MOST).enumerate() {
         let names: Vec<String> = cuts.iter().map(|(body, plane)| format!("{body}:{plane}")).collect();
-        let mut arguments = vec!["section".as_ref(), exact.as_os_str()];
-        arguments.extend(names.iter().map(OsStr::new));
+        let arguments: Vec<&OsStr> = names.iter().map(OsStr::new).collect();
         let mut next = |record| -> Result<Option<()>, &'static str> {
             let found = match record {
                 None => None,
@@ -285,7 +282,7 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
             };
             Ok(if take(found) { None } else { Err(STOPPED)? })
         };
-        or_remake(exact, run(kernel, &arguments, &mut |record| next(record).map_err(str::to_string)))?;
+        or_remake(exact, run(kernel, "section", exact, &arguments, &mut |record| next(record).map_err(str::to_string)))?;
     }
     match failed {
         0 => Ok(()),
@@ -297,13 +294,13 @@ pub fn outlines(kernel: &Kernel, exact: &Path, cuts: &[(usize, Section)], take: 
 /// Also returns whether another try would give the same. With more memory, faces that failed may work.
 /// `how` is for the kernel.
 fn convert(kernel: &Kernel, path: &Path, how: &[&str], exact: Option<&Path>, on: &mut dyn FnMut(Event) -> bool) -> Result<(Model, bool), String> {
-    let mut arguments = vec!["load".as_ref(), path.as_os_str()];
-    arguments.extend(how.iter().map(OsStr::new));
-    if let Some(exact) = exact {
+    let mut arguments: Vec<&OsStr> = how.iter().map(OsStr::new).collect();
+    let exact = exact.map(any_length);
+    if let Some(exact) = &exact {
         arguments.extend(["--exact".as_ref(), exact.as_os_str()]);
     }
     let mut model: Option<Model> = None;
-    let (model, short_of_memory) = run(kernel, &arguments, &mut |record| {
+    let (model, short_of_memory) = run(kernel, "load", path, &arguments, &mut |record| {
         let next = match record {
             Some(record) => accept(&mut model, record, on).map_err(|e| format!("the STEP converter sent something unreadable: {e}"))?,
             None if on(Event::Waiting) => Next::Go,
@@ -320,13 +317,20 @@ fn convert(kernel: &Kernel, path: &Path, how: &[&str], exact: Option<&Path>, on:
     Ok((model, !failed || !short_of_memory))
 }
 
-/// Starts the kernel and hands over what it sends, until `take` has what it wants. In between, `take` gets `None`
+/// The same file by a path that every Windows takes, however long it is. A new file needs its folder. Some drives cannot
+/// say it, and then the path stays as it is.
+fn any_length(path: &Path) -> PathBuf {
+    let new = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+    path.canonicalize().ok().or_else(new).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Starts the kernel on a file and hands over what it sends, until `take` has what it wants. In between, `take` gets `None`
 /// several times a second, as a chance to stop with an error. Also returns whether the kernel ran short of memory.
-fn run<T>(kernel: &Kernel, arguments: &[&OsStr], take: &mut dyn FnMut(Option<Record>) -> Result<Option<T>, String>) -> Result<(T, bool), String> {
+fn run<T>(kernel: &Kernel, what: &str, file: &Path, arguments: &[&OsStr], take: &mut dyn FnMut(Option<Record>) -> Result<Option<T>, String>) -> Result<(T, bool), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const BELOW_NORMAL_PRIORITY: u32 = 0x4000;
     let mut command = Command::new(&kernel.program);
-    command.args(arguments).creation_flags(if kernel.in_background { CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY } else { CREATE_NO_WINDOW });
+    command.arg(what).arg(any_length(file)).args(arguments).creation_flags(if kernel.in_background { CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY } else { CREATE_NO_WINDOW });
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("cannot start the STEP converter: {e}"))?;
     // Ends the kernel when dropped, and when this process ends for any reason.

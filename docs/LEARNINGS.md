@@ -14,16 +14,23 @@
 - **The number of threads never changes the result:** 1, 2, 4 and 16 gave the same bytes for five large files
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
 - **Areas can be 2.6 % off without a warning,** in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces (`measure_area` in `send.cpp`)
+- **On extruded and turned curves OCCT takes too few points for an area,** up to 61 % off in the careful mode, and 2.4 % for an ellipse even at 1e-9. Only below 1e-3 does it look at its error at all (`BRepGProp_Gauss.cxx`). Never use it there as the truth. `swept_area` in `send.cpp` integrates along the outline
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
 - **A `BRepGProp_Domain` can be walked along once.** The volume used it up, and the area with the same one was 0, without an error (`masses` in `exact.cpp`)
 - **A volume can agree in all 16 digits at 1e-6 and 1e-9, and still be 2e-6 off.** OCCT stores the outline of a slanted cylinder end as an approximation
 - **OCCT's estimate of a volume's error is far too small:** below 1e-7 for `Ventilator`, where three precisions differ by 3.8e-5. Compare two precisions
 - **The smallest distance misses shapes that cross with no edge nearby,** such as two balls. Check for crossing separately (`exact.cpp`)
+- **The smallest distance to a cone can be too large,** by up to 1.7 mm, and was in 29 of 282 places of a cylinder beside a pointed cone. Between two rings or other curved faces it can be the wrong valley. From a point it is right, so `distance` in `exact.cpp` goes to and fro between the two bodies, once from OCCT's place and once from the closest triangles
+- **OCCT can take a point beside a turned ellipse for one inside it,** and `BRepExtrema_DistShapeShape` then says 0 for two bodies that are apart. Give it the faces and not the solid, which is also up to five times faster, and ask the closest face which side the point is on (`inside` in `exact.cpp`)
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
+- **A reference to something that is not in the file, or of a type that OCCT does not know, is an empty handle.** `count_lost_faces` in `reader.cpp` counts them in the lists of the shells
+- **A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` divides by its scale in OCCT,** the place too, and never mirrors, so other programs built on it show such parts in the wrong size. The standard (ISO 10303-42) says origin + scale * axes * point (`correct` in `reader.cpp`)
+- **An edge without a curve can leave a face with a surface without an end.** Its box is `IsOpen` and its box and area read as 1e100, which became the size of the model. Ask `IsOpen`, not only `IsVoid`, before a box becomes numbers
 - **It writes to stdout in two ways,** which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines, and a cut on one gave 5,439 instead of 5,681 mm². Ask `GeomLib_IsPlanarSurface` (`flat_faces_as_splines` in `tests/kernel.rs`)
 - **`BRepAlgoAPI_Section` crashes on a face without a surface** (0xC0000005), such as the ready-made triangles of AP242 files. All other cuts of the request are lost with it. Ask `triangles_only` for every face first
 - **`BOPAlgo_Tools::WiresToFaces` also returns the air inside a hollow cut.** Going inward, material and air take turns at every line. `BRepAlgoAPI_Common` returns only material, but takes three times as long as the whole section
+- **OCCT can find the face of a cut and no triangles for it,** with an area and no error: a hole 1e-7 mm over a wall (`hole_over_the_wall.step`). Flag every face without triangles, or `Geometry::parse` refuses the whole batch
 
 ## Windows
 
@@ -33,6 +40,7 @@
 - **A Job Object does not say that its memory limit was hit.** A peak of 90 % or more of the limit counts as hit
 - **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is 0.14 s. The kernel's stand-in in the tests needs that too
 - **Only looking at `\\server\share` sends the user's sign-in details to that server.** Check a path as text before touching the disk
+- **A path of more than 260 characters needs `LongPathsEnabled` in Windows and `longPathAware` in the program.** Rust's own functions manage without, C++ does not. Every path for the kernel goes through `any_length` in `load.rs`, which gives `\\?\...`
 - **A memory-mapped file on a stick or network drive ends the program when the drive goes away.** Map only our own cache, and copy everything else
 - **`subprocess.run(["some/folder/x.exe"])` fails with "file not found",** although the file is there. Windows starts no program by a relative path with `/`. Use `os.path.abspath`
 - **`command | tail || exit` never exits,** because only `tail` counts. A failed build went unnoticed, and the old kernel was compared with itself. Use `set -o pipefail`, and check that the two files to compare differ

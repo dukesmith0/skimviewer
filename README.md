@@ -119,7 +119,7 @@ skimview export  bracket.step -o bracket.stl
 
 ## Not there yet
 
-`.obj` and `.3mf` files, Linux and macOS, changing metadata, your own accent color, and tolerances, datums and notes in STEP files (PMI).
+`.obj` and `.3mf` files, Linux and macOS, changing metadata, your own accent color, and tolerances and datums in STEP files (PMI).
 
 ## Build it yourself
 

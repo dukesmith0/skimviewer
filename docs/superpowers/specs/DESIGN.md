@@ -142,7 +142,7 @@ For everything else:
 
 ## 4. Cache
 
-In `%LOCALAPPDATA%\SkimViewer\cache`. The key is the hash of the file's contents, the cache format version, the bytes of the kernel program and the mesh settings. The same sources give the same kernel bytes (`/Brepro`), so an update that leaves the kernel alone keeps the cache.
+In `%LOCALAPPDATA%\SkimViewer\cache`. The key is the hash of the file's contents, the cache format version, the bytes of the kernel program, which contain the version of OCCT, and the mesh settings. The same sources give the same kernel bytes (`/Brepro`), so an update that leaves the kernel alone keeps the cache.
 
 One flat file per model that can be memory-mapped:
 
@@ -385,7 +385,8 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group.
-- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted. Texts in the answers are cut after 200 letters. In `--expand metadata` and `--expand file` a value is cut after 2,000, and the list of metadata ends before the entry with which it would have more than 20,000 letters
+- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties, notes. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted. Texts in the answers are cut after 200 letters. In `--expand metadata` and `--expand file` a value is cut after 2,000, and the list of metadata ends before the entry with which it would have more than 20,000 letters
+- **Notes are shown word for word and never interpreted** (O). A note is a property that the file calls "semantic text", the standard name, or a `TEXT_LITERAL` of older files. Properties of a face with another name are not notes, and neither are the checksums ("validation property"), which repeat the same texts. The summary counts the notes, and without a material it says that a note may name one
 
 **Volume, surface area and center of mass** are part of `inspect`, for the file and each body.
 
@@ -492,7 +493,7 @@ Nothing here is started before the owner says so. The order is not fixed (O).
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **`.obj` and `.3mf` files** (O). They fit the goal of viewing 3D object files
-- **PMI** (O): tolerances, datums and notes, in app, CLI and MCP. The largest gain for assistants, because all that they got wrong with SkimViewer in the AI test was a tolerance. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
+- **PMI** (O): tolerances and datums, in app, CLI and MCP, and notes in the app. The largest gain for assistants, because all that they got wrong with SkimViewer in the AI test was a tolerance. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
 
 **Change metadata** in app, CLI and MCP. It can never change the shape:
 
@@ -586,6 +587,7 @@ What is not said above.
 | Windows 10 22H2, 64-bit, is the oldest (O) | Assumed. Tested only on Windows 11 so far |
 | Per-instance transforms are kept | So that an exploded view can be added (O) |
 | Parts that the file hides stay hidden, and the CLI says so | It is what the author saw. `--isolate` shows them |
+| What is on a hidden and on a visible layer shows | OCCT's viewer does the same, and a part that is hidden by mistake is worse than one that shows |
 | Parts stored in other files are not opened, only counted and reported | A stranger's file should not make us open other files |
 | Files with ready-made triangles are shown as they are | They have no exact geometry. Their sizes are "sampled", with the note "mesh-based" in `check` |
 | The kernel may use half of the PC's memory, and be silent for 5 minutes | One hard body can take minutes |

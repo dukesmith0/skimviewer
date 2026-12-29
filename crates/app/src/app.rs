@@ -286,7 +286,7 @@ pub struct Measurement {
 
 /// For the kernel. Dropping this stops it.
 struct Waiting {
-    answer: Receiver<Result<[DVec3; 2], String>>,
+    answer: Receiver<Result<([DVec3; 2], Basis), String>>,
     basis: Basis,
     _wanted: Arc<()>,
 }
@@ -951,7 +951,7 @@ impl App {
         if let Some((answer, basis)) = answer {
             self.measurement.waiting = None;
             match answer {
-                Ok(points) => self.measurement.found(points, basis),
+                Ok((points, sure)) => self.measurement.found(points, basis.max(sure)),
                 Err(problem) => self.measurement.problem = Some(problem),
             }
         }

@@ -3,6 +3,7 @@
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <NCollection_IndexedMap.hxx>
@@ -12,6 +13,8 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <XSAlgo_ShapeProcessor.hxx>
 
 #include <algorithm>
@@ -64,6 +67,16 @@ void repair(Body& body, Repair level) {
   }
   body.face_colors = std::move(colors);
   body.bad_faces = std::move(bad);
+  // OCCT keeps only the shells of a solid that is not closed. Then a point in it would count as surely outside, as beside a sheet.
+  if (body.shape.ShapeType() == TopAbs_SOLID && !TopExp_Explorer(repaired, TopAbs_SOLID).More()) {
+    TopoDS_Shell shell;
+    TopoDS_Solid solid;
+    BRep_Builder().MakeShell(shell);
+    for (TopExp_Explorer it(repaired, TopAbs_FACE); it.More(); it.Next()) BRep_Builder().Add(shell, it.Current());
+    BRep_Builder().MakeSolid(solid);
+    BRep_Builder().Add(solid, shell);
+    repaired = solid;
+  }
   body.shape = repaired;
 }
 
@@ -152,7 +165,7 @@ void add_exact(const std::vector<std::pair<const Body*, TopLoc_Location>>& place
       }
       Bnd_Box box;
       attempt([&] { BRepBndLib::Add(it.Current(), box, true); });
-      if (box.IsVoid()) continue;
+      if (box.IsVoid() || box.IsOpen()) continue; // a damaged face can get a surface without an end
       if (!triangles.IsNull()) box.Enlarge(triangles->Deflection());
       Candidate next{{}, it.Current().Moved(location)};
       const Bnd_Box moved = box.Transformed(location.Transformation());

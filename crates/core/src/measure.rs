@@ -260,7 +260,7 @@ pub fn one(model: &Model, scene: &Scene, item: Item) -> Result<Vec<Value>, Strin
     let mut out = Vec::new();
     match id {
         Id::Body(b) => {
-            out.extend(sizes(scene.envelope(b).ok_or("This part is still loading")?));
+            out.extend(sizes(scene.envelope(b).ok_or_else(|| format!("No face of {id} could be displayed, so it has no size"))?));
             if model.structure.mesh {
                 let area = part.geometry.faces()[0].area * part.scale.powi(2);
                 out.push(Value { name: "area", amount: area, kind: Kind::Area, basis: Basis::Sampled });
@@ -524,16 +524,17 @@ pub struct Question {
     world: DAffine3,
 }
 
-/// Asks the kernel, which can take a moment. `wanted` says whether to go on.
-pub fn ask(kernel: &Kernel, exact: &Path, question: &Question, wanted: &mut dyn FnMut() -> bool) -> Result<[DVec3; 2], String> {
+/// Asks the kernel, which can take a moment. `wanted` says whether to go on. The answer is "sampled" if the kernel is not sure of it.
+pub fn ask(kernel: &Kernel, exact: &Path, question: &Question, wanted: &mut dyn FnMut() -> bool) -> Result<([DVec3; 2], Basis), String> {
     #[derive(serde::Deserialize)]
     struct Found {
+        exact: bool,
         points: [[f64; 3]; 2],
     }
     let answer = load::measure(kernel, exact, question.text.each_ref().map(String::as_str), wanted)?;
     let found: Option<Found> = serde_json::from_slice(&answer).ok();
     let found = found.filter(|f| f.points.as_flattened().iter().all(|v| v.is_finite())).ok_or("the STEP converter sent something unreadable")?;
-    Ok(found.points.map(|p| question.world.transform_point3(p.into())))
+    Ok((found.points.map(|p| question.world.transform_point3(p.into())), if found.exact { Basis::Exact } else { Basis::Sampled }))
 }
 
 pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Question, String> {
@@ -603,14 +604,14 @@ pub fn values(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
         [item] => (None, one(model, scene, item)?),
         [a, b] => {
             let Two { closest, basis, mut values } = two(model, scene, a, b)?;
-            let closest = match closest {
-                Some(points) => points,
+            let (closest, sure) = match closest {
+                Some(points) => (points, Basis::Exact),
                 None => {
                     let question = question(model, scene, a, b)?;
                     ask(&Kernel::find()?, &load::exact(file, model.exact.as_deref(), &mut |_: Event| wanted())?, &question, &mut || wanted())?
                 }
             };
-            values.insert(0, apart(closest, basis));
+            values.insert(0, apart(closest, basis.max(sure)));
             (Some(closest), values)
         }
         _ => return Err("Measure one or two items".into()),

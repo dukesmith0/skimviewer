@@ -13,6 +13,7 @@
 #include <Message_Messenger.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeProcess_OperLibrary.hxx>
+#include <Standard_Version.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -223,7 +224,9 @@ int wmain(int argc, wchar_t** argv) {
   const bool mass = argc == 3 && std::wstring(argv[1]) == L"mass";
   const bool section = argc >= 4 && std::wstring(argv[1]) == L"section";
   if (!measure && !mass && !section && (argc < 3 || (std::wstring(argv[1]) != L"load" && std::wstring(argv[1]) != L"bench"))) {
-    std::fputs("usage: load|bench FILE [--preview] [--exact OUT] [--repair light|full] [--threads N] [--coarse X] [--fine X]\n"
+    // The version has to be in this program: its bytes are part of the key of the cache, and OCCT is in DLLs beside it.
+    std::fputs("SkimViewer's kernel with OCCT " OCC_VERSION_COMPLETE "\n"
+               "usage: load|bench FILE [--preview] [--exact OUT] [--repair light|full] [--threads N] [--coarse X] [--fine X]\n"
                "       measure EXACT ITEM ITEM PLACE\n"
                "       mass EXACT\n"
                "       section EXACT CUT...\n", stderr);

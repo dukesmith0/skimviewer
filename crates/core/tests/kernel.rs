@@ -8,11 +8,12 @@ use skimview_core::cut;
 use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Filter, Item, Kind, Spot};
-use skimview_core::model::{FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
+use skimview_core::model::{FACE_BAD_GEOMETRY, FACE_FAILED, FACE_ROUGH_AREA, Id, Model, RECOGNIZED};
 use skimview_core::render::Scene;
 use skimview_core::section::Section;
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -40,6 +41,8 @@ fn main() {
     awkward_shapes(&folder);
     words(&folder);
     damaged_and_missing(&folder);
+    long_paths(&folder);
+    occt_version();
     changed_while_reading(&folder);
     preview(&folder);
     stopped(&folder);
@@ -159,7 +162,7 @@ fn distances(folder: &Path) {
     let distance = |model: &Model, a: &str, b: &str| {
         let scene = Scene::of(model);
         let question = measure::question(model, &scene, a.parse().unwrap(), b.parse().unwrap()).unwrap();
-        let [p, q] = measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+        let ([p, q], _) = measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
         (p.distance(q), p, q)
     };
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-6, "{got} instead of {want}");
@@ -332,7 +335,7 @@ fn outlines(folder: &Path) {
     };
     let apart = |model: &Model, scene: &Scene, a: Item, b: Item| {
         let question = measure::question(model, scene, a, b)?;
-        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|([p, q], _)| p.distance(q))
     };
     let length = |model: &Model, scene: &Scene, body: u32| {
         edges(scene, body).iter().map(|e| measure::one(model, scene, *e).unwrap()[0]).inspect(|v| assert_eq!((v.name, v.basis), ("length", Basis::Exact))).map(|v| v.amount).sum::<f64>()
@@ -395,7 +398,7 @@ fn outlines(folder: &Path) {
     near(length(&cylinder, &cut(&cylinder, Section::new([1., 0., 0.], 0.).unwrap()), 0), 60.);
     // The kernel measures from an outline too. The plane is in the question.
     let question = measure::question(&cylinder, &scene, circle, "20,0,13".parse().unwrap()).unwrap();
-    let [p, q] = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+    let ([p, q], _) = measure::ask(&kernel, cylinder.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
     near(p.distance(q), 15f64.hypot(3.));
     let disc = Item::Whole(Id::CutFace(0, 0));
     assert_eq!(areas(&cylinder, &scene, 0).len(), 1);
@@ -426,6 +429,25 @@ fn outlines(folder: &Path) {
     let scene = cut(&torus, Section::new([1., 0., 0.], 0.).unwrap());
     let discs = areas(&torus, &scene, 0);
     assert!(discs.len() == 2 && (discs[0].0 / discs[1].0 - 1.).abs() < 1e-9, "{discs:?}");
+
+    // A 100 x 100 x 10 plate with a hole of radius 7 whose middle is 1e-7 mm less than 7 mm from a wall. OCCT finds the face
+    // of a cut across it, but no triangles. That must not cost the other cut in the same question its answer.
+    let holed = open_with(&kernel, &cache, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hole_over_the_wall.step"), false, &mut |_| true).unwrap();
+    let planes = [Section::new([0., 0., 1.], 5.).unwrap(), Section::new([1., 0., 0.], 50.).unwrap()];
+    let mut faces = Vec::new();
+    load::outlines(&kernel, holed.exact.as_ref().unwrap(), &planes.map(|p| (0, p)), &mut |found| {
+        faces.extend(found.map(|(_, outline)| outline.faces().iter().map(|f| (f.index_count == 0, f.flags & (FACE_FAILED | FACE_BAD_GEOMETRY))).collect::<Vec<_>>()));
+        true
+    })
+    .unwrap();
+    assert_eq!(faces, [vec![(true, FACE_FAILED | FACE_BAD_GEOMETRY)], vec![(false, 0)]]);
+    let scene = cut(&holed, planes[0]);
+    let problem = measure::one(&holed, &scene, Item::Whole(Id::CutFace(0, 0))).unwrap_err();
+    assert!(problem.contains("cannot be measured"), "{problem}");
+    // The CLI takes its area from the lines.
+    let facts = cut::report(&|| Ok((common::kernel(), holed.exact.clone().unwrap())), &holed, &Scene::of(&holed), &[], &planes[0], None, 0..9, &|| true).unwrap();
+    assert_eq!(facts["basis"], "exact", "{facts}");
+    assert!((facts["area"].as_f64().unwrap() - (10000. - 49. * pi)).abs() < 1e-3, "{facts}"); // the CLI rounds to seven digits
 
     // Copies: moved, turned, mirrored, and twice as large. The cut is where it is in the assembly.
     let mut copies = open("cylinder.step");
@@ -486,7 +508,7 @@ fn awkward_shapes(folder: &Path) {
     };
     let measured = |model: &Model, a: &str, b: &str| {
         let question = measure::question(model, &Scene::of(model), a.parse().unwrap(), b.parse().unwrap())?;
-        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|[p, q]| p.distance(q))
+        measure::ask(&kernel, model.exact.as_ref().unwrap(), &question, &mut || true).map(|([p, q], _)| p.distance(q))
     };
     let amount = |model: &Model, item: &str, name: &str| {
         let values = measure::one(model, &Scene::of(model), item.parse().unwrap()).unwrap();
@@ -567,6 +589,46 @@ fn awkward_shapes(folder: &Path) {
         assert_eq!(measured(&filled, &name, "5,5,5").is_err(), failed, "{name}");
     }
     assert!(measured(&filled, "b1", "5,5,5").err().unwrap().contains("could not be read completely"));
+
+    // Without an edge, OCCT gives a face a surface without an end. It has no area, and a body of only such faces has no size.
+    let endless = changed("block.step", &[
+        ("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"),
+        ("('',(#11,#15),#345)", "('',(#11,#15,#9001),#345)"),
+    ], "#9001 = MANIFOLD_SOLID_BREP('',#9002);\n#9002 = CLOSED_SHELL('',(#17));\n");
+    let scene = Scene::of(&endless);
+    for (id, _) in measure::faces(&scene, Filter::default()) {
+        let values = measure::one(&endless, &scene, Item::Whole(id));
+        assert!(values.iter().flatten().all(|v| v.amount.abs() < 1e9), "{id}: {values:?}");
+    }
+    assert!(endless.geometry.iter().flatten().all(|g| g.faces().iter().all(|f| f.area < 1e9)));
+    near(amount(&endless, "b1", "Z size"), 30.);
+    assert!(measure::one(&endless, &scene, "b2".parse().unwrap()).unwrap_err().contains("No face of b2 could be displayed"));
+
+    // Such a face does not change how fine the outline of a cut is.
+    let round = |model: &Model| {
+        let mut points = 0;
+        load::outlines(&kernel, model.exact.as_ref().unwrap(), &[(0, Section::new(DVec3::Z, 5.).unwrap())], &mut |found| {
+            points += found.map_or(0, |(_, outline)| outline.edges().iter().filter(|e| e.radius > 0.).map(|e| e.point_count).sum());
+            true
+        })
+        .unwrap();
+        points
+    };
+    let fine = round(&open_with(&kernel, &cache, &generated("cylinder.step"), false, &mut |_| true).unwrap());
+    let damaged = changed("cylinder.step", &[("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);")], "");
+    assert!(fine > 20 && round(&damaged) == fine, "{fine} and {}", round(&damaged));
+
+    // Without its top, a block of 10 x 20 x 30 has no inside that is sure, so the distance to its wall may not be the answer.
+    // Beside it there is no doubt, and a sheet has no inside at all.
+    let without_top = ("#331,#338));", "#331));");
+    let open = changed("block.step", &[without_top], "");
+    let sheet = changed("block.step", &[without_top, ("#15 = MANIFOLD_SOLID_BREP('',#16);", "#15 = SHELL_BASED_SURFACE_MODEL('',(#16));")], "");
+    for (open, point, want, basis) in [(&open, "1,2,3", 4., Basis::Sampled), (&open, "9,2,3", 4., Basis::Exact), (&sheet, "1,2,3", 4., Basis::Exact)] {
+        let question = measure::question(open, &Scene::of(open), "b1".parse().unwrap(), point.parse().unwrap()).unwrap();
+        let ([p, q], sure) = measure::ask(&kernel, open.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+        near(p.distance(q), want);
+        assert_eq!(sure, basis, "{point}");
+    }
 
     // A corner that is 0.01 mm off its face. OCCT then takes everything that near for touching.
     let mut loose = changed("block.step", &[("#25 = CARTESIAN_POINT('',(-5.,-10.,15.));", "#25 = CARTESIAN_POINT('',(-5.,-10.,14.99));")], "");
@@ -682,14 +744,37 @@ fn words(folder: &Path) {
 #942=PRODUCT('ANSI B4.2','','',(#8));
 #943=PRODUCT_DEFINITION_FORMATION('ANSI B4.2:1978','',#942);
 #944=PRODUCT_RELATED_PRODUCT_CATEGORY('document','',(#942));
+#945=SHAPE_ASPECT('','',#4,.F.);
+#946=PROPERTY_DEFINITION('semantic text','',#945);
+#947=DESCRIPTIVE_REPRESENTATION_ITEM('','NOTES:\\X\\0A1. 304 SST \\X2\\00B1\\X0\\ 1');
+#948=REPRESENTATION('',(#947),#345);
+#949=PROPERTY_DEFINITION_REPRESENTATION(#946,#948);
+#950=PROPERTY_DEFINITION('semantic text','',#4);
+#951=DESCRIPTIVE_REPRESENTATION_ITEM('Text.1','DO NOT');
+#952=DESCRIPTIVE_REPRESENTATION_ITEM('Text.2','/n');
+#953=DESCRIPTIVE_REPRESENTATION_ITEM('Text.3','  POLISH');
+#954=REPRESENTATION('',(#951,#952,#953),#345);
+#955=PROPERTY_DEFINITION_REPRESENTATION(#950,#954);
+#956=PROPERTY_DEFINITION('pmi validation property','',#945);
+#957=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','TXT NOTES');
+#958=REPRESENTATION('',(#957),#345);
+#959=PROPERTY_DEFINITION_REPRESENTATION(#956,#958);
+#960=PROPERTY_DEFINITION('Finish','',#5);
+#961=DESCRIPTIVE_REPRESENTATION_ITEM('Finish','oiled');
+#962=REPRESENTATION('',(#961),#345);
+#963=PROPERTY_DEFINITION_REPRESENTATION(#960,#962);
+#964=TEXT_LITERAL('','older note',#11,'left',.RIGHT.,#965);
+#965=DRAUGHTING_PRE_DEFINED_TEXT_FONT('ISO 3098');
 ");
     let wanted = [
         "approval date: 2008-01-30", "approval: not_yet_approved", "approver: Works", "authorization: the boss", "category: part", "creation date: 2008-01-30 14:05",
         "creator: Jo Doe, Works", "dimensions, tolerances and datums: 1, which are not read", "document: ANSI B4.2:1978", "document: ISO 10303, a standard",
         "geometric validation property, centre point: 1, 2.5, 3", "geometric validation property, volume measure: 6000 mm^3", "modeling accuracy: 1e-07 mm",
+        "note: DO NOT\n  POLISH", "note: NOTES:\n1. 304 SST ± 1", "note: older note",
         "revision description: after the fall", "revision: D", "saved view: Isometric", "security classification purpose: so that nobody copies it", "security classification: confidential",
     ];
     assert_eq!(rows, wanted.iter().map(|says| row("", says, &[])).collect());
+    assert_eq!(model.structure.bodies[0].properties, [("Finish".to_string(), "oiled".to_string())], "a property is no note, and a note no property");
     let file = &model.structure.file;
     assert_eq!([file.security(), file.approval(), file.revision(), file.design_date(), file.accuracy()], ["confidential", "not yet approved", "D", "2008-01-30 14:05", "1e-07 mm"]);
 
@@ -755,6 +840,50 @@ fn damaged_and_missing(folder: &Path) {
     }
     // Only what is from the cache is deleted.
     assert!(load::mass(&kernel, &file, &mut || true).is_err() && file.is_file());
+}
+
+/// As on a PC where Windows does not allow long paths: the same kernel, but it does not ask for them.
+fn long_paths(folder: &Path) {
+    let short = folder.join("short");
+    std::fs::create_dir_all(&short).unwrap();
+    let program = common::kernel().program;
+    for file in std::fs::read_dir(program.parent().unwrap()).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+        std::fs::copy(&file, short.join(file.file_name().unwrap())).unwrap();
+    }
+    let mut bytes = std::fs::read(&program).unwrap();
+    let asks = b">true</longPathAware>";
+    let at = bytes.windows(asks.len()).position(|part| part == asks).unwrap();
+    bytes[at + 1..at + 5].copy_from_slice(b"  no");
+    let kernel = Kernel::at(short.join(program.file_name().unwrap()));
+    std::fs::write(&kernel.program, bytes).unwrap();
+
+    let deep = (0..6).fold(folder.to_path_buf(), |path, _| path.join("Aufträge und Änderungen 图纸 ".repeat(2).trim_end()));
+    std::fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("größe 零件.step");
+    std::fs::copy(generated("nested_boxes.step"), &file).unwrap();
+    assert!(file.as_os_str().encode_wide().count() > 260);
+    let refused = Command::new(&kernel.program).arg("bench").arg(&file).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot open the file"), "this kernel takes long paths, so the rest shows nothing");
+
+    // The cache too, for whoever has moved it.
+    let model = open_with(&kernel, &Cache::new(deep.join("cache"), LIMIT), &file, false, &mut |_| true).unwrap();
+    assert_eq!(model.geometry.len(), 3);
+    let exact = model.exact.expect("the exact shapes were not kept");
+    load::mass(&kernel, &exact, &mut || true).unwrap();
+    load::measure(&kernel, &exact, ["b0", "p0,0,99", "1,0,0,0,0,1,0,0,0,0,1,0"], &mut || true).unwrap();
+    load::outlines(&kernel, &exact, &[(0, Section::new(DVec3::Z, 0.).unwrap())], &mut |_| true).unwrap();
+
+    let missing = deep.join("missing.step");
+    let error = open(&kernel, folder, &missing).err().unwrap();
+    assert!(error.starts_with(&format!("cannot open {}: ", missing.display())), "{error}");
+}
+
+/// The key of the cache is made from the kernel program, and OCCT is in DLLs beside it.
+fn occt_version() {
+    let build = include_str!("../../../kernel/CMakeLists.txt");
+    let version = build.split_once("find_package(OpenCASCADE ").unwrap().1.split_once(' ').unwrap().0;
+    let (program, says) = (std::fs::read(common::kernel().program).unwrap(), format!("OCCT {version}"));
+    assert!(program.windows(says.len()).any(|part| part == says.as_bytes()), "the kernel does not contain {says:?}");
 }
 
 /// A program saves a new version just after we started. What we show is then not what the key says.

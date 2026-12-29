@@ -375,6 +375,7 @@ The kernel command `mass` works out everything twice, with a precision of 1e-6 a
 - **Against a precision of 1e-11**, on 8 files: where the two agree to 1e-5, the careful one is right to 2e-7. `nist_ctc_02_asme1_ap203` does not agree, and is off by 7.1e-5
 - **Awkward shapes with known sizes** (kernel test): a cylinder with a slanted end is off by 2.0e-6 in volume and 2.3e-6 in area, so "exact" promises 1e-5. For a block with a zigzag side OCCT gets 4,841 and, with more care, 5,061 mm³ instead of 5,100
 - **Areas of single faces** use OCCT's quick way. Compared on 11,190 faces with the careful one at 1e-9: right to 0.002 % for outlines of lines and circles, else up to 2.6 % off. If the two disagree, or on a free-form surface, the face is worked out at 1e-3 and marked "sampled". The head of a bolt was still 1.3 % off, and `check` allows for 3 %. At 1e-4 `KR600` would take 0.7 s longer
+- **Areas of extruded and turned faces** are an integral along the outline (`swept_area` in `send.cpp`). Against a table of 100,000 steps, all 64 extruded faces of `KR600` and `Ventilator` are right to 3e-6, and against OCCT at 1e-9 all 11 turned ones to 6e-7. Where the outline has a gap of more than 5e-6 of the area, one face of `KR600`, it is marked "sampled"
 
 ## Loading STEP files (2026-12-24)
 

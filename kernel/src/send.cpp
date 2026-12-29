@@ -9,6 +9,8 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <MathInteg_Kronrod.hxx>
 #include <Poly_Connect.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -140,10 +142,66 @@ bool only_lines_and_circles(const TopoDS_Face& face) {
   return true;
 }
 
+// How far a surface is stretched depends only on u if it is extruded, and only on v if it is turned. So its area is an
+// integral along the outline. False if the outline has a large gap or the integral does not settle.
+bool swept_area(const TopoDS_Face& face, bool turned, FaceRecord& record) {
+  const BRepAdaptor_Surface surface(face);
+  const gp_XY low(surface.FirstUParameter(), surface.FirstVParameter()), size = gp_XY(surface.LastUParameter(), surface.LastVParameter()) - low;
+  const int along = turned ? 2 : 1, across = 3 - along;
+  const auto stretch = [&](double at) {
+    gp_Pnt p;
+    gp_Vec du, dv;
+    surface.D1(turned ? low.X() : at, turned ? at : low.Y(), p, du, dv);
+    return du.Crossed(dv).Magnitude();
+  };
+  NCollection_Array1<double> bends(1, (turned ? surface.NbVIntervals(GeomAbs_CN) : surface.NbUIntervals(GeomAbs_CN)) + 1);
+  turned ? surface.VIntervals(bends, GeomAbs_CN) : surface.UIntervals(bends, GeomAbs_CN);
+  double area = 0, error = 0;
+  gp_XYZ gap(0, 0, 0);
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+    if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) continue;
+    double from, to;
+    const occ::handle<Geom2d_Curve> curve = BRep_Tool::CurveOnSurface(edge, face, from, to);
+    if (curve.IsNull()) return false;
+    const double sign = edge.Orientation() == TopAbs_REVERSED ? -1 : 1;
+    const gp_XY a = curve->Value(from).XY() - low, b = curve->Value(to).XY() - low;
+    gap += gp_XYZ((b - a).X() * size.Y(), (b - a).Y() * size.X(), b.X() * b.Y() - a.X() * a.Y()) * sign;
+    // In parts from knot to knot of both curves, or a small bend between two of the points would be missed.
+    const Geom2dAdaptor_Curve line(curve, from, to);
+    NCollection_Array1<double> knots(1, line.NbIntervals(GeomAbs_CN) + 1);
+    line.Intervals(knots, GeomAbs_CN);
+    std::vector<double> parts(knots.begin(), knots.end());
+    for (const double bend : bends)
+      if (const double part = (bend - low.Coord(along) - a.Coord(along)) / (b - a).Coord(along); part > 0 && part < 1) parts.push_back(from + (to - from) * part);
+    std::sort(parts.begin(), parts.end());
+    const auto piece = [&](double t, double& value) {
+      gp_Pnt2d at;
+      gp_Vec2d step;
+      line.D1(t, at, step);
+      value = stretch(at.Coord(along)) * (at.Coord(across) - low.Coord(across)) * step.Coord(along);
+      return true;
+    };
+    struct { decltype(piece)& Value; } function{piece};
+    for (size_t i = 1; i < parts.size(); i++) {
+      const auto sum = MathInteg::Kronrod(function, parts[i - 1], parts[i], MathInteg::KronrodConfig(1e-8, 50));
+      if (!sum.IsDone()) return false;
+      area += sign * *sum.Value, error += *sum.AbsoluteError;
+    }
+  }
+  const double off = (error + gap.Modulus() * stretch(low.Coord(along) + size.Coord(along) / 2)) / std::abs(area);
+  if (!(off < 1e-3)) return false; // also if it is not a number
+  if (off > 5e-6) record.flags |= rough_area;
+  record.area = std::abs(area);
+  return true;
+}
+
 // OCCT has a quick and a careful way, and neither says how good its answer is. Both are right for outlines of lines and
-// circles, but not always on a sphere. For others, each can be 2 % off, but then they do not agree. Only on free-form
-// surfaces they can be wrong together. See docs/BENCHMARKS.md.
+// circles, but not always on a sphere. For others, each can be off, but then they do not agree. Only on free-form
+// surfaces they can be wrong together, and on extruded and turned ones they take too few points. See docs/BENCHMARKS.md.
 void measure_area(const TopoDS_Face& face, GeomAbs_SurfaceType type, FaceRecord& record) {
+  const bool turned = type == GeomAbs_SurfaceOfRevolution;
+  if ((turned || type == GeomAbs_SurfaceOfExtrusion) && swept_area(face, turned, record)) return;
   const bool simple = only_lines_and_circles(face);
   const bool free_form = type == GeomAbs_BezierSurface || type == GeomAbs_BSplineSurface || type >= GeomAbs_OffsetSurface;
   if (simple || !free_form) {

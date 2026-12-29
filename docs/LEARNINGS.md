@@ -14,6 +14,7 @@
 - **The number of threads never changes the result:** 1, 2, 4 and 16 gave the same bytes for five large files
 - **Its global tables are filled on first use, which is not thread-safe.** Call `ShapeAlgo::Init()` before starting threads
 - **Areas can be 2.6 % off without a warning,** in the quick and in the careful mode. If both agree to 0.001 %, the answer is good, except on free-form faces (`measure_area` in `send.cpp`)
+- **On extruded and turned curves OCCT takes too few points for an area,** up to 61 % off in the careful mode, and 2.4 % for an ellipse even at 1e-9. Only below 1e-3 does it look at its error at all (`BRepGProp_Gauss.cxx`). Never use it there as the truth. `swept_area` in `send.cpp` integrates along the outline
 - **Curve lengths need a tolerance.** Without one, ellipses are up to 0.01 % off
 - **A `BRepGProp_Domain` can be walked along once.** The volume used it up, and the area with the same one was 0, without an error (`masses` in `exact.cpp`)
 - **A volume can agree in all 16 digits at 1e-6 and 1e-9, and still be 2e-6 off.** OCCT stores the outline of a slanted cylinder end as an approximation

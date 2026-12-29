@@ -285,6 +285,78 @@ class KnownAnswers(unittest.TestCase):
         self.assertEqual(same, fine)
         self.assertEqual(sorted(bodies(*styles)[0]), [("core", 2), ("middle", 2), ("outer", 2)], "a file can hide everything")
 
+    def test_the_side_of_an_extruded_or_turned_curve(self):
+        """OCCT takes too few points along the curve, in the careful way up to 61 % off. The cylinder gets other sides here."""
+        text = (MODELS / "cylinder.step").read_text()
+
+        def changed(*changes):
+            result = text
+            for old, new in (("#22,#24,#26", "#22,#24,#27"), ("#24,#24,#52", "#24,#24,#53"), ("#22,#22,#80", "#22,#22,#81"), *changes):
+                self.assertEqual(result.count(old), 1, old)
+                result = result.replace(old, new)  # the first three leave out the places on the cylinder's surface
+            return result
+
+        def spline(number, points):
+            """Cubic curves in a row, each with four of the points."""
+            pieces = (len(points) - 1) // 3
+            names = ",".join(f"#{number + i}" for i in range(len(points)))
+            knots = ",".join(f"{i}." for i in range(pieces + 1))
+            lines = "".join(f"\n#{number + i} = CARTESIAN_POINT('',({x:.12f},{y:.12f},{z:.12f}));" for i, (x, y, z) in enumerate(points))
+            return f"B_SPLINE_CURVE_WITH_KNOTS('',3,({names}),.UNSPECIFIED.,.F.,.F.,({','.join(['4'] + ['3'] * (pieces - 1) + ['4'])}),({knots}),.UNSPECIFIED.);{lines}"
+
+        def walk(points, steps=5000):
+            for i in range(0, len(points) - 1, 3):
+                for t in (step / steps for step in range(steps)):
+                    weights = ((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3)
+                    yield [sum(w * p[axis] for w, p in zip(weights, points[i:i + 4])) for axis in range(3)]
+            yield points[-1]
+
+        def summed(points, size):
+            """Of all short pieces, the length times the size in the middle."""
+            points = list(points)
+            return sum(math.dist(p, q) * size([(a + b) / 2 for a, b in zip(p, q)]) for p, q in zip(points, points[1:]))
+
+        def extruded(low, high, slope):
+            side = ("#32 = CYLINDRICAL_SURFACE('',#33,5.);", "#32 = SURFACE_OF_LINEAR_EXTRUSION('',#81,#29);")
+            return changed(side, ("#23 = CARTESIAN_POINT('',(5.,0.,0.));", "#23 = CARTESIAN_POINT('',(10.,0.,0.));"),
+                           ("#25 = CARTESIAN_POINT('',(5.,0.,20.));", f"#25 = CARTESIAN_POINT('',(10.,0.,{20 + 10 * slope}));"),
+                           ("#28 = CARTESIAN_POINT('',(5.,0.,0.));", "#28 = CARTESIAN_POINT('',(10.,0.,0.));"),
+                           ("#69 = DIRECTION('',(0.,0.,1.));", f"#69 = DIRECTION('',({-slope:.1f},0.,1.));"),
+                           ("#70 = DIRECTION('',(1.,0.,-0.));", f"#70 = DIRECTION('',(1.,0.,{slope:.1f}));"),
+                           ("CIRCLE('',#82,5.);", low), ("CIRCLE('',#54,5.);", high))
+
+        def outline(waves):
+            """Through points on a circle of 10 mm, each time in another direction."""
+            points = []
+            for i in range(waves + 1):
+                angle, lean = 2 * math.pi * i / waves, (1 if i % 2 else -1) * math.pi / 3
+                x, y = 10 * math.cos(angle), 10 * math.sin(angle)
+                dx, dy = -20 / waves * math.sin(angle + lean), 20 / waves * math.cos(angle + lean)
+                points += [(x - dx, y - dy, 0), (x, y, 0), (x + dx, y + dy, 0)]
+            return points[1:-1]
+
+        around = [(10 * math.cos(t), 5 * math.sin(t), 0) for t in (2 * math.pi * i / 30000 for i in range(30001))]
+        cases = {"ellipse": (extruded("ELLIPSE('',#82,10.,5.);", "ELLIPSE('',#54,10.,5.);", 0), summed(around, lambda p: 20))}
+        for name, waves, slope in (("spline", 4, 0), ("slanted", 4, 0.5), ("waves", 24, 0), ("slanted waves", 24, 0.5)):
+            points = outline(waves)
+            top = [(x, y, 20 + slope * x) for x, y, _ in points]
+            cases[name] = extruded(spline(9000, points), spline(9500, top), slope), summed(walk(points), lambda p: 20 + slope * p[0])
+        vase = [(5, 0, 0), (12, 0, 6), (2, 0, 14), (5, 0, 20)]
+        turned = changed(("LINE('',#28,#29);", spline(9000, vase)), ("#32 = CYLINDRICAL_SURFACE('',#33,5.);", "#32 = SURFACE_OF_REVOLUTION('',#27,#9100);\n#9100 = AXIS1_PLACEMENT('',#12,#13);"))
+        cases["turned"] = turned, summed(walk(vase), lambda p: 2 * math.pi * p[0])
+        for name, (model, want) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "side.step"
+                file.write_text(model)
+                run = subprocess.run([KERNEL, "load", file], capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                start = 8 + struct.unpack_from("<I", run.stdout, 4)[0] + 8  # the structure comes first, then the body
+                self.assertEqual(struct.unpack_from("<8I", run.stdout, start)[4], 3)
+                side = struct.unpack_from("<8Id", run.stdout, start + 104)  # the first face
+                # OCCT works out where a slanted end is on the surface, and that is an approximation
+                self.assertAlmostEqual(side[8] / want, 1, delta=1e-5 if "slanted" in name else 1e-6)
+                self.assertEqual(side[6], 0, "nothing wrong, and not rough")
+
     def test_preview_survives_faces_without_a_size(self):
         """Before repair, faces can be empty or endless. The owner's file is not in git, so skip without it."""
         file = ROOT / "benchmarks/speed/KR600_R2830-4.stp"

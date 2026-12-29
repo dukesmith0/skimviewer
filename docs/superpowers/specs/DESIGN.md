@@ -379,7 +379,8 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group.
-- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted
+- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties, notes. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted
+- **Notes are shown word for word and never interpreted** (O). A note is a property that the file calls "semantic text", the standard name, or a `TEXT_LITERAL` of older files. Properties of a face with another name are not notes, and neither are the checksums ("validation property"), which repeat the same texts. The summary counts the notes, and without a material it says that a note may name one
 
 **Volume, surface area and center of mass** are part of `inspect`, for the file and each body.
 
@@ -481,7 +482,7 @@ Nothing here is started before the owner says so. The order is not fixed (O).
 - **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **`.obj` and `.3mf` files**
-- **PMI:** tolerances, datums and notes, in app, CLI and MCP. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
+- **PMI:** tolerances and datums, in app, CLI and MCP, and notes in the app. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
 
 **Change metadata** in app, CLI and MCP. It can never change the shape:
 

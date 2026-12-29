@@ -71,6 +71,7 @@
 #include <StepRepr_PropertyDefinitionRepresentation.hxx>
 #include <StepRepr_RealRepresentationItem.hxx>
 #include <StepRepr_ProductDefinitionShape.hxx>
+#include <StepRepr_ShapeAspect.hxx>
 #include <StepRepr_ShapeRepresentationRelationshipWithTransformation.hxx>
 #include <StepShape_ContextDependentShapeRepresentation.hxx>
 #include <StepShape_DimensionalLocation.hxx>
@@ -93,6 +94,7 @@
 #include <StepVisual_TessellatedFace.hxx>
 #include <StepVisual_TessellatedShell.hxx>
 #include <StepVisual_TessellatedSolid.hxx>
+#include <StepVisual_TextLiteral.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
@@ -184,6 +186,7 @@ private:
       const auto entity = model_->Value(i);
       if (entity->IsKind(STANDARD_TYPE(StepRepr_RepresentationItem))) { // geometry: nearly everything in a file
         if (!as<StepVisual_CameraModel>(entity).IsNull()) words_.push_back(entity);
+        else if (entity->IsInstance(STANDARD_TYPE(StepVisual_TextLiteral))) texts_.push_back({{}, "note", text(as<StepVisual_TextLiteral>(entity)->Literal())});
       } else if (auto pd = as<StepBasic_ProductDefinition>(entity)) {
         products_.push_back(pd);
         owner_.try_emplace(pd.get(), pd);
@@ -227,7 +230,7 @@ private:
     for (const auto& placement : placements) place(placement);
   }
 
-  // Custom attributes and materials attached to a product.
+  // Custom attributes and materials attached to a product, and the notes of its drawing.
   void read_property(const occ::handle<StepRepr_PropertyDefinitionRepresentation>& link) {
     const auto definition = link->Definition().PropertyDefinition();
     if (definition.IsNull() || link->UsedRepresentation().IsNull()) return;
@@ -235,15 +238,24 @@ private:
     if (product.IsNull())
       if (auto shape = definition->Definition().ProductDefinitionShape(); !shape.IsNull())
         product = shape->Definition().ProductDefinition();
-    if (product.IsNull()) return;
     const std::string name = text(definition->Name());
+    if (name == "semantic text") { // the standard name for a note, which looks like an attribute otherwise
+      if (const auto aspect = definition->Definition().ShapeAspect(); !aspect.IsNull() && !aspect->OfShape().IsNull())
+        product = aspect->OfShape()->Definition().ProductDefinition();
+      std::string note;
+      for (int i = 1; i <= link->UsedRepresentation()->NbItems(); i++) // some programs write each line on its own, or "/n" between them
+        if (const std::string line = item_value(link->UsedRepresentation()->ItemsValue(i)); line != "/n") note += (note.empty() ? "" : "\n") + line;
+      texts_.push_back({product, "note", note});
+      return;
+    }
+    if (product.IsNull()) return;
     if (name.find("validation property") != std::string::npos) { // checksums, not attributes
       for (int i = 1; i <= link->UsedRepresentation()->NbItems(); i++) {
         const auto item = link->UsedRepresentation()->ItemsValue(i);
         std::string value = item_value(item);
         if (const auto point = as<StepGeom_CartesianPoint>(item); !point.IsNull() && point->NbCoordinates() == 3)
           value = number(point->CoordinatesValue(1)) + ", " + number(point->CoordinatesValue(2)) + ", " + number(point->CoordinatesValue(3));
-        checksums_.push_back({product, name + ", " + text(item->Name()), value});
+        texts_.push_back({product, name + ", " + text(item->Name()), value});
       }
       return;
     }
@@ -463,7 +475,7 @@ private:
         say({}, "saved view", text(view->Name()));
       }
     }
-    for (const auto& [product, name, value] : checksums_) say(product, name, value);
+    for (const auto& [product, name, value] : texts_) say(product, name, value);
     if (dimensions_) say({}, "dimensions, tolerances and datums", std::to_string(dimensions_) + ", which are not read");
   }
 
@@ -873,7 +885,7 @@ private:
   };
   std::unordered_map<Entity, Details> details_;
   std::vector<occ::handle<Standard_Transient>> words_; // for read_stated
-  std::vector<std::tuple<Product, std::string, std::string>> checksums_;
+  std::vector<std::tuple<Product, std::string, std::string>> texts_; // checksums and notes
   size_t dimensions_ = 0;
   std::unordered_map<Entity, Product> owner_; // of a product and its version
   std::unordered_map<Entity, std::vector<int>> bodies_of_;

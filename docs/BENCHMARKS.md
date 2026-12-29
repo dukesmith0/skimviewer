@@ -213,7 +213,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **10,000 bodies** are slower than 60 pictures a second when a section cuts them, and miss the 50 ms for an MCP picture with face labels
 - **The distance between two rings can be too large** if they are almost equally close in two places, and is still marked "exact": 2 of 3,000 random pairs of rings, by up to 0.8 mm
 - **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The whole body is not affected
-- **Tolerances and other notes in a STEP file (PMI) are not read.** Ottogeo reads some: 23 of 33 on one NIST part
+- **Tolerances and datums in a STEP file (PMI) are not read,** only the notes, and those only if the file has them as text and not just as lines. Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)
 - **A body that the file hides comes last.** Who shows it while the file still loads waits longer

@@ -51,6 +51,9 @@ fn brief(model: &Model, scene: &Scene, matter: &Matter, entries: usize, letters:
     let mut materials: Vec<String> = structure.bodies.iter().map(|b| cut(&b.material, letters)).filter(|m| !m.is_empty()).collect();
     materials.sort();
     materials.dedup();
+    // As `metadata` lists them.
+    let notes = structure.file.stated.iter().filter(|s| s.name == "note" && !s.value.trim().is_empty());
+    let notes = notes.map(|s| (&s.of, s.value.trim(), s.bodies.is_empty())).collect::<BTreeSet<_>>().len();
     let left_out = |n: usize| (n > entries).then(|| n - entries);
     let mut facts = json!({
         "file": about_file(model, letters),
@@ -58,7 +61,12 @@ fn brief(model: &Model, scene: &Scene, matter: &Matter, entries: usize, letters:
         "hidden_in_file": (hidden > 0).then(|| format!("{hidden} of them, but they are counted here")),
         "different_parts": parts.len(),
         "largest_parts": shown,
-        "materials": if materials.is_empty() { "not available".into() } else { json!(materials[..materials.len().min(entries)]) },
+        "materials": match (materials.is_empty(), notes) {
+            (true, 0) => "not available".into(),
+            (true, _) => "not available as a property, but a note may name one: expand metadata".into(),
+            _ => json!(materials[..materials.len().min(entries)]),
+        },
+        "notes": (notes > 0).then_some(notes),
         "omitted": { "parts": left_out(parts.len()), "radii": left_out(radii.len()), "materials": left_out(materials.len()) },
     });
     if structure.mesh {
@@ -141,7 +149,8 @@ fn metadata(model: &Model, scene: &Scene, range: Range<usize>) -> Value {
         part.layers.iter().for_each(|layer| say("", "layer", layer, &[b]));
         part.properties.iter().for_each(|(name, value)| say("", name, value, &[b]));
     }
-    rows.sort_by_key(|row| !(row.0.is_empty() && row.3.is_empty())); // keeps the order otherwise
+    // Notes come first, or dozens of saved views would push them out of a short list. The order is kept otherwise.
+    rows.sort_by_key(|row| (!(row.0.is_empty() && row.3.is_empty()), row.1 != "note"));
     let list = rows.iter().take(range.end).skip(range.start).map(|(of, name, value, about)| {
         let placed = (0..).map(Id::Body).zip(&scene.instances).filter(|(_, i)| about.contains(&(i.body as u32)));
         let of = match about.is_empty() {

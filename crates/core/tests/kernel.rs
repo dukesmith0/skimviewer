@@ -715,14 +715,37 @@ fn words(folder: &Path) {
 #942=PRODUCT('ANSI B4.2','','',(#8));
 #943=PRODUCT_DEFINITION_FORMATION('ANSI B4.2:1978','',#942);
 #944=PRODUCT_RELATED_PRODUCT_CATEGORY('document','',(#942));
+#945=SHAPE_ASPECT('','',#4,.F.);
+#946=PROPERTY_DEFINITION('semantic text','',#945);
+#947=DESCRIPTIVE_REPRESENTATION_ITEM('','NOTES:\\X\\0A1. 304 SST \\X2\\00B1\\X0\\ 1');
+#948=REPRESENTATION('',(#947),#345);
+#949=PROPERTY_DEFINITION_REPRESENTATION(#946,#948);
+#950=PROPERTY_DEFINITION('semantic text','',#4);
+#951=DESCRIPTIVE_REPRESENTATION_ITEM('Text.1','DO NOT');
+#952=DESCRIPTIVE_REPRESENTATION_ITEM('Text.2','/n');
+#953=DESCRIPTIVE_REPRESENTATION_ITEM('Text.3','  POLISH');
+#954=REPRESENTATION('',(#951,#952,#953),#345);
+#955=PROPERTY_DEFINITION_REPRESENTATION(#950,#954);
+#956=PROPERTY_DEFINITION('pmi validation property','',#945);
+#957=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','TXT NOTES');
+#958=REPRESENTATION('',(#957),#345);
+#959=PROPERTY_DEFINITION_REPRESENTATION(#956,#958);
+#960=PROPERTY_DEFINITION('Finish','',#5);
+#961=DESCRIPTIVE_REPRESENTATION_ITEM('Finish','oiled');
+#962=REPRESENTATION('',(#961),#345);
+#963=PROPERTY_DEFINITION_REPRESENTATION(#960,#962);
+#964=TEXT_LITERAL('','older note',#11,'left',.RIGHT.,#965);
+#965=DRAUGHTING_PRE_DEFINED_TEXT_FONT('ISO 3098');
 ");
     let wanted = [
         "approval date: 2008-01-30", "approval: not_yet_approved", "approver: Works", "authorization: the boss", "category: part", "creation date: 2008-01-30 14:05",
         "creator: Jo Doe, Works", "dimensions, tolerances and datums: 1, which are not read", "document: ANSI B4.2:1978", "document: ISO 10303, a standard",
         "geometric validation property, centre point: 1, 2.5, 3", "geometric validation property, volume measure: 6000 mm^3", "modeling accuracy: 1e-07 mm",
+        "note: DO NOT\n  POLISH", "note: NOTES:\n1. 304 SST ± 1", "note: older note",
         "revision description: after the fall", "revision: D", "saved view: Isometric", "security classification purpose: so that nobody copies it", "security classification: confidential",
     ];
     assert_eq!(rows, wanted.iter().map(|says| row("", says, &[])).collect());
+    assert_eq!(model.structure.bodies[0].properties, [("Finish".to_string(), "oiled".to_string())], "a property is no note, and a note no property");
     let file = &model.structure.file;
     assert_eq!([file.security(), file.approval(), file.revision(), file.design_date(), file.accuracy()], ["confidential", "not yet approved", "D", "2008-01-30 14:05", "1e-07 mm"]);
 

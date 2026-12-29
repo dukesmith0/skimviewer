@@ -4,14 +4,14 @@ mod common;
 
 use common::model;
 use glam::{DAffine3, dvec3};
-use serde_json::Value;
+use serde_json::{Value, json};
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
 use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
 use skimview_core::render::Scene;
-use skimview_core::model::{Model, Part};
+use skimview_core::model::{Model, Part, Stated};
 use skimview_core::{features, inspect, shot};
 
 fn expected() -> Value {
@@ -153,6 +153,24 @@ fn a_mass_says_which_density_was_used() {
     let why = some["volume"].as_str().unwrap();
     assert!(why.starts_with("not available: b") && why.contains("b2") && why.ends_with("its surface is not closed"), "{why}");
     assert!(some["area"].is_number() && some["mass_kg"].is_null() && some["center_of_mass"].is_null(), "{some}");
+}
+
+/// A note may name the material, but whoever asks has to read it.
+#[test]
+fn notes_are_counted_and_listed_once() {
+    let mut parts = common::model("nested_assembly_colors");
+    let before = summary(&parts);
+    assert_eq!((&before["materials"], &before["notes"]), (&json!("not available"), &json!(null)));
+    let note = |value: &str, bodies: &[u32]| Stated { name: "note".into(), value: value.into(), bodies: bodies.into(), ..Default::default() };
+    parts.structure.file.stated.extend([note("4X R", &[]), note(" 4X R", &[]), note(" ", &[]), note("304 SST", &[0]), note("304 SST", &[1])]);
+    let after = summary(&parts);
+    let rows = group(&parts, "metadata");
+    assert_eq!((&rows[0]["name"], &rows[0]["of"]), (&json!("note"), &json!("file")), "not behind dozens of saved views");
+    let listed: Vec<_> = rows.into_iter().filter(|row| row["name"] == "note").map(|row| row["value"].clone()).collect();
+    assert_eq!((&after["notes"], listed), (&json!(2), vec![json!("4X R"), json!("304 SST")]));
+    assert!(after["materials"].as_str().unwrap().contains("expand metadata"), "{after}");
+    parts.structure.bodies[0].material = "steel".into();
+    assert_eq!(summary(&parts)["materials"], json!(["steel"]));
 }
 
 #[test]

@@ -171,6 +171,55 @@ class KnownAnswers(unittest.TestCase):
     def structure(self, file):
         return next(json.loads(data) for kind, data in self.records(file) if kind == 1)
 
+    def test_a_part_placed_larger_or_mirrored(self):
+        """The standard says: a point goes to origin + scale * axes * point. The block goes from (0, 0, 0) to (10, 20, 30) here."""
+        def operator(at, scale, x, y, z, origin):
+            lines = [f"#{at + i} = DIRECTION('',{tuple(map(float, v))});" for i, v in enumerate((x, y, z))]
+            return "\n".join([*lines, f"#{at + 3} = CARTESIAN_POINT('',{tuple(map(float, origin))});",
+                              f"#{at + 4} = CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#{at},#{at + 1},#{at + 3},{float(scale)},#{at + 2});\n"])
+
+        def go(points, scale, x, y, z, origin):
+            return [[origin[i] + scale * sum(p[k] * axis[i] for k, axis in enumerate((x, y, z))) for i in range(3)] for p in points]
+
+        def part(at):
+            return f"""#{at} = PRODUCT('group','group','',(#8));
+#{at + 1} = PRODUCT_DEFINITION_FORMATION('','',#{at});
+#{at + 2} = PRODUCT_DEFINITION('design','',#{at + 1},#9);
+#{at + 3} = PRODUCT_DEFINITION_SHAPE('','',#{at + 2});
+#{at + 4} = SHAPE_DEFINITION_REPRESENTATION(#{at + 3},#{at + 5});
+#{at + 5} = SHAPE_REPRESENTATION('',(#11),#345);
+"""
+
+        def place(at, parent, child, child_shape, by):
+            return f"""#{at} = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#{parent + 2},#{child},$);
+#{at + 1} = PRODUCT_DEFINITION_SHAPE('','',#{at});
+#{at + 2} = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{at + 3},#{at + 1});
+#{at + 3} = ( REPRESENTATION_RELATIONSHIP('','',#{child_shape},#{parent + 5}) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by}) SHAPE_REPRESENTATION_RELATIONSHIP() );
+"""
+
+        plain, turned = ((1, 0, 0), (0, 1, 0), (0, 0, 1)), ((0, 1, 0), (-1, 0, 0), (0, 0, 1))
+        mirrored, across = ((1, 0, 0), (0, 1, 0), (0, 0, -1)), ((0, 1, 0), (1, 0, 0), (0, 0, 1))
+        corners = [(x, y, z) for x in (-5, 5) for y in (-10, 10) for z in (-15, 15)]
+        first = (2, *plain, (10, 20, 30))
+        for second in ((1, *plain, (0, 0, 0)), (2, *plain, (0, 0, 0)), (2, *plain, (1000, 100, 10)), (.5, *plain, (1000, 100, 10)), (.5, *turned, (1000, 100, 10)),
+                       (1, *mirrored, (1000, 100, 10)), (2, *mirrored, (0, 0, 0)), (.5, *across, (1000, 100, 10))):
+            both = operator(9500, *first) + operator(9600, *second)
+            twice = part(9100) + part(9200) + place(9300, 9200, 5, 10, 9504) + place(9400, 9100, 9202, 9205, 9604)
+            inside = part(9100).replace("(#11),#345", "(#11,#9700),#345") + """#9700 = MAPPED_ITEM('',#9701,#9604);
+#9701 = REPRESENTATION_MAP(#11,#9702);
+#9702 = SHAPE_REPRESENTATION('',(#11,#9703),#345);
+#9703 = MAPPED_ITEM('',#9704,#9504);
+#9704 = REPRESENTATION_MAP(#11,#10);
+"""
+            for name, extra in (("in two assemblies", twice), ("repeated inside a part", inside)):
+                with self.subTest(name, second=second):
+                    file = self.changed_file(extra=both + extra)
+                    placed = [n["transform"] for n in self.structure(file)["nodes"] if n["body"] >= 0 and "transform" in n]
+                    at = [[sum(m[4 * i + k] * (*c, 1)[k] for k in range(4)) for i in range(3)] for m in placed[-1:] for c in corners]
+                    for got, want in zip(at, go(go(corners, *first), *second), strict=True):
+                        for g, w in zip(got, want, strict=True):
+                            self.assertAlmostEqual(g, w, delta=1e-9)
+
     def test_an_edge_without_a_curve_does_not_lose_the_rest(self):
         got = self.changed_block(("#21 = EDGE_CURVE('',#22,#24,#26,.T.);", "#21 = EDGE_CURVE('',#22,#24,$,.T.);"))
         self.assertEqual((got["bodies"], got["faces"], got["failed_faces"]), (1, 6, 2))

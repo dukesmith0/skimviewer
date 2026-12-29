@@ -59,6 +59,7 @@
 #include <StepGeom_Axis2Placement3d.hxx>
 #include <StepGeom_CartesianPoint.hxx>
 #include <StepGeom_CartesianTransformationOperator3d.hxx>
+#include <StepGeom_Direction.hxx>
 #include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
 #include <StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext.hxx>
 #include <StepRepr_DescriptiveRepresentationItem.hxx>
@@ -104,6 +105,7 @@
 #include <TransferBRep.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_XYZ.hxx>
 #include <Transfer_Binder.hxx>
 #include <Transfer_TransientProcess.hxx>
 #include <XSControl_TransferReader.hxx>
@@ -194,6 +196,7 @@ private:
       if (entity->IsKind(STANDARD_TYPE(StepRepr_RepresentationItem))) { // geometry: nearly everything in a file
         if (!as<StepVisual_CameraModel>(entity).IsNull()) words_.push_back(entity);
         else if (entity->IsInstance(STANDARD_TYPE(StepVisual_TextLiteral))) texts_.push_back({{}, "note", text(as<StepVisual_TextLiteral>(entity)->Literal())});
+        else if (entity->IsInstance(STANDARD_TYPE(StepGeom_CartesianTransformationOperator3d))) correct(as<StepGeom_CartesianTransformationOperator3d>(entity));
       } else if (auto pd = as<StepBasic_ProductDefinition>(entity)) {
         products_.push_back(pd);
         owner_.try_emplace(pd.get(), pd);
@@ -510,6 +513,29 @@ private:
     if (added)
       for (int i = 1; i <= rep->NbItems(); i++) entry->second.insert(rep->ItemsValue(i).get());
     return entry->second;
+  }
+
+  // The standard: a point goes to origin + scale * axes * point, and the axes may mirror. OCCT goes to (origin + axes * point) / scale
+  // and never mirrors, for placements and for repeats inside a part. So give it the numbers that lead it to the right place.
+  static void correct(const occ::handle<StepGeom_CartesianTransformationOperator3d>& op) {
+    const auto axis = [](const occ::handle<StepGeom_Direction>& given, const gp_XYZ& otherwise) {
+      return given.IsNull() ? otherwise : gp_XYZ(given->DirectionRatiosValue(1), given->DirectionRatiosValue(2), given->DirectionRatiosValue(3));
+    };
+    const auto turned = [](const gp_XYZ& v) {
+      occ::handle<StepGeom_Direction> direction = new StepGeom_Direction;
+      direction->Init3D(new TCollection_HAsciiString(""), -v.X(), -v.Y(), -v.Z());
+      return direction;
+    };
+    const gp_XYZ x = axis(op->Axis1(), {1, 0, 0}), y = axis(op->Axis2(), {}), z = axis(op->Axis3(), {});
+    const bool mirrors = x.Crossed(y).Dot(z) < 0; // only if the file gives the second and the third axis
+    const double scale = (op->HasScale() ? op->Scale() : 1) * (mirrors ? -1 : 1);
+    const auto origin = op->LocalOrigin();
+    if (scale == 1 || std::abs(scale) < 1e-100 || origin.IsNull()) return;
+    if (mirrors) op->SetAxis1(turned(x)), op->SetAxis3(turned(z));
+    occ::handle<StepGeom_CartesianPoint> moved = new StepGeom_CartesianPoint;
+    moved->Init3D(origin->Name(), origin->CoordinatesValue(1) / scale, origin->CoordinatesValue(2) / scale, origin->CoordinatesValue(3) / scale);
+    op->SetLocalOrigin(moved);
+    op->SetScale(1 / scale);
   }
 
   // Returns whether the file says it clearly.

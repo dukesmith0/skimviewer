@@ -24,6 +24,7 @@
 - **OCCT can take a point beside a turned ellipse for one inside it,** and `BRepExtrema_DistShapeShape` then says 0 for two bodies that are apart. Give it the faces and not the solid, which is also up to five times faster, and ask the closest face which side the point is on (`inside` in `exact.cpp`)
 - **Faces, holes and whole solids that it cannot read are left out without an error.** Compare with what the file lists
 - **A reference to something that is not in the file, or of a type that OCCT does not know, is an empty handle.** `count_lost_faces` in `reader.cpp` counts them in the lists of the shells
+- **A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` divides by its scale in OCCT,** the place too, and never mirrors, so other programs built on it show such parts in the wrong size. The standard (ISO 10303-42) says origin + scale * axes * point (`correct` in `reader.cpp`)
 - **An edge without a curve can leave a face with a surface without an end.** Its box is `IsOpen` and its box and area read as 1e100, which became the size of the model. Ask `IsOpen`, not only `IsVoid`, before a box becomes numbers
 - **It writes to stdout in two ways,** which corrupts a pipe. Clear the message printers and disconnect `std::cout`
 - **Flat is more than `GeomAbs_Plane`.** Some programs write flat faces as splines, and a cut on one gave 5,439 instead of 5,681 mm². Ask `GeomLib_IsPlanarSurface` (`flat_faces_as_splines` in `tests/kernel.rs`)

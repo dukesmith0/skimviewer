@@ -22,7 +22,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-const USUAL_LIST: usize = 20;
+pub const USUAL_LIST: usize = 20;
 /// For an assistant. Everything returned costs it attention.
 const LONGEST_LIST: usize = 100;
 const LARGEST_PICTURE: u32 = 2048;

@@ -181,9 +181,11 @@ Cut filled(const TopoDS_Shape& body, const gp_Pln& plane, double beside, const s
       if (const bool above = in(solid, open[i].second, up); above == in(solid, open[i].second, -up)) what[open[i].first] = above ? material : air;
   });
   // One side alone would be a face. OCCT can be wrong beside a ring, but hardly on both sides.
+  TopoDS_Shape skin;
   for (const auto& [i, point] : open) {
     if (what[i] != unknown) continue;
-    const auto above = inside({point.Translated(up)}, body, faces_of(body)), below = inside({point.Translated(-up)}, body, faces_of(body));
+    if (skin.IsNull()) skin = faces_of(body);
+    const auto above = inside({point.Translated(up)}, body, skin), below = inside({point.Translated(-up)}, body, skin);
     if (!above || !below) throw std::runtime_error("an area of this cut could not be worked out");
     what[i] = *above && *below ? material : air;
   }

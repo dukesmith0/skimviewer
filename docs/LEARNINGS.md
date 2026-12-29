@@ -40,6 +40,7 @@
 - **A Job Object does not say that its memory limit was hit.** A peak of 90 % or more of the limit counts as hit
 - **Windows holds on to a crashed program for 1.6 to 2.9 s, to report it.** With `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` it is 0.14 s. The kernel's stand-in in the tests needs that too
 - **Only looking at `\\server\share` sends the user's sign-in details to that server.** Check a path as text before touching the disk
+- **A path of more than 260 characters needs `LongPathsEnabled` in Windows and `longPathAware` in the program.** Rust's own functions manage without, C++ does not. Every path for the kernel goes through `any_length` in `load.rs`, which gives `\\?\...`
 - **A memory-mapped file on a stick or network drive ends the program when the drive goes away.** Map only our own cache, and copy everything else
 - **`subprocess.run(["some/folder/x.exe"])` fails with "file not found",** although the file is there. Windows starts no program by a relative path with `/`. Use `os.path.abspath`
 - **`command | tail || exit` never exits,** because only `tail` counts. A failed build went unnoticed, and the old kernel was compared with itself. Use `set -o pipefail`, and check that the two files to compare differ

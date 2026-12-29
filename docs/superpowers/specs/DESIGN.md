@@ -137,7 +137,7 @@ For everything else:
 
 ## 4. Cache
 
-In `%LOCALAPPDATA%\SkimViewer\cache`. The key is the hash of the file's contents, the cache format version, the bytes of the kernel program and the mesh settings. The same sources give the same kernel bytes (`/Brepro`), so an update that leaves the kernel alone keeps the cache.
+In `%LOCALAPPDATA%\SkimViewer\cache`. The key is the hash of the file's contents, the cache format version, the bytes of the kernel program, which contain the version of OCCT, and the mesh settings. The same sources give the same kernel bytes (`/Brepro`), so an update that leaves the kernel alone keeps the cache.
 
 One flat file per model that can be memory-mapped:
 

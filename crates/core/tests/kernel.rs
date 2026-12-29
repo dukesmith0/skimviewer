@@ -13,6 +13,7 @@ use skimview_core::render::Scene;
 use skimview_core::section::Section;
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -40,6 +41,8 @@ fn main() {
     awkward_shapes(&folder);
     words(&folder);
     damaged_and_missing(&folder);
+    long_paths(&folder);
+    occt_version();
     changed_while_reading(&folder);
     preview(&folder);
     stopped(&folder);
@@ -811,6 +814,50 @@ fn damaged_and_missing(folder: &Path) {
     }
     // Only what is from the cache is deleted.
     assert!(load::mass(&kernel, &file, &mut || true).is_err() && file.is_file());
+}
+
+/// As on a PC where Windows does not allow long paths: the same kernel, but it does not ask for them.
+fn long_paths(folder: &Path) {
+    let short = folder.join("short");
+    std::fs::create_dir_all(&short).unwrap();
+    let program = common::kernel().program;
+    for file in std::fs::read_dir(program.parent().unwrap()).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+        std::fs::copy(&file, short.join(file.file_name().unwrap())).unwrap();
+    }
+    let mut bytes = std::fs::read(&program).unwrap();
+    let asks = b">true</longPathAware>";
+    let at = bytes.windows(asks.len()).position(|part| part == asks).unwrap();
+    bytes[at + 1..at + 5].copy_from_slice(b"  no");
+    let kernel = Kernel::at(short.join(program.file_name().unwrap()));
+    std::fs::write(&kernel.program, bytes).unwrap();
+
+    let deep = (0..6).fold(folder.to_path_buf(), |path, _| path.join("Aufträge und Änderungen 图纸 ".repeat(2).trim_end()));
+    std::fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("größe 零件.step");
+    std::fs::copy(generated("nested_boxes.step"), &file).unwrap();
+    assert!(file.as_os_str().encode_wide().count() > 260);
+    let refused = Command::new(&kernel.program).arg("bench").arg(&file).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot open the file"), "this kernel takes long paths, so the rest shows nothing");
+
+    // The cache too, for whoever has moved it.
+    let model = open_with(&kernel, &Cache::new(deep.join("cache"), LIMIT), &file, false, &mut |_| true).unwrap();
+    assert_eq!(model.geometry.len(), 3);
+    let exact = model.exact.expect("the exact shapes were not kept");
+    load::mass(&kernel, &exact, &mut || true).unwrap();
+    load::measure(&kernel, &exact, ["b0", "p0,0,99", "1,0,0,0,0,1,0,0,0,0,1,0"], &mut || true).unwrap();
+    load::outlines(&kernel, &exact, &[(0, Section::new(DVec3::Z, 0.).unwrap())], &mut |_| true).unwrap();
+
+    let missing = deep.join("missing.step");
+    let error = open(&kernel, folder, &missing).err().unwrap();
+    assert!(error.starts_with(&format!("cannot open {}: ", missing.display())), "{error}");
+}
+
+/// The key of the cache is made from the kernel program, and OCCT is in DLLs beside it.
+fn occt_version() {
+    let build = include_str!("../../../kernel/CMakeLists.txt");
+    let version = build.split_once("find_package(OpenCASCADE ").unwrap().1.split_once(' ').unwrap().0;
+    let (program, says) = (std::fs::read(common::kernel().program).unwrap(), format!("OCCT {version}"));
+    assert!(program.windows(says.len()).any(|part| part == says.as_bytes()), "the kernel does not contain {says:?}");
 }
 
 /// A program saves a new version just after we started. What we show is then not what the key says.

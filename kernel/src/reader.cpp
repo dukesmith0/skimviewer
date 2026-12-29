@@ -231,7 +231,7 @@ private:
         layers_.push_back(layer);
       } else if (entity->IsInstance(STANDARD_TYPE(StepVisual_Invisibility))) { // and not the one that only counts in some view
         const auto list = as<StepVisual_Invisibility>(entity);
-        for (int j = 1; j <= list->NbInvisibleItems(); j++)
+        for (int j = 1; !list->InvisibleItems().IsNull() && j <= list->NbInvisibleItems(); j++)
           if (const auto item = list->InvisibleItemsValue(j).Value(); !item.IsNull()) invisible_.push_back(item);
       } else if (auto property = as<StepRepr_PropertyDefinitionRepresentation>(entity)) {
         read_property(property);
@@ -526,20 +526,36 @@ private:
   // The standard: a point goes to origin + scale * axes * point, and the axes may mirror. OCCT goes to (origin + axes * point) / scale
   // and never mirrors, for placements and for repeats inside a part. So give it the numbers that lead it to the right place.
   static void correct(const occ::handle<StepGeom_CartesianTransformationOperator3d>& op) {
-    const auto axis = [](const occ::handle<StepGeom_Direction>& given, const gp_XYZ& otherwise) {
-      return given.IsNull() ? otherwise : gp_XYZ(given->DirectionRatiosValue(1), given->DirectionRatiosValue(2), given->DirectionRatiosValue(3));
-    };
-    const auto turned = [](const gp_XYZ& v) {
-      occ::handle<StepGeom_Direction> direction = new StepGeom_Direction;
-      direction->Init3D(new TCollection_HAsciiString(""), -v.X(), -v.Y(), -v.Z());
-      return direction;
-    };
-    const gp_XYZ x = axis(op->Axis1(), {1, 0, 0}), y = axis(op->Axis2(), {}), z = axis(op->Axis3(), {});
-    const bool mirrors = x.Crossed(y).Dot(z) < 0; // only if the file gives the second and the third axis
-    const double scale = (op->HasScale() ? op->Scale() : 1) * (mirrors ? -1 : 1);
     const auto origin = op->LocalOrigin();
-    if (scale == 1 || std::abs(scale) < 1e-100 || origin.IsNull()) return;
-    if (mirrors) op->SetAxis1(turned(x)), op->SetAxis3(turned(z));
+    if (origin.IsNull() || origin->NbCoordinates() != 3) return;
+    // An axis that is left out, or has no direction, is 0 here.
+    const auto given = [](const occ::handle<StepGeom_Direction>& axis) {
+      return axis.IsNull() || axis->NbDirectionRatios() != 3 ? gp_XYZ() : gp_XYZ(axis->DirectionRatiosValue(1), axis->DirectionRatiosValue(2), axis->DirectionRatiosValue(3));
+    };
+    const auto is = [](const gp_XYZ& axis) { return axis.Modulus() > 0; };
+    // The part of an axis that is square to two others, with a length of 1.
+    const auto square = [](gp_XYZ v, const gp_XYZ& a, const gp_XYZ& b) {
+      v /= v.Modulus();
+      v -= a * v.Dot(a);
+      v -= b * v.Dot(b);
+      return v.Modulus() > 1e-9 ? v / v.Modulus() : gp_XYZ();
+    };
+    const auto direction = [](const gp_XYZ& v) {
+      occ::handle<StepGeom_Direction> made = new StepGeom_Direction;
+      made->Init3D(new TCollection_HAsciiString(""), v.X(), v.Y(), v.Z());
+      return made;
+    };
+    // What the standard takes for an axis that is left out. So a file can mirror without giving all three, while OCCT works out the
+    // missing ones from the others and turns the part. If y is given and lies along the other two, only OCCT's way makes sense.
+    const gp_XYZ first = given(op->Axis1()), second = given(op->Axis2()), third = given(op->Axis3());
+    const gp_XYZ z = square(is(third) ? third : gp_XYZ(0, 0, 1), {}, {});
+    gp_XYZ x = square(is(first) ? first : gp_XYZ(1, 0, 0), z, {});
+    if (!is(x) && !is(first)) x = {0, 1, 0};
+    const gp_XYZ y = square(is(second) ? second : gp_XYZ(0, 1, 0), z, x);
+    const bool mirrors = x.Crossed(y).Dot(z) < 0, sense = is(x) && (is(y) || is(third) || !is(second));
+    if (sense && (mirrors || !is(first) || !is(third))) op->SetAxis1(direction(mirrors ? x * -1 : x)), op->SetAxis3(direction(mirrors ? z * -1 : z));
+    const double scale = (op->HasScale() ? op->Scale() : 1) * (mirrors ? -1 : 1);
+    if (scale == 1 || std::abs(scale) < 1e-100) return;
     occ::handle<StepGeom_CartesianPoint> moved = new StepGeom_CartesianPoint;
     moved->Init3D(origin->Name(), origin->CoordinatesValue(1) / scale, origin->CoordinatesValue(2) / scale, origin->CoordinatesValue(3) / scale);
     op->SetLocalOrigin(moved);
@@ -717,8 +733,11 @@ private:
       for (const TopoDS_Shape& body : bodies_in(shape)) hidden_copies_[product_with(whole)].insert(body);
     } else if (!as<StepRepr_MappedItem>(item).IsNull()) { // shares its shape with the other copies
       for (auto it = graph_.Sharings(item); it.More(); it.Next())
-        if (const auto parent = as<StepRepr_Representation>(it.Value()); !parent.IsNull())
-          for (const TopoDS_Shape& body : bodies_in(shape)) hidden_copies_[product_with(parent)].insert(body);
+        if (const auto parent = as<StepRepr_Representation>(it.Value()); !parent.IsNull()) {
+          // OCCT moves the whole shape of a root to the root's own place, but not the single one that it keeps for this item.
+          const TopoDS_Shape all = shape_of(parent), copy = all.TShape() == shape.TShape() ? all : shape.Moved(all.Location());
+          for (const TopoDS_Shape& body : bodies_in(copy)) hidden_copies_[product_with(parent)].insert(body);
+        }
     } else if (!shape.IsNull()) {
       hidden_.insert(shape.TShape().get());
       if (shape.ShapeType() < TopAbs_FACE)

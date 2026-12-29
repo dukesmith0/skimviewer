@@ -604,6 +604,18 @@ fn awkward_shapes(folder: &Path) {
     near(amount(&endless, "b1", "Z size"), 30.);
     assert!(measure::one(&endless, &scene, "b2".parse().unwrap()).unwrap_err().contains("No face of b2 could be displayed"));
 
+    // Without its top, a block of 10 x 20 x 30 has no inside that is sure, so the distance to its wall may not be the answer.
+    // Beside it there is no doubt, and a sheet has no inside at all.
+    let without_top = ("#331,#338));", "#331));");
+    let open = changed("block.step", &[without_top], "");
+    let sheet = changed("block.step", &[without_top, ("#15 = MANIFOLD_SOLID_BREP('',#16);", "#15 = SHELL_BASED_SURFACE_MODEL('',(#16));")], "");
+    for (open, point, want, basis) in [(&open, "1,2,3", 4., Basis::Sampled), (&open, "9,2,3", 4., Basis::Exact), (&sheet, "1,2,3", 4., Basis::Exact)] {
+        let question = measure::question(open, &Scene::of(open), "b1".parse().unwrap(), point.parse().unwrap()).unwrap();
+        let ([p, q], sure) = measure::ask(&kernel, open.exact.as_ref().unwrap(), &question, &mut || true).unwrap();
+        near(p.distance(q), want);
+        assert_eq!(sure, basis, "{point}");
+    }
+
     // A corner that is 0.01 mm off its face. OCCT then takes everything that near for touching.
     let mut loose = changed("block.step", &[("#25 = CARTESIAN_POINT('',(-5.,-10.,15.));", "#25 = CARTESIAN_POINT('',(-5.,-10.,14.99));")], "");
     loose.structure.nodes = common::nodes(&[DAffine3::IDENTITY, DAffine3::from_translation(dvec3(-10.005, 0., 0.))]);

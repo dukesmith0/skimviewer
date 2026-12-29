@@ -200,8 +200,10 @@ bool swept_area(const TopoDS_Face& face, bool turned, FaceRecord& record) {
 // circles, but not always on a sphere. For others, each can be off, but then they do not agree. Only on free-form
 // surfaces they can be wrong together, and on extruded and turned ones they take too few points. See docs/BENCHMARKS.md.
 void measure_area(const TopoDS_Face& face, GeomAbs_SurfaceType type, FaceRecord& record) {
-  const bool turned = type == GeomAbs_SurfaceOfRevolution;
-  if ((turned || type == GeomAbs_SurfaceOfExtrusion) && swept_area(face, turned, record)) return;
+  if (const bool turned = type == GeomAbs_SurfaceOfRevolution; turned || type == GeomAbs_SurfaceOfExtrusion) {
+    if (swept_area(face, turned, record)) return;
+    record.flags |= rough_area;
+  }
   const bool simple = only_lines_and_circles(face);
   const bool free_form = type == GeomAbs_BezierSurface || type == GeomAbs_BSplineSurface || type >= GeomAbs_OffsetSurface;
   if (simple || !free_form) {

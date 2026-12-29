@@ -263,7 +263,8 @@ std::optional<bool> inside(const std::vector<gp_Pnt>& points, const TopoDS_Shape
   const TopoDS_Shape faces = nearby(solid, solid);
   Bnd_Box box;
   BRepBndLib::Add(faces, box, false);
-  if (solid.ShapeType() != TopAbs_SOLID || box.IsOut(points[0]) || !closed(solid)) return false;
+  if (solid.ShapeType() != TopAbs_SOLID || box.IsOut(points[0])) return false;
+  if (!closed(solid)) return {};
   BRepExtrema_DistShapeShape closest;
   closest.LoadS2(faces);
   // More than 0 if the faces look at the first of the points for which this can be said, less if away. 0 if for none.

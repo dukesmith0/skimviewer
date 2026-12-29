@@ -212,7 +212,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **`plate_5000_holes`,** with 5,000 holes in one face, does not finish with any repair. A time limit stops it cleanly. Ottogeo did not finish it within 2 minutes either
 - **10,000 bodies** are slower than 60 pictures a second when a section cuts them, and miss the 50 ms for an MCP picture with face labels
 - **The distance between two rings can be too large** if they are almost equally close in two places, and is still marked "exact": 2 of 3,000 random pairs of rings, by up to 0.8 mm
-- **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The whole body is not affected
+- **The area of a single face can be 1.3 % off** if its outline is a spline. It is marked "sampled" then. The area of a whole body can be "sampled" too, or missing: for an ellipse of 10 x 5, extruded by 20, the two ways to work it out differ by 2.9 %, and more than 1 % is no answer. Its volume is right
 - **Tolerances and datums in a STEP file (PMI) are not read,** only the notes, and those only if the file has them as text and not just as lines. Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)
@@ -375,7 +375,7 @@ The kernel command `mass` works out everything twice, with a precision of 1e-6 a
 - **Against a precision of 1e-11**, on 8 files: where the two agree to 1e-5, the careful one is right to 2e-7. `nist_ctc_02_asme1_ap203` does not agree, and is off by 7.1e-5
 - **Awkward shapes with known sizes** (kernel test): a cylinder with a slanted end is off by 2.0e-6 in volume and 2.3e-6 in area, so "exact" promises 1e-5. For a block with a zigzag side OCCT gets 4,841 and, with more care, 5,061 mm³ instead of 5,100
 - **Areas of single faces** use OCCT's quick way. Compared on 11,190 faces with the careful one at 1e-9: right to 0.002 % for outlines of lines and circles, else up to 2.6 % off. If the two disagree, or on a free-form surface, the face is worked out at 1e-3 and marked "sampled". The head of a bolt was still 1.3 % off, and `check` allows for 3 %. At 1e-4 `KR600` would take 0.7 s longer
-- **Areas of extruded and turned faces** are an integral along the outline (`swept_area` in `send.cpp`). Against a table of 100,000 steps, all 64 extruded faces of `KR600` and `Ventilator` are right to 3e-6, and against OCCT at 1e-9 all 11 turned ones to 6e-7. Where the outline has a gap of more than 5e-6 of the area, one face of `KR600`, it is marked "sampled"
+- **Areas of extruded and turned faces** are an integral along the outline (`swept_area` in `send.cpp`). Against a table of 100,000 steps, all 64 extruded faces of `KR600` and `Ventilator` are right to 3e-6, and all 11 turned ones to 2e-6. Where the outline has a gap of more than 5e-6 of the area, one face of `KR600`, it is marked "sampled"
 
 ## Loading STEP files (2026-12-24)
 

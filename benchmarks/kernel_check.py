@@ -193,17 +193,19 @@ class KnownAnswers(unittest.TestCase):
                 self.assertEqual(hide("#57", "#68", "#546", layer), (everything, everything))
 
     def test_one_hidden_repeat_of_a_shape(self):
-        """Two parts that are placed as mapped items share one shape."""
-        def hide(*items):
+        """Two parts that are placed as mapped items share one shape. The whole assembly can have a place of its own."""
+        def hide(*items, listed="#9010,#9011"):
             return self.hidden(extra="""#9001 = PRODUCT('top','top','',(#8));
 #9002 = PRODUCT_DEFINITION_FORMATION('','',#9001);
 #9003 = PRODUCT_DEFINITION('design','',#9002,#9);
 #9004 = PRODUCT_DEFINITION_SHAPE('','',#9003);
 #9005 = SHAPE_DEFINITION_REPRESENTATION(#9004,#9006);
-#9006 = SHAPE_REPRESENTATION('',(#9010,#9011),#345);
+#9006 = SHAPE_REPRESENTATION('',(""" + listed + """),#345);
 #9007 = REPRESENTATION_MAP(#11,#10);
 #9010 = MAPPED_ITEM('',#9007,#11);
 #9011 = MAPPED_ITEM('',#9007,#9021);
+#9020 = AXIS2_PLACEMENT_3D('',#9022,#9024,#9025);
+#9022 = CARTESIAN_POINT('',(0.,50.,0.));
 #9021 = AXIS2_PLACEMENT_3D('',#9023,#9024,#9025);
 #9023 = CARTESIAN_POINT('',(200.,0.,0.));
 #9024 = DIRECTION('',(0.,0.,1.));
@@ -213,11 +215,14 @@ class KnownAnswers(unittest.TestCase):
 """ + "".join(f"#{9040 + i} = STYLED_ITEM('',(),{item});\n" for i, item in enumerate(items)) +
                                f"#9050 = INVISIBILITY(({','.join(f'#{9040 + i}' for i in range(len(items)))}));\n")
 
-        self.assertEqual(hide("#9010"), (["at 0"], ["at 200"]))
-        self.assertEqual(hide("#9011"), (["at 200"], ["at 0"]))
-        self.assertEqual(hide("#9010", "#9011"), (["at 0", "at 200"], []))
-        self.assertEqual(hide("#15"), (["at 0", "at 200"], []))  # the solid itself
-        self.assertEqual(hide("#9006"), (["at 0", "at 200"], []))  # the whole assembly
+        for listed in ("#9010,#9011", "#9020,#9010,#9011"):
+            with self.subTest(listed):
+                self.assertEqual(hide("#9010", listed=listed), (["at 0"], ["at 200"]))
+                self.assertEqual(hide("#9011", listed=listed), (["at 200"], ["at 0"]))
+                self.assertEqual(hide("#9010", "#9011", listed=listed), (["at 0", "at 200"], []))
+                self.assertEqual(hide("#15", listed=listed), (["at 0", "at 200"], []))  # the solid itself
+                self.assertEqual(hide("#9006", listed=listed), (["at 0", "at 200"], []))  # the whole assembly
+        self.assertEqual(hide("#9011", listed="#9020,#9011"), (["at 0"], []))  # only one is there, and the first use gets it
 
     def test_a_hidden_layer(self):
         style = re.search(r"#\d+(?= = STYLED_ITEM)", (MODELS / "block.step").read_text())[0]
@@ -229,13 +234,17 @@ class KnownAnswers(unittest.TestCase):
 #9002 = INVISIBILITY((#9001));
 """ + (f"#9003 = PRESENTATION_LAYER_ASSIGNMENT('seen','',({shown}));\n" if shown else "") + whole)
                 self.assertEqual(len(got[not expected]), 1, got)
+        for name, extra in (("no list", "#9001 = INVISIBILITY($);\n"), ("a layer without one", "#9001 = INVISIBILITY((#9002));\n#9002 = PRESENTATION_LAYER_ASSIGNMENT('secret','',$);\n")):
+            with self.subTest(name):
+                self.assertEqual(self.hidden(extra=extra), ([], ["block"]))
 
     def test_a_part_placed_larger_or_mirrored(self):
         """The standard says: a point goes to origin + scale * axes * point. The block goes from (0, 0, 0) to (10, 20, 30) here."""
         def operator(at, scale, x, y, z, origin):
-            lines = [f"#{at + i} = DIRECTION('',{tuple(map(float, v))});" for i, v in enumerate((x, y, z))]
+            lines = [f"#{at + i} = DIRECTION('',{tuple(map(float, v))});" for i, v in enumerate((x, y, z)) if v]
+            a, b, c = (f"#{at + i}" if v else "$" for i, v in enumerate((x, y, z)))
             return "\n".join([*lines, f"#{at + 3} = CARTESIAN_POINT('',{tuple(map(float, origin))});",
-                              f"#{at + 4} = CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#{at},#{at + 1},#{at + 3},{float(scale)},#{at + 2});\n"])
+                              f"#{at + 4} = CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,{a},{b},#{at + 3},{float(scale)},{c});\n"])
 
         def go(points, scale, x, y, z, origin):
             return [[origin[i] + scale * sum(p[k] * axis[i] for k, axis in enumerate((x, y, z))) for i in range(3)] for p in points]
@@ -260,9 +269,19 @@ class KnownAnswers(unittest.TestCase):
         mirrored, across = ((1, 0, 0), (0, 1, 0), (0, 0, -1)), ((0, 1, 0), (1, 0, 0), (0, 0, 1))
         corners = [(x, y, z) for x in (-5, 5) for y in (-10, 10) for z in (-15, 15)]
         first = (2, *plain, (10, 20, 30))
-        for second in ((1, *plain, (0, 0, 0)), (2, *plain, (0, 0, 0)), (2, *plain, (1000, 100, 10)), (.5, *plain, (1000, 100, 10)), (.5, *turned, (1000, 100, 10)),
-                       (1, *mirrored, (1000, 100, 10)), (2, *mirrored, (0, 0, 0)), (.5, *across, (1000, 100, 10))):
-            both = operator(9500, *first) + operator(9600, *second)
+        # Without an axis, the standard takes z = (0, 0, 1), x = (1, 0, 0) and y = (0, 1, 0), and x = (0, 1, 0) if z lies along x.
+        X, Y, Z, down, back = (1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)
+        left_out = [((x, y, z), meant) for x, y, z, *meant in (
+            (None, None, None, X, Y, Z), (X, back, None, X, back, Z), (None, back, None, X, back, Z), (Y, X, None, Y, X, Z), (None, None, down, X, Y, down),
+            (X, None, down, X, Y, down), (X, back, down, X, back, down), (None, Z, X, Y, Z, X), (None, down, X, Y, down, X),
+            (X, None, (0, 1, 1), X, (0, .5 ** .5, -(.5 ** .5)), (0, .5 ** .5, .5 ** .5)),
+            # It gives no y if that lies along another axis. The part is not mirrored then
+            (Y, None, None, Y, (-1, 0, 0), Z), (Y, None, Z, Y, (-1, 0, 0), Z), (None, None, X, Y, Z, X), (Y, Z, None, Y, Z, X))]
+        cases = [(s, s) for s in ((1, *plain, (0, 0, 0)), (2, *plain, (0, 0, 0)), (2, *plain, (1000, 100, 10)), (.5, *plain, (1000, 100, 10)), (.5, *turned, (1000, 100, 10)),
+                       (1, *mirrored, (1000, 100, 10)), (2, *mirrored, (0, 0, 0)), (.5, *across, (1000, 100, 10)))]
+        cases += [((scale, *written, (1000, 100, 10)), (scale, *meant, (1000, 100, 10))) for scale in (1, 2) for written, meant in left_out]
+        for written, second in cases:
+            both = operator(9500, *first) + operator(9600, *written)
             twice = part(9100) + part(9200) + place(9300, 9200, 5, 10, 9504) + place(9400, 9100, 9202, 9205, 9604)
             inside = part(9100).replace("(#11),#345", "(#11,#9700),#345") + """#9700 = MAPPED_ITEM('',#9701,#9604);
 #9701 = REPRESENTATION_MAP(#11,#9702);
@@ -271,7 +290,7 @@ class KnownAnswers(unittest.TestCase):
 #9704 = REPRESENTATION_MAP(#11,#10);
 """
             for name, extra in (("in two assemblies", twice), ("repeated inside a part", inside)):
-                with self.subTest(name, second=second):
+                with self.subTest(name, written=written):
                     file = self.changed_file(extra=both + extra)
                     placed = [n["transform"] for n in self.structure(file)["nodes"] if n["body"] >= 0 and "transform" in n]
                     at = [[sum(m[4 * i + k] * (*c, 1)[k] for k in range(4)) for i in range(3)] for m in placed[-1:] for c in corners]
@@ -491,6 +510,8 @@ class KnownAnswers(unittest.TestCase):
         vase = [(5, 0, 0), (12, 0, 6), (2, 0, 14), (5, 0, 20)]
         turned = changed(("LINE('',#28,#29);", spline(9000, vase)), ("#32 = CYLINDRICAL_SURFACE('',#33,5.);", "#32 = SURFACE_OF_REVOLUTION('',#27,#9100);\n#9100 = AXIS1_PLACEMENT('',#12,#13);"))
         cases["turned"] = turned, summed(walk(vase), lambda p: 2 * math.pi * p[0])
+        for name in ("ellipse", "turned"):  # without the upper edge there is no area, but OCCT is sure of 0
+            cases[name + " without an end"] = cases[name][0].replace("(#20,#50,#77,#78)", "(#20,#77,#78)"), None
         for name, (model, want) in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "side.step"
@@ -500,6 +521,9 @@ class KnownAnswers(unittest.TestCase):
                 start = 8 + struct.unpack_from("<I", run.stdout, 4)[0] + 8  # the structure comes first, then the body
                 self.assertEqual(struct.unpack_from("<8I", run.stdout, start)[4], 3)
                 side = struct.unpack_from("<8Id", run.stdout, start + 104)  # the first face
+                if want is None:
+                    self.assertEqual(side[6] & 32, 32, "rough")
+                    continue
                 # OCCT works out where a slanted end is on the surface, and that is an approximation
                 self.assertAlmostEqual(side[8] / want, 1, delta=1e-5 if "slanted" in name else 1e-6)
                 self.assertEqual(side[6], 0, "nothing wrong, and not rough")

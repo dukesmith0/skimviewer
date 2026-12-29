@@ -155,6 +155,42 @@ fn a_mass_says_which_density_was_used() {
     assert!(some["area"].is_number() && some["mass_kg"].is_null() && some["center_of_mass"].is_null(), "{some}");
 }
 
+/// Of one copy, as large as it is there, and rounded as in the list of bodies.
+#[test]
+fn the_largest_parts_have_their_volumes() {
+    let largest = |model: &Model, masses: &[Mass]| inspect::summary(model, &Scene::of(model), &Matter { masses, features: &features::of(model), density: None })["largest_parts"].take();
+    let mass = |volume, basis| Mass { area: Ok(1.), solid: Ok(Solid { volume, center: dvec3(0., 0., 0.) }), basis };
+    let parts = model("nested_assembly_colors");
+    let is = |masses: &[Mass], volumes: [Value; 2], bases: [Value; 2]| {
+        let got = largest(&parts, masses);
+        // The bracket is the larger part, and the first body.
+        assert_eq!((&got[0]["ids"], got.as_array().unwrap().len()), (&json!("b1, b4"), 2), "{got}");
+        for i in 0..2 {
+            assert_eq!((&got[i]["volume"], &got[i]["volume_basis"]), (&volumes[i], &bases[i]), "{got}");
+        }
+    };
+    let (exact, sampled) = (Basis::Exact, Basis::Sampled);
+    for basis in [exact, sampled] {
+        is(&[mass(12_345_678.9, basis), mass(6000., basis)], [json!(12_345_679), json!(6000)], [json!(null), json!(null)]);
+    }
+    // The answer names the worse one for the whole file.
+    is(&[mass(1., exact), mass(2., sampled)], [json!(1), json!(2)], [json!("exact"), json!(null)]);
+    let open = Mass { solid: Err("its surface is not closed".into()), ..mass(1., exact) };
+    is(&[open, mass(2., exact)], [json!("not available: its surface is not closed"), json!(2)], [json!(null), json!(null)]);
+    // Without the whole area, no basis is named, and what has none counts as exact.
+    let unsure = Mass { area: Err("nobody knows".into()), ..mass(1., sampled) };
+    is(&[unsure, mass(2., exact)], [json!(1), json!(2)], [json!("sampled"), json!(null)]);
+
+    // The block is 10 x 20 x 30 mm.
+    for (place, volume, size) in [
+        (DAffine3::from_scale(dvec3(2., 2., 2.)), 48_000, [20, 40, 60]),
+        (DAffine3::from_scale(dvec3(-1., 1., 1.)), 6000, [10, 20, 30]),
+    ] {
+        let got = largest(&common::placed("block", &[place]), &[mass(6000., exact)]);
+        assert_eq!((&got[0]["volume"], &got[0]["size"]), (&json!(volume), &json!(size)), "{got}");
+    }
+}
+
 /// A note may name the material, but whoever asks has to read it.
 #[test]
 fn notes_are_counted_and_listed_once() {

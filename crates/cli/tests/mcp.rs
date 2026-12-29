@@ -166,6 +166,7 @@ fn an_stl_is_never_given_a_unit() {
     let facts = session.facts("inspect", json!({"file": "a.stl"}));
     assert_eq!((&facts["units"], &facts["file"]["unit"], &facts["envelope"]["size"]), (&json!("file units"), &json!("not stated in the file"), &json!([3, 4, 0])));
     assert_eq!((&facts["mesh"]["closed"], &facts["warnings"]), (&json!(false), &json!(["3 open edges"])));
+    assert_eq!(facts["largest_parts"][0]["volume"], "not available: its surface has holes");
     // The unit is an answer to one question, and does not stay for the next.
     let area = |session: &mut Session, units: Value| session.facts("measure", json!({"file": "a.stl", "item": "b1", "units": units}));
     let (cm, none) = (area(&mut session, json!("cm")), area(&mut session, Value::Null));

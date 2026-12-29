@@ -231,6 +231,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 
 **Left sidebar, collapsible:** file, metadata and body tree scroll together. The selection is below them, always in view, up to 45 % of the window. Facts are tables with every other row shaded.
 - Tree: show, hide, isolate, select, expand all, collapse all. A double-click zooms in
+- With more than 10 bodies, a search field above the tree leaves only the names with that text, whatever the letter case, and what is above and below them. Groups are open meanwhile, and folded as before once the field is empty. Esc empties it before it does anything else
 - Long names and values scroll sideways in their place, with Shift + wheel or the bar below. What is cut off with "…" shows in full under the mouse
 - A click on a row selects its value, `Ctrl+C` copies it, dragging selects a part
 - File: name, size, STEP version (AP203, AP214, AP242), schema, author, organisation, source system, date, native units. If stated: security classification, approval, revision, design date, modeling accuracy. Security and approval also for single parts
@@ -478,7 +479,6 @@ Nothing here is started before the owner says so. The order is not fixed (O).
 - **After 0.1.1** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice
 - **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository. This replaces "The MCP server stays inside `skimview`" in section 1. Still open is how: who builds and installs it, how it keeps a model in memory between two questions, how it gives the same answers as the CLI, with which it now shares `desk.rs` and `request.rs`, and where the guard for allowed folders goes. `skimview mcp` stays until the plugins no longer use it
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
-- **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **`.obj` and `.3mf` files**
 - **PMI:** tolerances, datums and notes, in app, CLI and MCP. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning

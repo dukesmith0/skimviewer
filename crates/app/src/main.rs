@@ -426,7 +426,7 @@ impl Open {
         let wide = |text: &str| text.chars().any(|c| c >= '\u{2e80}');
         let paths = app.settings.recent.iter().chain(app.tabs.iter().map(|t| &t.path));
         let in_file = app.document.iter().flat_map(|d| app::texts(&d.model.structure));
-        if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) {
+        if paths.map(|p| p.to_string_lossy()).any(|t| wide(&t)) || in_file.into_iter().any(|t| wide(t)) || app.error.as_deref().is_some_and(wide) || wide(&app.search) {
             self.wide_fonts = true;
             if let Ok(fonts) = ui::fonts(true) {
                 self.input.egui_ctx().set_fonts(fonts);

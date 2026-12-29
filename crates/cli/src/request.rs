@@ -29,7 +29,7 @@ pub struct Inspect {
     /// List one group in full: parts, bodies, features, radii, file or metadata
     #[arg(long, value_name = "GROUP", value_parser = GROUPS)]
     pub expand: Option<String>,
-    /// Entries of the list. The default is 20, and an assistant gets at most 100
+    /// Entries of the list. The default is 20, and an assistant gets at most 100. A list of metadata can end earlier
     #[arg(long, value_name = "N", requires = "expand")]
     pub limit: Option<usize>,
     /// Start the list at this entry. The first is 1

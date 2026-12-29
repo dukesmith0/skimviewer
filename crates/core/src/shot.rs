@@ -197,10 +197,10 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
     scene.set_show(Show { hidden, highlighted: shot.highlight.clone(), ..Default::default() });
 
     if let Some(section) = shot.section {
-        let [low, high] = reach(scene, &section, scene.visible(), "the model")?;
+        let [low, high] = reach(scene, &section, scene.visible(), "what is shown")?;
         if low >= section.offset {
             let [low, high] = [low, high].map(|v| annotate::number(v, 3));
-            return Err(format!("The section cuts everything away. In this direction the model goes from {low} to {high} {units}. What lies beyond the offset is removed."));
+            return Err(format!("The section cuts everything away. In this direction what is shown goes from {low} to {high} {units}. What lies beyond the offset is removed."));
         }
     }
 

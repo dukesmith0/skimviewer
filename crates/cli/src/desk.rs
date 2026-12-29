@@ -311,8 +311,7 @@ impl Desk {
         }
         let open = self.open(file, units, false, &|| true)?;
         only.map_or(Ok(()), |b| shot::check(&open.model, &open.scene, Id::Body(b)))?;
-        let seen = || (0..).zip(&open.scene.instances).filter(|(_, i)| !i.hidden).map(|(b, _)| b).collect();
-        let bodies: Vec<u32> = only.map_or_else(seen, |b| vec![b]);
+        let bodies: Vec<u32> = only.map_or_else(|| open.scene.visible().collect(), |b| vec![b]);
         if bodies.is_empty() {
             return Err("Every body is hidden, so there is nothing to export. The file itself hides them all. Use --body for the one you want.".into());
         }

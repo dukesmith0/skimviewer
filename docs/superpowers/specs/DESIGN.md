@@ -405,7 +405,7 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 
 | Name | Rule |
 |---|---|
-| Hole | Cylinder faces around one axis with the material outside, all the way round. Through or blind, by what closes the ends. If something stands on the axis there, it is a groove around a boss, and "unknown" |
+| Hole | Cylinder faces around one axis with the material outside, all the way round. Through or blind, by what closes the ends. If something stands on the axis there and is at least half as high as the hole is deep, it is a groove around a boss, and "unknown" |
 | Fillet | A round face that is tangent to the faces on both long sides |
 | Chamfer | A narrow flat or cone face between two faces, at a convex edge with each, where these two would otherwise meet |
 | Pocket | A floor whose whole outline rises into walls at concave edges, or at fillets. The outline gives the depth, not an island |
@@ -534,7 +534,7 @@ In `benchmarks/`. The owner supplied them.
 | `KR600_R2830-4.stp`, 12 MB | Large bodies. 60 bodies, 4,123 faces |
 | `RC_Buggy_2_front_suspension.stp`, 14.6 MB | Real assembly. 211 bodies, 91 unique, 5,744 faces |
 
-**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 21 small models, not the three large ones.
+**`generated/`:** exact answers in `expected.json`, made by `generate.py`. In git are the script, `expected.json` and the 22 small models, not the three large ones.
 
 | Model | Tests |
 |---|---|
@@ -548,6 +548,7 @@ In `benchmarks/`. The owner supplied them.
 | `halves` | A drilled hole in two halves and a pocket that is round everywhere, as CAD programs export them |
 | `dimple` and `dome`, `twist_left` and `twist_right` | Two versions whose faces have the same areas and the same ends of their edges |
 | `grooves` | Round grooves that must not become holes, a blind hole with pins around its middle, a pocket with islands, one cut into a step, and a stepped hole with rounded edges |
+| `floors` | Blind holes with a mark, a ring or a groove in the floor, which stay holes, and grooves around a boss with a step, a long chamfer or half the depth |
 | `plate_5000_holes`, 21 MB | 5,006 faces on one body. Defeats OCCT. Only in the background, with the memory limit on |
 | `screws_10000`, 6 MB | One part placed 10,000 times |
 | `bodies_1000_unique`, 24 MB | 1,000 different bodies: streaming |

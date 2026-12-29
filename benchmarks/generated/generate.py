@@ -259,6 +259,26 @@ single("grooves.step", grooves, "plate with grooves and islands",
                  {"feature": "through hole", "count": 1, "diameter": 5, "at": [15, 15, 7.25]},
                  {"feature": "fillet", "count": 3, "radius": 1}, {"feature": "fillet", "count": 3, "radius": 0.75}])
 
+# Four blind holes with something low on their floor or a groove in it, and three round grooves around a boss: with a step, with a
+# long chamfer, and of half the depth
+ring = lambda x, y, z, r, inner, height: disc(x, y, z, r, height).cut(disc(x, y, z, inner, height))
+floors = (cq.Workplane().box(150, 90, 40, centered=(True, True, False))
+          .cut(disc(-55, 22, 10, 10, 30).cut(disc(-55, 22, 10, 2, 0.5)))
+          .cut(disc(-18, 22, 28, 15, 12)).cut(ring(-18, 22, 27.7, 15, 13, 0.3))
+          .cut(disc(20, 22, 10, 10, 30).cut(ring(20, 22, 10, 8, 6, 0.5)))
+          .cut(disc(55, 22, 10, 10, 30)).cut(ring(55, 22, 8, 10, 7, 2))
+          .cut(disc(-55, -22, 30, 10, 10).cut(disc(-55, -22, 30, 8, 4)).cut(disc(-55, -22, 34, 5, 6)))
+          .cut(disc(-18, -22, 30, 10, 10).cut(disc(-18, -22, 30, 7, 4)).cut(at(-18, -22, 34).circle(7).workplane(offset=6).circle(3).loft()))
+          .cut(disc(20, -22, 30, 10, 10).cut(disc(20, -22, 30, 7, 5))))
+single("floors.step", floors, "block with floors",
+       faces=6 + 4 + 4 + 6 + 4 + 6 + 5 + 4, envelope_mm=[150, 90, 40],
+       volume_mm3=150 * 90 * 40 - PI * (100 * 30 - 4 * 0.5) - PI * (225 * 12 + 56 * 0.3) - PI * (100 * 30 - 28 * 0.5) - PI * (100 * 30 + 51 * 2)
+       - PI * (100 * 10 - 64 * 4 - 25 * 6) - PI * (100 * 10 - 49 * 4 - 79 * 2) - PI * (100 * 10 - 49 * 5),
+       features=[{"feature": "blind hole", "count": 2, "diameter": 20, "depth": 30}, {"feature": "blind hole", "count": 1, "diameter": 30, "depth": 12.3, "at": [-18, 22, 40]},
+                 {"feature": "blind hole", "count": 1, "diameter": 20, "depth": 32, "at": [55, 22, 40]},
+                 # The inside of the low ring is one of its own.
+                 {"feature": "blind hole", "count": 1, "diameter": 12, "depth": 0.5, "at": [20, 22, 10.5]}])
+
 # --- Tree, names, colors, nested and rotated instances ----------------------------------------
 d = Doc()
 bracket = d.part(cq.Workplane().box(30, 10, 5), "bracket", (0.9, 0.1, 0.1))

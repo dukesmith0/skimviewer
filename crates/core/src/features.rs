@@ -273,28 +273,27 @@ impl Body<'_> {
         all
     }
 
-    /// Something stands on the axis at the end that these faces close, so that this is a groove around it. `up` is the way out,
-    /// `open` how far that is, and `radius` that of the hole at its floor.
-    fn boss(&self, round: &Round, up: DVec3, open: f64, radius: f64, bore: &[u32], closing: &[u32]) -> bool {
-        let height = |p: DVec3| (p - round.point).dot(up);
-        let away = |p: DVec3| p - round.point - up * height(p);
-        let low = closing.iter().flat_map(|f| self.points(*f)).map(|(p, _)| height(p)).fold(f64::INFINITY, f64::min);
-        // What stands there is cut a little above the floor. Rounded edges can lead to other sides of the part, which are not in the hole.
-        let level = low + 0.01 * (open - low);
+    /// Something stands on the axis and reaches up to `level`, a height along it, so that this is a groove around it.
+    fn boss(&self, parts: &[&Round], level: f64, bore: &[u32], closing: &[u32]) -> bool {
+        let round = parts[0];
+        let height = |p: DVec3| (p - round.point).dot(round.axis);
+        let away = |p: DVec3| p - round.point - round.axis * height(p);
+        let wide_there = |r: &&Round| r.ends[0] + (r.ends[1] - r.ends[0]) * (level - r.low) / (r.high - r.low);
+        let radius = parts.iter().filter(|r| r.low <= level && level <= r.high).map(wide_there).fold(f64::INFINITY, f64::min);
         let cut = |f: u32| {
             triangles(self.g, &self.g.faces()[f as usize]).iter().filter_map(move |triangle| {
                 let p = triangle.map(|i| wide(self.g.positions()[i as usize]));
                 let normal: DVec3 = triangle.iter().map(|i| wide(self.g.normals()[*i as usize])).sum();
                 let mut ends = [(0, 1), (1, 2), (2, 0)].into_iter().map(|(a, b)| (p[a], p[b])).filter(|(a, b)| (height(*a) > level) != (height(*b) > level)).map(|(a, b)| a.lerp(b, (level - height(a)) / (height(b) - height(a))));
                 let [a, b] = [ends.next()?, ends.next()?];
-                let outward = (normal - up * normal.dot(up)).normalize_or_zero().dot(away(a + b - round.point).normalize_or_zero()) > 0.1;
+                let outward = (normal - round.axis * normal.dot(round.axis)).normalize_or_zero().dot(away(a + b - round.point).normalize_or_zero()) > 0.1;
                 (outward && away(a).length().max(away(b).length()) < radius - 1e-4).then_some([a, b, b])
             })
         };
+        // A boss can have steps and chamfers, so every edge leads on. What is this close to the axis at that height is in the hole.
         let near = |f: u32| self.points(f).any(|(p, _)| away(p).length() < radius);
-        let inner = self.spread(closing.iter().copied().collect(), |f, bend| matches!(bend, Bend::Concave | Bend::Tangent) && !bore.contains(&f) && near(f));
-        let floor = |f: u32| self.kind(f) == "plane" && self.normal(f).cross(up).length() < 1e-4;
-        let mut standing: BTreeSet<u32> = inner.into_iter().filter(|f| !floor(*f)).collect();
+        let inner = self.spread(closing.iter().copied().collect(), |f, _| !bore.contains(&f) && near(f));
+        let mut standing: BTreeSet<u32> = inner.into_iter().filter(|f| cut(*f).next().is_some()).collect();
         // One thing at a time. It takes up less than half a turn if it is beside the axis. A round boss can have slits.
         let mut thing: BTreeSet<u32> = standing.iter().copied().filter(|f| self.round(*f).is_some_and(|r| !r.inside && r.kind != "sphere" && r.coaxial(round))).collect();
         while let Some(&any) = standing.first() {
@@ -513,8 +512,9 @@ fn holes(body: &Body, rounds: &[Round], round_of: &[Option<usize>]) -> Vec<Featu
         }
         // How far out the upper and the lower end are.
         let width = |up: bool| parts.iter().filter(|r| if up { r.high >= high - 1e-4 } else { r.low <= low + 1e-4 }).map(|r| r.ends[usize::from(up)]).fold(0., f64::max);
-        let (up, open) = if ends[0] == End::Closed { (axis, high) } else { (-axis, -low) };
-        let around_boss = body.boss(parts[0], up, open, width(ends[1] == End::Closed), &faces, &closing);
+        // A mark, a ring or a groove in the floor leaves it a hole. A little under half, so that rounding does not decide about a boss of half the depth.
+        let level = low + (high - low) * if ends[0] == End::Closed { 0.49 } else { 0.51 };
+        let around_boss = closed == 1 && body.boss(&parts, level, &faces, &closing);
         faces.extend(closing.into_iter().filter(|f| body.kind(*f) == "plane"));
         faces.sort_unstable();
         faces.dedup();

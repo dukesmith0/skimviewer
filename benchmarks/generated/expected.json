@@ -486,6 +486,58 @@
       }
     ]
   },
+  "floors.step": {
+    "bodies": 1,
+    "unique_bodies": 1,
+    "faces": 39,
+    "envelope_mm": [
+      150,
+      90,
+      40
+    ],
+    "volume_mm3": 496652.9328842988,
+    "features": [
+      {
+        "feature": "blind hole",
+        "count": 2,
+        "diameter": 20,
+        "depth": 30
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 30,
+        "depth": 12.3,
+        "at": [
+          -18,
+          22,
+          40
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 20,
+        "depth": 32,
+        "at": [
+          55,
+          22,
+          40
+        ]
+      },
+      {
+        "feature": "blind hole",
+        "count": 1,
+        "diameter": 12,
+        "depth": 0.5,
+        "at": [
+          20,
+          22,
+          10.5
+        ]
+      }
+    ]
+  },
   "nested_assembly_colors_v2.step": {
     "bodies": 7,
     "unique_bodies": 2,

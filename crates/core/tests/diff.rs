@@ -6,7 +6,7 @@ use common::{altered, cubes, failed_face, mesh, model, nodes};
 use glam::{DAffine3, DVec3, dvec3};
 use serde_json::{Value, json};
 use skimview_core::diff::{Side, report};
-use skimview_core::features;
+use skimview_core::features::{self, Feature};
 use skimview_core::inspect::Matter;
 use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
@@ -24,11 +24,18 @@ fn diff_some(old: (&Model, f64), new: (&Model, f64), range: Range<usize>) -> Res
 type Weighed<'a> = (&'a Model, Result<f64, String>, Basis);
 
 fn diff_masses(old: Weighed, new: Weighed, range: Range<usize>) -> Result<Value, String> {
-    let [(a, x), (b, y)] = [old, new].map(|(model, volume, basis)| {
+    let [old, new] = [old, new].map(|(model, volume, basis)| {
         let mass = Mass { area: Ok(100.), solid: volume.map(|volume| Solid { volume, center: DVec3::ZERO }), basis };
-        (model, (vec![mass; model.geometry.len()], features::of(model), Scene::of(model)))
+        (model, vec![mass; model.geometry.len()], features::of(model))
     });
-    fn side<'a>(model: &'a Model, (masses, features, scene): &'a (Vec<Mass>, Vec<Vec<features::Feature>>, Scene)) -> Side<'a> {
+    diff_features(old, new, range)
+}
+
+type Found<'a> = (&'a Model, Vec<Mass>, Vec<Vec<Feature>>);
+
+fn diff_features(old: Found, new: Found, range: Range<usize>) -> Result<Value, String> {
+    let [(a, x), (b, y)] = [old, new].map(|(model, masses, features)| (model, (masses, features, Scene::of(model))));
+    fn side<'a>(model: &'a Model, (masses, features, scene): &'a (Vec<Mass>, Vec<Vec<Feature>>, Scene)) -> Side<'a> {
         Side { model, scene, matter: Matter { masses, features, density: None } }
     }
     report(&side(a, &x), &side(b, &y), range)
@@ -63,7 +70,7 @@ fn an_edited_part_says_what_it_was_and_is() {
     let entry = &facts["list"][0];
     assert_eq!((&facts["same"], &facts["bodies"], &entry["change"]), (&json!(false), &json!({"changed": 1, "same": 0}), &json!("changed")));
     assert_eq!((&entry["old"], &entry["new"], &entry["volume"], &entry["faces"], &entry["area"]), (&json!("b1"), &json!("b1"), &json!([98_000., 6000.]), &json!([7, 6]), &Value::Null));
-    assert_eq!(entry["features_only_in_old"], json!([{"feature": "through hole", "count": 1, "diameter": 12.7, "depth": 76.2}]));
+    assert_eq!(entry["features_only_in_old"], json!([{"feature": "through hole", "count": 1, "diameter": 12.7, "depth": 76.2, "at": [[0., 0., 38.1]], "more_at": null}]));
     assert_eq!((&entry["faces_only_in_old"], &entry["same_faces"], &entry["features_only_in_new"]), (&json!("b1.f1-f7"), &json!(0), &Value::Null));
     assert_eq!(facts["whole"]["volume"], json!([98_000., 6000.]));
 }
@@ -321,10 +328,184 @@ fn edited_models_against_their_known_changes() {
         let want: Vec<Value> = changed.map(|c| { let mut out = c[side].clone(); (out["feature"], out["count"]) = (c[0].clone(), json!(1)); out }).collect();
         let got = entry[name].as_array().unwrap();
         // 8 is 8.0 here.
+        // Both are where they were.
+        let place = |f: &Value| if f["feature"] == "pocket" { json!([25., 12., if side == 1 { 14. } else { 13. }]) } else { json!([-35., -15., 20.]) };
+        assert!(got.iter().all(|g| g["at"] == json!([place(g)])) && entry["features_moved"].is_null(), "{entry}");
         let same = |a: &Value, b: &Value| a.as_object().unwrap().iter().all(|(k, v)| v.as_f64().map_or(v == &b[k], |x| b[k].as_f64() == Some(x)));
         assert!(got.len() == want.len() && want.iter().all(|w| got.iter().any(|g| same(w, g))), "{name}: {got:?} instead of {want:?}");
     }
 
     let facts = diff(&model("nested_assembly_colors"), &model("nested_assembly_colors_v2"));
     assert_eq!((&facts["bodies"], &facts["list"][0]["name"]), (&json!({"added": 1, "same": 6}), &expected["nested_assembly_colors_v2.step"]["added"][0]));
+}
+
+/// A hole of 10 mm depth that opens there, drilled from above. The last face of the block stands for its own.
+fn hole(diameter: f64, at: [f64; 3]) -> Feature {
+    Feature { name: "through hole", why: "", sizes: vec![("diameter", diameter), ("depth", 10.)], basis: Basis::Exact, faces: vec![5], at: at.into(), axis: Some(-DVec3::Z) }
+}
+
+fn holes(diameter: f64, at: impl IntoIterator<Item = [f64; 3]>) -> Vec<Feature> {
+    at.into_iter().map(|at| hole(diameter, at)).collect()
+}
+
+fn fillet(radius: f64, at: [f64; 3]) -> Feature {
+    Feature { name: "fillet", sizes: vec![("radius", radius)], axis: None, ..hole(1., at) }
+}
+
+/// The entry of a body with these features before and after, of which this many of six faces are still the same.
+fn changed(old: &[Feature], new: &[Feature], places: [DAffine3; 2], faces: usize) -> Value {
+    let [mut before, mut after] = [model("block"), altered("block", |_, all, _, _| all.iter_mut().skip(faces).for_each(|f| f.area *= 1.001))];
+    (before.structure.nodes, after.structure.nodes) = (nodes(&places[..1]), nodes(&places[1..]));
+    let mass = Mass { area: Ok(100.), solid: Ok(Solid { volume: 5., center: DVec3::ZERO }), basis: Basis::Exact };
+    let mut facts = diff_features((&before, vec![mass.clone()], vec![old.to_vec()]), (&after, vec![mass], vec![new.to_vec()]), 0..9).unwrap();
+    assert_eq!((&facts["list"][0]["change"], &facts["list"][0]["same_faces"]), (&json!("changed"), &json!(faces)), "{facts}");
+    facts["list"][0].take()
+}
+
+/// What moved, what only the old one has, and what only the new one has.
+fn told(old: &[Feature], new: &[Feature]) -> [Value; 3] {
+    let tell = |old: &[Feature], new: &[Feature]| {
+        let mut entry = changed(old, new, [DAffine3::IDENTITY; 2], 5);
+        ["features_moved", "features_only_in_old", "features_only_in_new"].map(|name| {
+            let mut list = entry[name].take();
+            // Empty fields are left out of an answer.
+            list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|e| e.retain(|_, v| !v.is_null()));
+            list
+        })
+    };
+    let [mut last, mut first] = [old.to_vec(), new.to_vec()];
+    last.reverse();
+    first.reverse();
+    let facts = tell(old, new);
+    assert_eq!(facts, tell(&last, &first), "another order in the file");
+    facts
+}
+
+/// How many of each entry, and how far they moved.
+fn far(moved: &Value) -> Vec<(u64, f64)> {
+    moved.as_array().unwrap().iter().map(|m| (m["count"].as_u64().unwrap(), m["distance"].as_f64().unwrap())).collect()
+}
+
+const SIX: [[f64; 3]; 6] = [[0., 47.5, 40.], [41., 24., 40.], [41., -24., 40.], [0., -47.5, 40.], [-41., -24., 40.], [-41., 24., 40.]];
+const ASIDE: [[f64; 3]; 6] = [[3., 47.5, 40.], SIX[1], SIX[2], SIX[3], SIX[4], SIX[5]];
+const NONE: Value = Value::Null;
+
+#[test]
+fn a_hole_that_moved_says_from_where_to_where() {
+    let bore = |diameter| holes(diameter, [[0., 0., 40.]]);
+    let only = |diameter: f64| json!([{ "feature": "through hole", "count": 1, "diameter": diameter, "depth": 10., "at": [[0., 0., 40.]] }]);
+    // The bore got larger, and one hole of six moved.
+    let moved = json!([{ "feature": "through hole", "count": 1, "diameter": 6.6, "depth": 10., "from": [[0., 47.5, 40.]], "to": [[3., 47.5, 40.]], "distance": 3. }]);
+    assert_eq!(told(&[bore(47.), holes(6.6, SIX)].concat(), &[bore(52.), holes(6.6, ASIDE)].concat()), [moved, only(47.), only(52.)]);
+    assert_eq!(told(&holes(6.6, SIX), &holes(6.6, SIX)), [NONE; 3]);
+    // One is gone, and another one moved.
+    let [moved, old, new] = told(&holes(6.6, SIX), &holes(6.6, ASIDE[..5].iter().copied()));
+    assert_eq!((far(&moved), &old[0]["at"], new), (vec![(1, 3.)], &json!([[-41., 24., 40.]]), NONE));
+}
+
+/// If five of six got larger where they were, that must not hide where the sixth went.
+#[test]
+fn a_hole_that_also_got_another_size_is_found() {
+    let [moved, old, new] = told(&holes(6.6, SIX), &holes(7., ASIDE));
+    assert_eq!((&moved[0]["from"], &moved[0]["to"], &moved[0]["diameter"], &moved[0]["depth"]), (&json!([[0., 47.5, 40.]]), &json!([[3., 47.5, 40.]]), &json!([6.6, 7.]), &json!(10.)));
+    assert_eq!((far(&moved), &old[0]["count"], &new[0]["count"], &old[0]["more_at"], old[0]["at"].as_array().unwrap().len()), (vec![(1, 3.)], &json!(5), &json!(5), &json!(2), 3));
+    // Two got larger where they were, one moved, and a larger one is new.
+    let [moved, old, new] = told(&holes(6.6, SIX[..3].iter().copied()), &[holes(7., [SIX[1], SIX[2], SIX[4]]), holes(6.6, [ASIDE[0]])].concat());
+    assert_eq!((far(&moved), &moved[0]["diameter"], &old[0]["count"], &new[0]["count"]), (vec![(1, 3.)], &json!(6.6), &json!(2), &json!(3)));
+    // Five new ones that have nothing to do with the old ones did not move.
+    let far_off = SIX.map(|[x, y, z]| [x + 500., y, z]);
+    let [moved, old, new] = told(&holes(6.6, SIX), &[holes(7., [SIX[0]]), holes(7., far_off)].concat());
+    assert_eq!((moved, &old[0]["count"], &new[0]["count"]), (NONE, &json!(6), &json!(7)));
+}
+
+#[test]
+fn equal_holes_find_the_ones_they_were() {
+    let row = |shift: f64| holes(5., (0..5).map(|i| [f64::from(i) * 10. + shift, 0., 0.]));
+    // By more than half of their distance, so that the nearest one is another one.
+    let [moved, ..] = told(&row(0.), &row(6.));
+    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], &moved[0]["more_at"]), (vec![(5, 6.)], &json!([[0., 0., 0.], [10., 0., 0.], [20., 0., 0.]]), &json!([[6., 0., 0.], [16., 0., 0.], [26., 0., 0.]]), &json!(2)));
+    // By exactly their distance: nothing tells that from one hole that went from one end to the other, and that is true to say.
+    let [moved, old, new] = told(&row(0.), &row(10.));
+    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], old, new), (vec![(1, 50.)], &json!([[0., 0., 0.]]), &json!([[50., 0., 0.]]), NONE, NONE));
+    // A circle of holes, turned by 10°: each one goes 2 · 30 · sin 5°.
+    let circle = |turn: f64| holes(5., (0..6).map(|i| { let (y, x) = (f64::from(i) * 60. + turn).to_radians().sin_cos(); [30. * x, 30. * y, 0.] }));
+    let [moved, ..] = told(&circle(0.), &circle(10.));
+    assert_eq!((far(&moved), &moved[0]["from"][2], &moved[0]["to"][2]), (vec![(6, 5.2293)], &json!([-15., 25.981, 0.]), &json!([-19.284, 22.981, 0.])));
+}
+
+/// Only what lies across the axis is a move. The rest comes from the face that the hole opens in.
+#[test]
+fn a_thinner_plate_does_not_move_its_holes() {
+    let lower = |at: [[f64; 3]; 6]| holes(6.6, at.map(|[x, y, z]| [x, y, z - 2.]));
+    assert_eq!(told(&holes(6.6, SIX), &lower(SIX)), [NONE; 3]);
+    let [moved, old, new] = told(&holes(6.6, SIX), &lower(ASIDE));
+    assert_eq!((far(&moved), &moved[0]["to"], old, new), (vec![(1, 3.)], &json!([[3., 47.5, 38.]]), NONE, NONE));
+    // Of two holes behind each other, the one that is gone is named.
+    let [moved, old, _] = told(&holes(6.6, [[0., 0., 10.], [0., 0., 60.]]), &holes(6.6, [[0., 0., 60.]]));
+    assert_eq!((moved, &old[0]["at"]), (NONE, &json!([[0., 0., 10.]])));
+}
+
+#[test]
+fn a_hole_that_points_another_way_says_so() {
+    let from = |axis: DVec3, z: f64| [Feature { name: "blind hole", axis: Some(axis.normalize()), ..hole(5., [0., 0., z]) }];
+    for (axis, z) in [(DVec3::Z, 0.), (dvec3(0.1, 0., -1.), 20.)] {
+        let [moved, old, new] = told(&from(-DVec3::Z, 20.), &from(axis, z));
+        assert_eq!((&moved[0]["turned"], far(&moved), &moved[0]["to"], old, new), (&json!(true), vec![(1, 0.)], &json!([[0., 0., z]]), NONE, NONE));
+    }
+}
+
+/// The places are those in the file, as `find` says them, and the distance is within the body.
+#[test]
+fn a_body_that_moved_does_not_move_its_holes() {
+    let away = DAffine3::from_translation(dvec3(100., 0., 0.));
+    let larger = away * DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_2) * DAffine3::from_scale(dvec3(-2., 2., 2.));
+    let (six, aside) = (holes(6.6, SIX), holes(6.6, ASIDE));
+    let entry = changed(&six, &six, [DAffine3::IDENTITY, away], 5);
+    assert_eq!((&entry["moved_by"], &entry["features_moved"]), (&json!([100., 0., 0.]), &NONE));
+    let moved = &changed(&six, &aside, [DAffine3::IDENTITY, away], 5)["features_moved"];
+    assert_eq!((far(moved), &moved[0]["from"], &moved[0]["to"]), (vec![(1, 3.)], &json!([[0., 47.5, 40.]]), &json!([[103., 47.5, 40.]])));
+    // Mirrored, twice as large, and turned by a quarter: 0, 47.5, 40 is at 100 - 95, 0, 80.
+    let moved = &changed(&six, &aside, [larger; 2], 5)["features_moved"];
+    assert_eq!((far(moved), &moved[0]["diameter"], &moved[0]["from"], &moved[0]["to"]), (vec![(1, 6.)], &json!(13.2), &json!([[5., 0., 80.]]), &json!([[5., -6., 80.]])));
+    // The part has another origin, and the assembly puts it where it was.
+    let shifted = |at: [[f64; 3]; 6]| holes(6.6, at.map(|[x, y, z]| [x - 100., y, z]));
+    assert_eq!(changed(&six, &shifted(SIX), [DAffine3::IDENTITY, away], 0)["features_moved"], NONE);
+    assert_eq!(far(&changed(&six, &shifted(ASIDE), [DAffine3::IDENTITY, away], 0)["features_moved"]), [(1, 3.)]);
+}
+
+/// When a block gets longer, the middles of its rounded edges move, but nobody moved them.
+#[test]
+fn fillets_do_not_move() {
+    let four = |z: f64| [[0., 0.], [50., 0.], [50., 30.], [0., 30.]].map(|[x, y]| fillet(3., [x, y, z]));
+    assert_eq!(told(&four(10.), &four(15.)), [NONE; 3]);
+    let gone = |at: Value| { let mut out = json!([{ "feature": "fillet", "count": 1, "radius": 3. }]); if !at.is_null() { out[0]["at"] = at; } out };
+    assert_eq!(told(&four(10.), &four(10.)[1..]), [NONE, gone(json!([[0., 0., 10.]])), NONE]);
+    // Then nobody knows which one.
+    assert_eq!(told(&four(10.), &four(15.)[1..]), [NONE, gone(NONE), NONE]);
+}
+
+/// 5/16 inch are 7.9375 mm. What another export changes in the last digits must not make that another size.
+#[test]
+fn rounding_does_not_make_another_hole() {
+    let noisy = |by: f64| holes(7.9375 + by, SIX.map(|[x, y, z]| [x + by, y - by, z]));
+    assert_eq!(told(&noisy(-1e-9), &noisy(1e-9)), [NONE; 3]);
+    // The pocket has round corners, so its place comes from triangles.
+    let pocket = |x: f64| [Feature { name: "pocket", basis: Basis::Sampled, ..hole(5., [x, 0., 0.]) }];
+    assert_eq!(told(&pocket(0.), &pocket(4.))[0][0]["basis"], "sampled");
+    // None of its faces changed, so the longer one only has other triangles.
+    let [kept, longer] = [39.972, 39.927].map(|length| [Feature { faces: vec![1, 2], sizes: vec![("length", length)], ..pocket(length)[0].clone() }]);
+    assert_eq!(told(&kept, &longer), [NONE; 3]);
+}
+
+#[test]
+fn many_holes_that_moved_are_a_short_answer() {
+    // On a grid, and then each one up to 1 mm beside its place, always the same way.
+    let grid = |shift: f64, off: f64| holes(3., (0..5000_u32).map(|i| { let aside = |step: u32| f64::from(i * step % 101) / 100. * off; [f64::from(i % 100) * 5. + shift + aside(37), f64::from(i / 100) * 5. + aside(59), 0.] }));
+    let [moved, old, new] = told(&grid(0., 0.), &grid(1.5, 0.));
+    assert_eq!((far(&moved), &moved[0]["more_at"], old, new), (vec![(5000, 1.5)], &json!(4997), NONE, NONE));
+    let [moved, old, new] = told(&grid(0., 0.), &grid(1.5, 1.));
+    let list = moved.as_array().unwrap();
+    assert_eq!((list.len(), old, new), (11, NONE, NONE));
+    let count = |list: &[Value]| list.iter().map(|m| m["count"].as_u64().unwrap()).sum::<u64>();
+    assert!(list[10]["and_more"].as_u64().unwrap() > 80 && count(list) == 5000 && list[..10].iter().all(|m| (1.5..2.7).contains(&m["distance"].as_f64().unwrap())), "{moved}");
 }

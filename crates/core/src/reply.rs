@@ -162,7 +162,10 @@ mod tests {
         let mut round = json!({"list": [{"id": "b3", "size": [13, 13, 5], "middle": [0, 0, -20], "size_basis": "sampled", "area": 1018, "basis": "exact"}]});
         only(&mut round, &["id", "middle"]);
         assert_eq!(round, json!({"basis": "exact", "list": [{"id": "b3", "middle": [0, 0, -20], "size_basis": "sampled"}]}));
-        let mut holes = json!({"list": [{"count": 6, "at": [[0, 0, 0], [1, 0, 0], [2, 0, 0]], "diameter": 7}]});
+        let mut holes = json!({"list": [{"count": 6, "at": [[0, 0, 0], [1, 0, 0], [2, 0, 0]], "more_at": 3, "diameter": 7}]});
+        let mut places = holes.clone();
+        only(&mut places, &["at"]);
+        assert_eq!(places["list"], json!([{"count": 6, "at": [[0, 0, 0], [1, 0, 0], [2, 0, 0]], "more_at": 3}]));
         only(&mut holes, &["diameter"]);
         assert_eq!(holes["list"], json!([{"count": 6, "diameter": 7}]), "one entry stands for all equal ones");
         let mut hidden = json!({"list": [{"id": "b1", "hidden_in_file": true, "volume": 8}]});

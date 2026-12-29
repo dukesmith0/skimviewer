@@ -3,8 +3,12 @@
 mod common;
 
 use glam::{DAffine3, DVec3, dvec3};
+use serde_json::{Value, json};
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::cut;
+use skimview_core::diff::{self, Side};
+use skimview_core::features;
+use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event, Kernel, open_with};
 use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Basis, Filter, Item, Kind, Spot};
@@ -39,6 +43,7 @@ fn main() {
     outlines(&folder);
     cuts(&folder);
     awkward_shapes(&folder);
+    one_moved_hole(&folder);
     words(&folder);
     damaged_and_missing(&folder);
     long_paths(&folder);
@@ -762,6 +767,21 @@ fn awkward_shapes(folder: &Path) {
 }
 
 /// What a file says about itself and its parts, besides the header. Most of these lines are as real programs write them.
+/// From the file to the answer: the middle one of three holes is 3 mm further along x, and a pin 2 mm along y.
+fn one_moved_hole(folder: &Path) {
+    let kernel = common::kernel();
+    let cache = Cache::new(folder.join("moved"), LIMIT);
+    let [old, new] = ["plate_before.step", "plate_after.step"].map(|name| {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
+        let model = open_with(&kernel, &cache, &file, false, &mut |_| true).unwrap();
+        (mass::of(&|| Ok(common::kernel()), &file, &model, &|| true).unwrap(), features::of(&model), Scene::of(&model), model)
+    });
+    let [old, new] = [&old, &new].map(|(masses, features, scene, model)| Side { model, scene, matter: Matter { masses, features, density: None } });
+    let entry = diff::report(&old, &new, 0..9).unwrap()["list"][0].take();
+    let moved = json!([{ "feature": "through hole", "count": 1, "diameter": 5., "depth": 8., "from": [[0., -10., 8.]], "to": [[3., -10., 8.]], "distance": 3., "more_at": null, "turned": null }]);
+    assert_eq!((&entry["features_moved"], &entry["features_only_in_old"], &entry["features_only_in_new"], &entry["volume"]), (&moved, &Value::Null, &Value::Null, &Value::Null), "{entry}");
+}
+
 fn words(folder: &Path) {
     let kernel = common::kernel();
     let stated = |name: &str, changes: &[(&str, &str)], extra: &str| {

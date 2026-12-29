@@ -19,6 +19,8 @@ pub const FEATURES: [&str; 5] = ["hole", "fillet", "chamfer", "pocket", "unknown
 /// Bytes of a summary as JSON. DESIGN.md allows 2048 for the whole answer, which says a little more.
 const LARGEST: usize = 1700;
 const NAME: usize = 60;
+/// How many places of equal features an answer has.
+pub const PLACES: usize = 3;
 /// Digits after the point. For orientation, a thousandth of a millimeter is enough.
 const ROUGH: usize = 3;
 
@@ -37,7 +39,7 @@ pub fn fields(group: &str) -> &'static [&'static str] {
         "parts" => &["ids", "name", "size", "color", "copies", "faces", "failed_faces", "part_id", "description", "material", "layers", "properties", "more_properties"],
         "bodies" => &["id", "name", "in", "size", "middle", "size_basis", "color", "hidden_in_file", "area", "volume", "basis", "center_of_mass", "mass_kg", "density"],
         "features" => &[
-            "feature", "count", "diameter", "depth", "radius", "leg", "angle_degrees", "length", "width", "at", "axis", "faces", "tip_angle_degrees", "counterbore_diameter", "counterbore_depth",
+            "feature", "count", "diameter", "depth", "radius", "leg", "angle_degrees", "length", "width", "at", "more_at", "axis", "faces", "tip_angle_degrees", "counterbore_diameter", "counterbore_depth",
             "countersink_diameter", "countersink_angle_degrees", "groove_diameter", "groove_width", "why", "basis",
         ],
         "radii" => &["radius", "faces", "such_as"],
@@ -406,7 +408,6 @@ pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>
         at: Vec<[f64; 3]>,
         axis: Option<glam::DVec3>,
     }
-    const PLACES: usize = 3;
     if model.structure.mesh {
         return Err(crate::stl::NO_FACES.into());
     }
@@ -435,14 +436,8 @@ pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>
         s.faces.sort_unstable();
         s.faces.dedup();
         let mut out = json!({ "feature": s.like.name, "count": s.count });
-        for (name, value) in &s.sizes {
-            match &mut out[*name] {
-                empty @ Value::Null => *empty = json!(value),
-                Value::Array(list) => list.push(json!(value)),
-                one => *one = json!([one.take(), value]),
-            }
-        }
-        (out["at"], out["axis"]) = (json!(s.at), json!(s.axis.map(|a| a.to_array())));
+        sizes(&s.sizes, &mut out);
+        (out["at"], out["more_at"], out["axis"]) = (json!(s.at), json!(s.count.checked_sub(PLACES).filter(|n| *n > 0)), json!(s.axis.map(|a| a.to_array())));
         (out["faces"], out["why"]) = (ranges(&s.faces).into(), s.like.why.into());
         if s.like.basis != Basis::Exact && !s.sizes.is_empty() {
             out["basis"] = s.like.basis.name().into();
@@ -454,6 +449,17 @@ pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>
     let mut facts = json!({ "names": "inferred from the geometry", "basis": Basis::Exact.name(), "count": count, "list": list });
     shorten(&mut facts, ROUGH);
     Ok(facts)
+}
+
+/// A name can come more than once. Then it gets a list.
+pub fn sizes(sizes: &[(&str, f64)], out: &mut Value) {
+    for (name, value) in sizes {
+        match &mut out[*name] {
+            empty @ Value::Null => *empty = json!(value),
+            Value::Array(list) => list.push(json!(value)),
+            one => *one = json!([one.take(), value]),
+        }
+    }
 }
 
 /// Of cylinder faces, the most frequent first.

@@ -2,16 +2,16 @@
 //! their numbers can all move when a part is edited.
 
 use crate::features::{Feature, connected, triangles, wide};
-use crate::inspect::{self, Matter};
+use crate::inspect::{self, Matter, PLACES};
 use crate::mass::Mass;
 use crate::measure::{Basis, scale};
 use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_FAILED, FACE_KINDS, FACE_ROUGH_AREA, Face, Geometry, Id, Model};
 use crate::render::Scene;
 use crate::reply::{cut, ranges, rounded, short};
 use crate::stl::{self, room};
-use glam::DVec3;
+use glam::{DAffine3, DVec3, dvec3};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -634,9 +634,17 @@ pub fn report(old: &Side, new: &Side, range: Range<usize>) -> Result<Value, Stri
                     faces.sort_unstable();
                     out[name] = ranges(&faces.iter().map(|f| Id::Face(b as u32, *f)).collect::<Vec<_>>()).into();
                 }
-                let [before, after] = [(old, from), (new, to)].map(|(side, i)| named(&side.matter.features[i.body], scale(&i.world)));
-                out["features_only_in_old"] = missing(&before, &after);
-                out["features_only_in_new"] = missing(&after, &before);
+                let features = [(old, from, &only_old[..]), (new, to, only_new)].map(|(side, i, changed)| (&side.matter.features[i.body][..], &i.world, changed));
+                let slack = x.slack.max(y.slack) * scale(&to.world);
+                let mut moves = Moves::of(features, slack, false);
+                // Perhaps only the part's origin is another one, and the assembly makes up for it.
+                if only_old.len() == x.looks.len() && place(old, a) != place(new, b) {
+                    let placed = Moves::of(features, slack, true);
+                    if placed.stayed > moves.stayed {
+                        moves = placed;
+                    }
+                }
+                moves.tell(&mut out);
             }
         }
         out
@@ -700,33 +708,293 @@ fn differences(old: Map<String, Value>, new: Map<String, Value>, out: &mut Value
     }
 }
 
-type Named = BTreeMap<(&'static str, Vec<(&'static str, i64)>), usize>;
-
-/// Equal features and how many there are. What no rule fits is not compared.
-fn named(features: &[Feature], scale: f64) -> Named {
-    let mut out = Named::new();
-    for f in features.iter().filter(|f| f.name != "unknown") {
-        let sizes = f.sizes.iter().map(|(name, v)| (*name, (v * if name.ends_with("degrees") { 1. } else { scale } * 1000.).round() as i64)).collect();
-        *out.entry((f.name, sizes)).or_default() += 1;
-    }
-    out
+/// A feature of one of the two files, as large as it is there.
+struct Spot<'a> {
+    like: &'a Feature,
+    sizes: Vec<(&'static str, f64)>,
+    /// Equal ones have the same number, in both files.
+    kind: usize,
+    /// What is compared, and what `find` says. In mm.
+    at: DVec3,
+    shown: DVec3,
+    axis: Option<DVec3>,
 }
 
-/// What the other one has fewer of.
-fn missing(of: &Named, other: &Named) -> Value {
-    const MOST: usize = 10;
-    let fewer: Vec<Value> = of
-        .iter()
-        .filter_map(|(key, count)| Some((key, count.checked_sub(other.get(key).copied().unwrap_or(0)).filter(|n| *n > 0)?)))
-        .map(|((name, sizes), count)| {
-            let mut out = json!({ "feature": name, "count": count });
-            sizes.iter().for_each(|(name, v)| out[*name] = json!(*v as f64 / 1000.));
+impl Spot<'_> {
+    /// The way to the other one, square to the axis. Along it, a hole moves if somebody mills the face that it opens in.
+    fn across(&self, other: &Self) -> DVec3 {
+        let way = other.at - self.at;
+        way - self.axis.map_or(DVec3::ZERO, |axis| axis * way.dot(axis))
+    }
+
+    /// As much as two axes may differ in `features`.
+    fn turned(&self, other: &Self) -> bool {
+        self.axis.zip(other.axis).is_some_and(|(a, b)| a.distance(b) >= 1e-4)
+    }
+}
+
+/// What became of the features of a body. What no rule fits is not compared.
+struct Moves<'a> {
+    spots: [Vec<Spot<'a>>; 2],
+    stayed: usize,
+    moved: Vec<(usize, usize)>,
+    /// Those that only one of the two has, and whether it is known where. Also those that got another size where they were.
+    only: [Vec<(usize, bool)>; 2],
+}
+
+impl<'a> Moves<'a> {
+    /// With the faces that only one of the two has, in order. Beside the body's own origin, or where the assembly puts them.
+    fn of(sides: [(&'a [Feature], &DAffine3, &[u32]); 2], slack: f64, placed: bool) -> Self {
+        // One with the same faces as before is the same, also if its triangles are others and make it a little longer.
+        let kept = |f: &Feature, changed: &[u32]| f.faces.iter().all(|i| changed.binary_search(i).is_err());
+        let [before, after] = sides.map(|(features, _, changed)| {
+            let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+            features.iter().filter(|f| kept(f, changed)).for_each(|f| *count.entry(f.name).or_default() += 1);
+            count
+        });
+        let mut spots = sides.map(|(features, world, changed)| {
+            let size = scale(world);
+            let frame = if placed { *world } else { DAffine3::from_scale(DVec3::splat(size)) };
+            let spot = |f: &'a Feature| Spot {
+                like: f,
+                sizes: f.sizes.iter().map(|(name, v)| (*name, v * if name.ends_with("degrees") { 1. } else { size })).collect(),
+                kind: 0,
+                at: frame.transform_point3(f.at),
+                shown: world.transform_point3(f.at),
+                axis: f.axis.map(|a| frame.transform_vector3(a).normalize_or_zero()),
+            };
+            let mut spots: Vec<Spot> = features.iter().filter(|f| f.name != "unknown" && f.at.is_finite() && !(kept(f, changed) && before.get(f.name) == after.get(f.name))).map(spot).collect();
+            // Every export has its own order, and the answer should not.
+            spots.sort_by_cached_key(|s| (s.like.name, s.sizes.iter().map(|(name, v)| (*name, thousandths(*v))).collect::<Vec<_>>(), s.at.to_array().map(thousandths)));
+            spots
+        });
+        let mut kinds: Vec<(&str, Vec<(&str, f64)>)> = Vec::new();
+        for s in spots.iter_mut().flatten() {
+            // An answer has three digits after the point.
+            let near = |(a, b): (&(&str, f64), &(&str, f64))| a.0 == b.0 && (a.1 - b.1).abs() <= slack.max(5e-4);
+            let known = kinds.iter().rposition(|(name, sizes)| *name == s.like.name && sizes.len() == s.sizes.len() && sizes.iter().zip(&s.sizes).all(near));
+            s.kind = known.unwrap_or_else(|| {
+                kinds.push((s.like.name, s.sizes.clone()));
+                kinds.len() - 1
+            });
+        }
+
+        // First whatever is still at its place, then what got another size there.
+        let [old, new] = &spots;
+        let mut left = [old, new].map(|side| vec![true; side.len()]);
+        let (mut stayed, mut resized) = (0, Vec::new());
+        // In this order, what is on one axis is together, and little else is.
+        let mark = |s: &Spot| (s.at - s.axis.map_or(DVec3::ZERO, |axis| axis * s.at.dot(axis))).dot(dvec3(0.53, 0.62, 0.58));
+        let mut order: Vec<(f64, usize)> = new.iter().map(mark).zip(0..).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (alike, exactly) in [(true, true), (true, false), (false, true), (false, false)] {
+            for (i, a) in old.iter().enumerate() {
+                if !left[0][i] {
+                    continue;
+                }
+                let (at, reach) = (mark(a), 2. * slack + 1e-4 * a.at.length());
+                let first = order.partition_point(|m| m.0 < at - reach);
+                let fits = |b: &Spot| if alike { a.kind == b.kind } else { a.axis.is_some() && b.axis.is_some() && a.like.name.ends_with("hole") == b.like.name.ends_with("hole") };
+                let here = |b: &Spot| if exactly { b.at - a.at } else { a.across(b) }.abs().max_element() <= slack && !a.turned(b);
+                let candidates = order[first..].iter().take_while(|m| m.0 <= at + reach).map(|m| m.1).filter(|&j| left[1][j] && fits(&new[j]) && here(&new[j]));
+                let Some(j) = candidates.min_by(|&j, &k| a.at.distance(new[j].at).total_cmp(&a.at.distance(new[k].at))) else { continue };
+                (left[0][i], left[1][j]) = (false, false);
+                if alike { stayed += 1 } else { resized.push((i, j)) }
+            }
+        }
+
+        // The rest moved, came or went.
+        let mut rest = [(old, &left[0]), (new, &left[1])].map(|(side, left)| {
+            let mut rest: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            side.iter().zip(left).enumerate().filter(|(_, (_, left))| **left).for_each(|(i, (s, _))| rest.entry(s.kind).or_default().push(i));
+            rest
+        });
+        let mut only = [Vec::new(), Vec::new()];
+        let mut moved = Vec::new();
+        let mut pair = |from: usize, to: usize, most: usize| {
+            let [a, b] = &mut rest;
+            let (Some(a), Some(b)) = (a.get_mut(&from), b.get_mut(&to)) else { return };
+            let both = a.len().min(b.len());
+            if both == 0 {
+                return;
+            }
+            if old[a[0]].axis.is_none() {
+                // The middle of a fillet or a chamfer moves with whatever it runs into, so nobody knows which ones are left.
+                for (side, only) in [a, b].into_iter().zip(&mut only) {
+                    only.extend(side.drain(..).skip(both).map(|i| (i, false)));
+                }
+            } else if both <= most {
+                let [from, to] = [(&*a, old), (&*b, new)].map(|(side, spots)| side.iter().map(|i| spots[*i].at).collect::<Vec<_>>());
+                let pairs: Vec<_> = pairs(&from, &to).into_iter().map(|(i, j)| (a[i], b[j])).collect();
+                let (from, to): (BTreeSet<usize>, BTreeSet<usize>) = pairs.iter().copied().unzip();
+                a.retain(|i| !from.contains(i));
+                b.retain(|j| !to.contains(j));
+                moved.extend(pairs);
+            }
+        };
+        (0..kinds.len()).for_each(|kind| pair(kind, kind, usize::MAX));
+        // Most of them got another size where they were, so the others of these two kinds did too, and moved.
+        let mut became: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        resized.iter().filter(|(i, j)| old[*i].like.name == new[*j].like.name).for_each(|(i, j)| *became.entry((old[*i].kind, new[*j].kind)).or_default() += 1);
+        let mut became: Vec<_> = became.into_iter().collect();
+        became.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        became.into_iter().for_each(|((from, to), count)| pair(from, to, count));
+        moved.sort_unstable();
+        for ((only, rest), resized) in only.iter_mut().zip(rest).zip([resized.iter().map(|r| r.0).collect::<Vec<_>>(), resized.iter().map(|r| r.1).collect()]) {
+            only.extend(rest.into_values().flatten().chain(resized).map(|i| (i, true)));
+            only.sort_unstable();
+        }
+        Self { spots, stayed, moved, only }
+    }
+
+    fn tell(&self, out: &mut Value) {
+        let [old, new] = &self.spots;
+        let alike = |spots: &[&Spot]| {
+            let sizes: Vec<_> = spots[0].sizes.iter().map(|(name, v)| (*name, rounded(*v, 3))).collect();
+            let mut out = json!({ "feature": spots[0].like.name, "count": spots.len() });
+            inspect::sizes(&sizes, &mut out);
             out
+        };
+        let basis = |spots: &[&Spot], out: &mut Value| {
+            if let Some(basis) = spots.iter().map(|s| s.like.basis).max().filter(|b| *b != Basis::Exact) {
+                out["basis"] = basis.name().into();
+            }
+        };
+        let places = |spots: &[&Spot]| json!(spots.iter().take(PLACES).map(|s| s.shown.to_array().map(|v| rounded(v, 3))).collect::<Vec<_>>());
+        let more = |count: usize| json!(count.checked_sub(PLACES).filter(|n| *n > 0));
+
+        let mut groups: BTreeMap<_, Vec<(&Spot, &Spot)>> = BTreeMap::new();
+        for (a, b) in self.moved.iter().map(|(i, j)| (&old[*i], &new[*j])) {
+            groups.entry((a.kind, b.kind, a.turned(b), thousandths(a.across(b).length()))).or_default().push((a, b));
+        }
+        let moved = groups.into_values().map(|group| {
+            let (from, to): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+            let (mut out, after) = (alike(&from), alike(&to));
+            if from[0].kind != to[0].kind {
+                let names: BTreeSet<String> = [&out, &after].iter().flat_map(|e| e.as_object().expect("it is one").keys().cloned()).collect();
+                for name in names.into_iter().filter(|name| out.get(name) != after.get(name)).collect::<Vec<_>>() {
+                    out[&name] = json!([out[&name], after[&name]]);
+                }
+            }
+            (out["from"], out["to"], out["more_at"]) = (places(&from), places(&to), more(from.len()));
+            out["distance"] = rounded(from[0].across(to[0]).length(), 4).into();
+            out["turned"] = json!(from[0].turned(to[0]).then_some(true));
+            basis(&[from, to].concat(), &mut out);
+            out
+        });
+        out["features_moved"] = few(moved);
+        for (side, name) in ["features_only_in_old", "features_only_in_new"].into_iter().enumerate() {
+            let mut groups: BTreeMap<usize, Vec<(&Spot, bool)>> = BTreeMap::new();
+            self.only[side].iter().map(|(i, known)| (&self.spots[side][*i], *known)).for_each(|(s, known)| groups.entry(s.kind).or_default().push((s, known)));
+            out[name] = few(groups.into_values().map(|group| {
+                let (spots, known): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+                let mut out = alike(&spots);
+                if known[0] {
+                    (out["at"], out["more_at"]) = (places(&spots), more(spots.len()));
+                }
+                basis(&spots, &mut out);
+                out
+            }));
+        }
+    }
+}
+
+fn thousandths(v: f64) -> i64 {
+    (v * 1000.).round() as i64
+}
+
+/// The first entries, how many more there are, and how many features those stand for.
+fn few(list: impl Iterator<Item = Value>) -> Value {
+    const MOST: usize = 10;
+    let mut list: Vec<Value> = list.collect();
+    let more = list.split_off(list.len().min(MOST));
+    if !more.is_empty() {
+        list.push(json!({ "and_more": more.len(), "count": more.iter().filter_map(|e| e["count"].as_u64()).sum::<u64>() }));
+    }
+    if list.is_empty() { Value::Null } else { list.into() }
+}
+
+/// Which old place became which new one: with the least sum of the squares of all ways. So if all went the same way, each one
+/// finds itself, also if another one is nearer.
+fn pairs(old: &[DVec3], new: &[DVec3]) -> Vec<(usize, usize)> {
+    // shortcut: the work grows with the third power, so many are paired in parts, along x, y and z. If some of them are gone
+    // too, a few can get the wrong partner.
+    const PART: usize = 50;
+    let order = |places: &[DVec3]| {
+        let low = places.iter().fold(DVec3::INFINITY, |low, p| low.min(*p));
+        let mut order: Vec<usize> = (0..places.len()).collect();
+        order.sort_by_cached_key(|i| (places[*i] - low).to_array().map(thousandths));
+        order
+    };
+    let (from, to) = (order(old), order(new));
+    let parts = old.len().max(new.len()).div_ceil(PART);
+    let part = |of: &[usize], i: usize| of[of.len() * i / parts..of.len() * (i + 1) / parts].to_vec();
+    (0..parts)
+        .flat_map(|i| {
+            let (a, b) = (part(&from, i), part(&to, i));
+            let way = |i: usize, j: usize| old[a[i]].distance_squared(new[b[j]]);
+            if a.len() <= b.len() {
+                cheapest(a.len(), b.len(), way).into_iter().map(|(i, j)| (a[i], b[j])).collect::<Vec<_>>()
+            } else {
+                cheapest(b.len(), a.len(), |j, i| way(i, j)).into_iter().map(|(j, i)| (a[i], b[j])).collect()
+            }
         })
-        .collect();
-    match fewer.len() {
-        0 => Value::Null,
-        n if n > MOST => json!(fewer.into_iter().take(MOST).chain([json!({ "and_more": n - MOST })]).collect::<Vec<_>>()),
-        _ => fewer.into(),
+        .collect()
+}
+
+/// Gives each row a column of its own, so that they cost the least together: the Hungarian method. No more rows than columns.
+fn cheapest(rows: usize, columns: usize, cost: impl Fn(usize, usize) -> f64) -> Vec<(usize, usize)> {
+    // Row and column 0 stand for "none yet".
+    let (mut by_row, mut by_column) = (vec![0.; rows + 1], vec![0.; columns + 1]);
+    let mut row_of = vec![0; columns + 1];
+    for row in 1..=rows {
+        row_of[0] = row;
+        let (mut least, mut before, mut seen) = (vec![f64::INFINITY; columns + 1], vec![0; columns + 1], vec![false; columns + 1]);
+        let mut at = 0;
+        while row_of[at] != 0 {
+            seen[at] = true;
+            let r = row_of[at];
+            for c in (1..=columns).filter(|c| !seen[*c]) {
+                let more = cost(r - 1, c - 1) - by_row[r] - by_column[c];
+                if more < least[c] {
+                    (least[c], before[c]) = (more, at);
+                }
+            }
+            let next = (1..=columns).filter(|c| !seen[*c]).min_by(|a, b| least[*a].total_cmp(&least[*b])).expect("no more rows than columns");
+            let step = least[next];
+            for c in 0..=columns {
+                if seen[c] {
+                    by_row[row_of[c]] += step;
+                    by_column[c] -= step;
+                } else {
+                    least[c] -= step;
+                }
+            }
+            at = next;
+        }
+        while at != 0 {
+            row_of[at] = row_of[before[at]];
+            at = before[at];
+        }
+    }
+    (1..=columns).filter(|c| row_of[*c] != 0).map(|c| (row_of[c] - 1, c - 1)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against every other way to pair 4 with 6, for places without any order.
+    #[test]
+    fn no_other_pairs_cost_less() {
+        for seed in 0..200_u32 {
+            let cost = |r: usize, c: usize| f64::from((seed * 7919 + r as u32 * 31 + c as u32 * 17 + 1).wrapping_mul(2_654_435_761) >> 20);
+            let found = cheapest(4, 6, cost);
+            let columns: BTreeSet<usize> = found.iter().map(|p| p.1).collect();
+            assert_eq!((found.len(), columns.len(), found.iter().map(|p| p.0).collect::<BTreeSet<_>>().len()), (4, 4, 4));
+            let all = (0..6_usize.pow(4)).map(|n| [n % 6, n / 6 % 6, n / 36 % 6, n / 216]).filter(|c| c.iter().collect::<BTreeSet<_>>().len() == 4);
+            let least = all.map(|c| c.iter().enumerate().map(|(r, c)| cost(r, *c)).sum::<f64>()).fold(f64::INFINITY, f64::min);
+            assert_eq!(found.iter().map(|(r, c)| cost(*r, *c)).sum::<f64>(), least);
+        }
     }
 }

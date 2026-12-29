@@ -267,6 +267,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **Lengths on flat parts of 10 m and more are good to 7 digits,** such as 0.0002 mm on 12,345 mm
 - **Tolerances and datums in a STEP file (PMI) are not read,** only the notes, and those only if the file has them as text and not just as lines. Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
+- **`diff` calls only holes and pockets moved.** A pin, a boss or a fillet that moved, a hole that moved along its axis, and a pocket that was turned on its floor are only in its lists of faces
 - **`diff` can miss a dent and a bump that change places within one spline face,** and says "same"
 - **`diff` of two STL files with different numbers of triangles can miss an edit that is smaller than the steps of their curves.** It says how far apart the surfaces are then. With equal numbers it sees every edit larger than six digits. If one was exported in steps over 30°, or with a broken mesh, it can say "changed" for an unchanged part. So it did for 1 of 150 random parts, exported in steps of 17° and of 6°
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)

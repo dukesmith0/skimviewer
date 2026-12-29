@@ -14,6 +14,11 @@ A very fast, very simple STEP and STL viewer for Windows. One engine, three fron
 
 All analysis is ordinary geometry code, with no language models and no trained models.
 
+**The two goals (O):**
+
+- **SkimViewer:** a solid, free and open-source app for quick, efficient viewing of 3D object files, with some tools built in. Very production ready and accurate
+- **`skimviewer-ai`:** a token-efficient, fast and high-quality way for an AI to understand supported 3D geometry (what the object is), to measure it, and to read the metadata of the files. The comparison, in speed, tokens and quality, is an AI that is just handed a STEP file, without any tool for 3D geometry
+
 Open source under MIT (O). The owner does not review C++, so prefer designs where the compiler, the tests or process isolation catch mistakes.
 
 ### Packaging (O)
@@ -26,7 +31,7 @@ Open source under MIT (O). The owner does not review C++, so prefer designs wher
 - **The installer never mentions AI.** The command `skimview` is a ticked checkbox, because it harms nobody who does not use it
 - **The MCP plugin and the skill do not need each other,** and people take one. Both need SkimViewer. They are offered as equals, the MCP server first. The MCP server reads only allowed folders, the command whatever the shell can
 - **A repository of their own,** so that the skill can be corrected without a release of the app
-- **The MCP server stays inside `skimview`:** one kernel, one cache, the same answers as the CLI
+- **The MCP server is inside `skimview`** until it moves (section 11): one kernel, one cache, the same answers as the CLI
 - **No separate repository or installer for core, CLI or MCP server.** Each would need the same large kernel, and two versions on one PC would convert and cache every model twice
 
 **Names:** the product is SkimViewer, the repository `skimviewer`, the command `skimview`. Keep the name in one constant and one build variable.
@@ -446,7 +451,6 @@ One page with choices, a progress bar, the end. The README lists the options and
 - **For many PCs:** the README has the commands. What is not named is off. Without a list, the presets count
 - **Portable:** the same switches under Preferences. They only show what points to this very folder. After it was moved they are off, and one click registers the new place
 - **Licenses:** OCCT is LGPL-2.1, as separate DLLs beside the kernel program. `THIRD_PARTY_NOTICES.txt` has every license and says where the source is
-- **Later (O):** winget, and a signature through SignPath Foundation's free program for open source, whose certificate names SignPath as the publisher
 
 ### How a version is made (O)
 
@@ -475,13 +479,20 @@ For `.stl`, `.step` and `.stp` (O). Reference: [Papa's Best STL Thumbnails](http
 
 Nothing here is started before the owner says so. The order is not fixed (O).
 
-- **After 0.1.1** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice
-- **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository. This replaces "The MCP server stays inside `skimview`" in section 1. Still open is how: who builds and installs it, how it keeps a model in memory between two questions, how it gives the same answers as the CLI, with which it now shares `desk.rs` and `request.rs`, and where the guard for allowed folders goes. `skimview mcp` stays until the plugins no longer use it
+- **Damaged files** (O): feed damaged STEP files to the kernel by the million, take away its rights to files and network, and check by changing the code whether the tests notice. In a first look, 45 of 700, 88 of 500, 35 of 500 and 60 of 377 damaged variants of small files crashed the kernel, which the app survived and reported
+- **Signing and winget** (O): Windows warns everybody who installs. SignPath Foundation signs open source programs for free, and its certificate names SignPath as the publisher. The owner has to apply
+- **Measure again** (O), because the published timings most likely come from a slow power mode ("How it is measured" in `BENCHMARKS.md`). First `viewers.py` and `bench.py` ask Windows for the mode (`PowerGetEffectiveOverlayScheme` in `powrprof.dll`) and write it into the result, in 10 to 20 lines. Then `viewers.py` with its five files, with nobody at the PC, `just bench`, `stl_time.py`, `answers.py` and the timings inside the app
+- **The MCP server moves to `skimviewer-ai`** (O). Installing SkimViewer then gives the viewer, with the CLI as an option, and everything for AI comes from the other repository
+  - **How (O):** a thin connector there holds the protocol, the tools' texts and the instructions. The engine, the open model and the folder guard stay in `skimview`, behind a neutral mode such as `skimview serve --allow FOLDER`, which speaks lines of JSON and says nothing about AI. The descriptions of the fields come from `request.rs`, so that they cannot drift apart
+  - **Cost,** measured with a relay in PowerShell: the start takes 229 ms instead of 10, each question 0.5 to 1 ms more, and the answers are equal
+  - **Not chosen:** a program of its own, because it is a second download of about 6 MB that has to match the installed kernel, or every model is converted and kept twice. Starting `skimview` for each question, because that takes 13 to 23 ms instead of 0.6 to 3, a picture 101 ms instead of 4.6, and every command would need the folder guard
+  - **Still open:** a PowerShell script, which some companies forbid, or a small program, which needs builds and releases
+  - `skimview mcp` stays until no plugin uses it any more
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
 - **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
-- **`.obj` and `.3mf` files**
-- **PMI:** tolerances, datums and notes, in app, CLI and MCP. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
+- **`.obj` and `.3mf` files** (O). They fit the goal of viewing 3D object files
+- **PMI** (O): tolerances, datums and notes, in app, CLI and MCP. The largest gain for assistants, because all that they got wrong with SkimViewer in the AI test was a tolerance. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
 
 **Change metadata** in app, CLI and MCP. It can never change the shape:
 

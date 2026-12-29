@@ -8,18 +8,23 @@
 |---|---|
 | Released | v0.1.1, on 2026-12-26 |
 | On `main` | 0.1.2, not released |
-| In work | Nothing |
+| In work | 0.1.2, by the plan in `docs/superpowers/plans`. Branches: `notes`, `kernel`, `app`, `cli`, `installer`, `cuts` and `fields`, in `skimviewer-ai` `plugin` and `fields` |
 
 ## Next action
 
-1. Two pull requests of Dependabot are open: Rust 1.101.0 (#2) and base64 0.23.1 (#3). GitHub has passed both. The checks before a merge that need the owner's PC come first
-2. A plan for moving the MCP server to `skimviewer-ai`, for the owner to approve (section 11 of `DESIGN.md`)
-3. Probably a bug in `crates/app/src/handover.rs`: a file that is opened at the moment the last window closes can get lost. The test `one_window_takes_the_files_of_everybody` failed once in about 20 runs at `!give(...)`. Likely cause: the window goes between writing and `sync_all`, which then finds nothing left to wait for and reports success
-4. `viewers.py` only asks about the charger before it measures, but Windows' power mode "Best power efficiency" slows the PC as well
+1. The branches that are not on `main` yet, in the order of the plan. `fields` is built but not merged before step 2
+2. A run of the AI test, version 2 of its questions: 210 sessions, about an hour, on the owner's plan
+3. The owner types `/release`
+
+For the next list, not approved yet:
+
+- A pocket in the floor of another pocket is not listed
+- `skimview diff` without `--json` does not warn of missing faces in the old file
+- `charts.py ai` would mix results of two versions of the questions
 
 ## Needed from the owner
 
-Nothing that stops the work. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
+Steps 2 and 3. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
 
 ## Not tested
 

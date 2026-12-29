@@ -14,6 +14,8 @@
 
 1. Two pull requests of Dependabot are open: Rust 1.101.0 (#2) and base64 0.23.1 (#3). GitHub has passed both. The checks before a merge that need the owner's PC come first
 2. A plan for moving the MCP server to `skimviewer-ai`, for the owner to approve (section 11 of `DESIGN.md`)
+3. Probably a bug in `crates/app/src/handover.rs`: a file that is opened at the moment the last window closes can get lost. The test `one_window_takes_the_files_of_everybody` failed once in about 20 runs at `!give(...)`. Likely cause: the window goes between writing and `sync_all`, which then finds nothing left to wait for and reports success
+4. `viewers.py` only asks about the charger before it measures, but Windows' power mode "Best power efficiency" slows the PC as well
 
 ## Needed from the owner
 

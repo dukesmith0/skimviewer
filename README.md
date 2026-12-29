@@ -97,7 +97,7 @@ Run it as the person who will use SkimViewer, because it installs for that perso
 | `Ctrl+Plus, Ctrl+Minus` | Larger and smaller text and buttons |
 | `Ctrl+0` | Normal size of text and buttons |
 | `F1` | This list |
-| `Esc` | Put the tool away, or close the tab, and the window after the last one |
+| `Esc` | Empty the search, leave the tool, close the tab, then the window |
 
 Preferences can let the middle button rotate instead of the left one, turn the direction of the wheel around, allow more than 60 frames a second, and show how many there are.
 

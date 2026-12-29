@@ -27,7 +27,8 @@ Median, then the slowest.
 | Typical single part, first complete picture | under 1 s | `11752`, 1,018 faces, leaves the kernel after 0.67 s, one run in twenty after 0.77 s. `as1` after 0.16 s | met, without the start of the app |
 | MCP render, model loaded | under 50 ms | `as1` 15 ms, `KR600` 18 ms, `screws_10000` 42 ms. With face labels 34, 49 and 60 ms | met, except for 10,000 bodies with face labels |
 | Turning, moving and zooming | 60 pictures a second, 16.7 ms each | 2.4 to 3.3 ms, with 10,000 bodies 10.2 ms | met |
-| Dragging a section | the same | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
+| Searching the body list, for each letter | under 5 ms | with 10,000 bodies 0.4 ms, slowest one in a hundred 2.1 ms | met |
+| Dragging a section | the same as for turning | 3.3 to 5.2 ms. With 10,000 cut bodies 9.4 to 11.2 ms, slowest one in twenty 20 to 26 ms. Once their exact lines are there, moving the camera takes 23 ms more | met, except with 10,000 bodies |
 | First picture of an STL file, from launch: under 250,000 triangles | under 150 ms | 155 to 171 ms, 193 ms | **missed** by 5 to 21 ms |
 | The same with 950,000 triangles | under 300 ms | 219 ms, 223 ms | met |
 | The same with 9.5 million triangles | under 2 s | 1.04 s, 1.07 s | met |

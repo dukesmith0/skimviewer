@@ -177,6 +177,28 @@ fn a_mirrored_part_is_lit_like_any_other() {
 }
 
 #[test]
+fn asking_what_is_under_the_mouse_is_not_a_picture() {
+    let model = model("nested_assembly_colors");
+    let (mut scene, view) = (Scene::of(&model), view("iso", &model));
+    let mut renderer = Renderer::new(true).unwrap();
+    renderer.draw(&mut scene, &view).unwrap();
+    assert!(!scene.changed());
+
+    let mut hidden = scene.show().clone();
+    hidden.hidden[0] = true;
+    scene.set_show(hidden);
+    renderer.ids(&mut scene, &view).unwrap();
+    assert!(scene.changed(), "what is shown");
+    renderer.draw(&mut scene, &view).unwrap();
+    assert!(!scene.changed());
+
+    // As after the graphics driver was restarted.
+    let mut other = Renderer::new(true).unwrap();
+    other.ids(&mut scene, &view).unwrap();
+    assert!(scene.changed(), "another device");
+}
+
+#[test]
 fn a_scene_can_move_to_another_graphics_device() {
     // As after the graphics driver was updated or restarted.
     let model = model("nested_assembly_colors");

@@ -63,6 +63,7 @@ pub struct Document {
     pub model: Model,
     pub scene: Scene,
     pub collapsed: Vec<bool>,
+    search: Option<Search>,
     /// For each part: how deep it is in the tree, and the first one after it that is not inside it.
     pub levels: Vec<usize>,
     pub ends: Vec<usize>,
@@ -83,6 +84,15 @@ pub struct Document {
     size: Memo<u32, Option<Envelope>>,
     /// Of its bodies. None until somebody asks, and empty while they are worked out. Dropping this stops the kernel.
     masses: Option<Arc<OnceLock<Vec<Mass>>>>,
+}
+
+/// What the tree is searched for.
+struct Search {
+    text: String,
+    /// For each part: whether the tree shows it.
+    found: Vec<bool>,
+    /// What was folded before.
+    collapsed: Vec<bool>,
 }
 
 /// Lowest and highest corner, and whether they are exact.
@@ -118,7 +128,7 @@ impl Document {
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let (extent, envelope, size) = (Memo(RefCell::default()), Memo(RefCell::default()), Memo(RefCell::default()));
         let complete = model.check_complete().is_ok();
-        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], levels, ends, failed_faces: 0, complete, stamp: None, changed: false, again: false, too_large: false, revision: 0, extent, envelope, size, masses: None, model, scene };
+        let mut this = Self { path, bytes, collapsed: vec![false; nodes.len()], search: None, levels, ends, failed_faces: 0, complete, stamp: None, changed: false, again: false, too_large: false, revision: 0, extent, envelope, size, masses: None, model, scene };
         this.count_failed();
         this
     }
@@ -132,8 +142,11 @@ impl Document {
         let mut rows = Vec::new();
         let mut i = 0;
         while i < self.ends.len() {
-            rows.push(i);
-            i = if self.collapsed[i] { self.ends[i] } else { i + 1 };
+            let shown = self.search.as_ref().is_none_or(|s| s.found[i]);
+            if shown {
+                rows.push(i);
+            }
+            i = if self.collapsed[i] || !shown { self.ends[i] } else { i + 1 };
         }
         rows
     }
@@ -153,6 +166,42 @@ impl Document {
 
     fn single_top(&self) -> bool {
         self.ends.first() == Some(&self.ends.len())
+    }
+
+    /// The tree then only shows the parts with this text in their names, and all that is above and below them. Without a text it is as before.
+    pub fn search(&mut self, text: &str) {
+        let text = text.trim();
+        if text == self.search.as_ref().map_or("", |s| &s.text) {
+            return;
+        }
+        let collapsed = self.search.take().map_or_else(|| self.collapsed.clone(), |s| s.collapsed);
+        if text.is_empty() {
+            self.collapsed = collapsed;
+            return;
+        }
+        let structure = &self.model.structure;
+        let above = |node: usize| usize::try_from(structure.nodes[node].parent).ok();
+        let wanted: String = capitals(text).collect();
+        let mut name = String::new(); // only one for all, because there can be thousands
+        let mut found = vec![false; self.ends.len()];
+        for node in 0..found.len() {
+            found[node] = above(node).is_some_and(|a| found[a]) || {
+                name.clear();
+                name.extend(capitals(name_of(structure, node)));
+                name.contains(&wanted)
+            };
+        }
+        for node in (0..found.len()).rev() {
+            if let (true, Some(above)) = (found[node], above(node)) {
+                found[above] = true;
+            }
+        }
+        self.collapsed.fill(false);
+        self.search = Some(Search { text: text.into(), found, collapsed });
+    }
+
+    pub fn searched(&self) -> bool {
+        self.search.is_some()
     }
 
     /// Every body at or below this part of the tree.
@@ -272,6 +321,7 @@ pub struct Tab {
     document: Option<Document>,
     loading: Option<Loading>,
     error: Option<String>,
+    unread: bool,
     camera: Camera,
     gliding: Option<Glide>,
     touched: bool,
@@ -284,6 +334,7 @@ pub struct Tab {
     traced: Option<u32>,
     untraced: Option<String>,
     selection: Vec<Id>,
+    search: String,
     asleep: Option<Asleep>,
 }
 
@@ -302,6 +353,7 @@ impl Tab {
             document: None,
             loading: None,
             error: None,
+            unread: false,
             camera: home(up),
             gliding: None,
             touched: false,
@@ -314,6 +366,7 @@ impl Tab {
             traced: None,
             untraced: None,
             selection: Vec::new(),
+            search: String::new(),
             asleep: None,
         }
     }
@@ -348,6 +401,8 @@ pub struct App {
     pub document: Option<Document>,
     pub loading: Option<Loading>,
     pub error: Option<String>,
+    /// The file could not be read. An error can also be about something else, such as an export.
+    unread: bool,
     pub camera: Camera,
     pub gliding: Option<Glide>,
     /// The user has moved the camera. Until then it follows the model.
@@ -378,6 +433,8 @@ pub struct App {
     /// Why there are no exact lines.
     pub untraced: Option<String>,
     pub selection: Vec<Id>,
+    /// What somebody has typed above the list of bodies.
+    pub search: String,
     /// What a click would take now, and what lights up to show it.
     pub aimed: Option<Item>,
     pub hovered: Option<Id>,
@@ -439,6 +496,7 @@ impl App {
             document: None,
             loading: None,
             error: None,
+            unread: false,
             camera: home(settings.display.up),
             gliding: None,
             touched: false,
@@ -458,6 +516,7 @@ impl App {
             traced: None,
             untraced: None,
             selection: Vec::new(),
+            search: String::new(),
             aimed: None,
             hovered: None,
             aim: None,
@@ -511,7 +570,7 @@ impl App {
         }
         let Some(first) = first else { return };
         self.go(first);
-        if self.error.is_some() && self.loading.is_none() {
+        if self.unread && self.loading.is_none() {
             self.reload(); // it may be there now
         }
     }
@@ -526,10 +585,11 @@ impl App {
     /// Exchanges what is on the screen with what a tab has.
     fn swap(&mut self, tab: usize) {
         use std::mem::swap;
-        let Tab { path: _, number: _, looked: _, document, loading, error, camera, gliding, touched, fitted, measurement, section, hub, put_away, tracing, traced, untraced, selection, asleep } = &mut self.tabs[tab];
+        let Tab { path: _, number: _, looked: _, document, loading, error, unread, camera, gliding, touched, fitted, measurement, section, hub, put_away, tracing, traced, untraced, selection, search, asleep } = &mut self.tabs[tab];
         swap(document, &mut self.document);
         swap(loading, &mut self.loading);
         swap(error, &mut self.error);
+        swap(unread, &mut self.unread);
         swap(camera, &mut self.camera);
         swap(gliding, &mut self.gliding);
         swap(touched, &mut self.touched);
@@ -542,6 +602,7 @@ impl App {
         swap(traced, &mut self.traced);
         swap(untraced, &mut self.untraced);
         swap(selection, &mut self.selection);
+        swap(search, &mut self.search);
         swap(asleep, &mut self.asleep);
     }
 
@@ -571,7 +632,7 @@ impl App {
         self.count += 1;
         self.tabs[tab].looked = self.count;
         self.new_texts = true;
-        if self.document.is_none() && self.loading.is_none() && self.error.is_none() {
+        if self.document.is_none() && self.loading.is_none() && !(self.unread && self.error.is_some()) {
             self.reload();
         }
         self.find_edges(); // the option may have been switched on in another tab
@@ -677,7 +738,7 @@ impl App {
 
     /// While nothing else is being read: the next file that is not there yet, so that it is when somebody goes to it.
     fn read_ahead(&mut self) {
-        let fresh = |t: &Tab| t.document.is_none() && t.error.is_none() && t.asleep.is_none();
+        let fresh = |t: &Tab| t.document.is_none() && !(t.unread && t.error.is_some()) && t.asleep.is_none();
         let next = (1..self.tabs.len()).map(|i| (self.tab + i) % self.tabs.len()).find(|&t| fresh(&self.tabs[t]));
         let Some(next) = next.filter(|_| self.loading.is_none() && self.tabs.iter().all(|t| t.loading.is_none())) else { return };
         if self.tabs.iter().flat_map(|t| &t.document).map(Document::weight).sum::<usize>() <= self.room / 2 {
@@ -743,7 +804,7 @@ impl App {
             document.count_failed(); // it stays on screen as far as it got
             document.complete |= document.model.check_complete().is_ok(); // an STL that was still being sorted
         }
-        self.error = None;
+        (self.error, self.unread) = (None, false);
         self.loading = Some(Loading { path, messages, arrived: false, stamp: None });
     }
 
@@ -944,7 +1005,7 @@ impl App {
                 }
                 Message::Done(Err(error)) => {
                     self.loading = None;
-                    self.error = Some(error);
+                    (self.error, self.unread) = (Some(error), true);
                     self.new_texts = true;
                     if let (true, Some(document)) = (arrived, &mut self.document) {
                         document.count_failed();
@@ -982,6 +1043,7 @@ impl App {
             self.hub = hub;
         } else {
             self.put_away = None;
+            self.search.clear();
         }
         self.new_texts = true;
         self.refresh();
@@ -1493,6 +1555,11 @@ pub fn one_line(text: &str) -> String {
     short(text).replace('\n', " ")
 }
 
+/// For comparing names as the tree shows them, whatever the letter case. Capital letters, because "ß" and "ς" have no other case in common with "SS" and "Σ".
+fn capitals(text: &str) -> impl Iterator<Item = char> {
+    text.chars().map(|c| if c == '\n' { ' ' } else { c }).flat_map(char::to_uppercase)
+}
+
 /// Laying out a text of megabytes, which a file may well contain, would take minutes.
 pub fn short(text: &str) -> &str {
     text.char_indices().nth(1000).map_or(text, |(end, _)| &text[..end])
@@ -1524,7 +1591,7 @@ pub mod tests {
     }
 
     /// Opens a file whose events the test sends itself.
-    fn opening(app: &mut App, name: &str) -> Sender<Result<Event, Result<Model, String>>> {
+    pub fn opening(app: &mut App, name: &str) -> Sender<Result<Event, Result<Model, String>>> {
         let (sender, events) = channel();
         match app.tabs.get_mut(app.tab) {
             Some(tab) => tab.path = name.into(),
@@ -1546,7 +1613,7 @@ pub mod tests {
         sender
     }
 
-    fn until(app: &mut App, done: impl Fn(&App) -> bool) {
+    pub fn until(app: &mut App, done: impl Fn(&App) -> bool) {
         let began = Instant::now();
         while !done(app) {
             assert!(began.elapsed() < Duration::from_secs(5), "nothing arrived");
@@ -1602,6 +1669,16 @@ pub mod tests {
     /// As if the kernel took its time. The answer goes in here.
     pub fn unanswered(app: &mut App) -> Arc<OnceLock<Vec<Mass>>> {
         app.document.as_mut().unwrap().masses.insert(Arc::default()).clone()
+    }
+
+    /// Two bodies deep in groups, and beside them so many wheels that there are this many together. All of them are the same block.
+    pub fn opened_tree(bodies: usize) -> App {
+        let mut model = model("block");
+        let node = |name: &str, parent, body| Node { name: name.into(), parent, body, ..Default::default() };
+        let mut nodes = vec![node("Machine", -1, -1), node("Frame", 0, -1), node("\u{c4}rmel", 1, -1), node("Hex BOLT", 2, 0), node("Stra\u{df}e\nLinks", 2, 0), node("Wheels", 0, -1)];
+        nodes.extend((3..=bodies).map(|i| node(&format!("Rad {i}"), 5, 0)));
+        model.structure.nodes = nodes;
+        opened_as(model, "tree")
     }
 
     fn opened_as(model: Model, name: &str) -> App {
@@ -2232,6 +2309,67 @@ pub mod tests {
         assert_eq!(app.reveal, Some(document.scene.instances[below as usize].node));
     }
 
+    #[test]
+    fn a_search_finds_names_with_what_is_above_and_below_them() {
+        let mut app = opened_tree(11);
+        let document = app.document.as_mut().unwrap();
+        document.model.structure.nodes[14].name = "  ".into();
+        document.model.structure.nodes[13].name = "M\u{fc}ller \u{c9}t\u{e9}".repeat(50_000);
+        document.model.structure.bodies[0].name.clear();
+        let all: Vec<usize> = (0..15).collect();
+        let wheels: Vec<usize> = [0].into_iter().chain(5..15).collect();
+        for (text, wanted) in [
+            ("bolt", &[0, 1, 2, 3][..]),
+            ("  HEX bolt ", &[0, 1, 2, 3]),
+            ("\u{e4}RMEL", &[0, 1, 2, 3, 4]),
+            ("stra\u{df}e links", &[0, 1, 2, 4]),
+            ("STRASSE", &[0, 1, 2, 4]),
+            ("\u{e9}T\u{c9}", &[0, 5, 13]),
+            ("no name", &[0, 5, 14]),
+            ("wheels", &wheels),
+            ("machine", &all),
+            ("bolts", &[]),
+            (" ", &all),
+        ] {
+            document.search(text);
+            assert_eq!(document.rows(), wanted, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_opens_the_groups_and_leaves_them_as_they_were() {
+        let mut app = opened_tree(11);
+        let document = app.document.as_mut().unwrap();
+        document.fold_all(true);
+        document.collapsed[2] = false;
+        let before = (document.rows(), document.collapsed.clone());
+        assert_eq!(before.0, [0, 1, 5]);
+        document.search("bolt");
+        assert_eq!(document.rows(), [0, 1, 2, 3]);
+        document.search("bolt "); // nothing new, so what somebody folds meanwhile stays
+        document.collapsed[2] = true;
+        document.search("bolt");
+        assert_eq!(document.rows(), [0, 1, 2]);
+        document.fold_all(true);
+        assert_eq!(document.rows(), [0, 1]);
+        document.search("bol");
+        assert_eq!(document.rows(), [0, 1, 2, 3]);
+        document.search("");
+        assert_eq!((document.rows(), document.collapsed.clone()), before);
+    }
+
+    /// Somebody types while the file loads, and saves it again meanwhile.
+    #[test]
+    fn a_search_stays_until_another_file_takes_its_place() {
+        let mut app = app();
+        for (name, wanted) in [("nested_boxes", ""), ("nested_boxes", "wheel"), ("block", "")] {
+            opening(&mut app, name).send(Err(Ok(model(name)))).unwrap();
+            until(&mut app, |a| a.loading.is_none());
+            assert_eq!(app.search, wanted, "{name}");
+            app.search = "wheel".into();
+        }
+    }
+
     /// A file in one more tab, which is shown then.
     pub fn beside(app: &mut App, name: &str) {
         let tab = app.add_tab(name.into());
@@ -2375,6 +2513,46 @@ pub mod tests {
         assert!(app.document.is_none() && app.loading.is_some());
         until(&mut app, |a| a.loading.is_none());
         assert_eq!((app.camera, app.section, app.document.as_ref().unwrap().model.structure.file.unit.as_str()), (camera, section, "in"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// STL files, because these need no kernel. The failure arrives while the tab on the screen is still being read.
+    #[test]
+    fn a_failed_export_leaves_no_tab_empty() {
+        let folder = std::env::temp_dir().join(format!("skimviewer-failed-export-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["a.stl", "b.stl"].map(|name| folder.join(name));
+        for (file, name) in files.iter().zip(["block", "torus"]) {
+            std::fs::write(file, stl::write(&model(name), &[0]).unwrap()).unwrap();
+        }
+        let mut app = app();
+        app.settings.snap = true;
+        app.room = 0; // each tab is read when somebody goes to it
+        app.open(files.to_vec());
+        until(&mut app, |a| a.loading.is_none());
+        app.save(folder.join("no/such/folder.stl"), || Ok(vec![1]));
+        app.go(1);
+        let _slow = opening(&mut app, files[1].to_str().unwrap());
+        until(&mut app, |a| a.error.is_some());
+        assert!(app.error.as_ref().unwrap().contains("cannot write") && app.document.is_none());
+        app.go(0);
+        app.go(1);
+        assert!(app.document.is_some() || app.loading.is_some(), "nobody reads it any more");
+        until(&mut app, |a| a.loading.is_none());
+        assert_eq!(shown(&app), files[1].to_str().unwrap());
+        // Nor is a file read again because something else went wrong, but it is if it was damaged.
+        app.error = Some("Explorer does not start".into());
+        app.open(vec![files[1].clone()]);
+        assert!(app.loading.is_none());
+        std::fs::write(&files[0], "solid").unwrap();
+        app.go(0);
+        until(&mut app, |a| a.loading.is_none());
+        assert!(app.error.is_some() && app.document.is_none());
+        app.go(1);
+        app.go(0);
+        assert!(app.loading.is_none(), "it says why, and is not read at every visit");
+        app.open(vec![files[0].clone()]);
+        assert!(app.loading.is_some());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

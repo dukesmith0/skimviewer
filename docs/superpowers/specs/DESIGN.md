@@ -236,6 +236,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 
 **Left sidebar, collapsible:** file, metadata and body tree scroll together. The selection is below them, always in view, up to 45 % of the window. Facts are tables with every other row shaded.
 - Tree: show, hide, isolate, select, expand all, collapse all. A double-click zooms in
+- With more than 10 bodies, a search field above the tree leaves only the names with that text, whatever the letter case, and what is above and below them. Groups are open meanwhile, and folded as before once the field is empty. Esc empties it before it does anything else
 - Long names and values scroll sideways in their place, with Shift + wheel or the bar below. What is cut off with "…" shows in full under the mouse
 - A click on a row selects its value, `Ctrl+C` copies it, dragging selects a part
 - File: name, size, STEP version (AP203, AP214, AP242), schema, author, organisation, source system, date, native units. If stated: security classification, approval, revision, design date, modeling accuracy. Security and approval also for single parts
@@ -246,7 +247,7 @@ Preferences repeats nothing from Display. "Always start like this" and "Start wi
 **Bottom bar:** pointer with a menu (Select, drag to rotate; Pan, Shift + drag; Zoom to box), Measure, and an in/mm switch that updates every number at once.
 - All tools are line icons in one style and the text's color: a pointer, a hand, a dashed box, a ruler. The button shows the active tool, and name and key appear under the mouse. Views, Section and Display match: a cube, a cube with a cut, an eye
 
-**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
+**Keys:** the README and Help have the list. Buttons, menus and visible rows of the tree can be reached with Tab, with a thick accent line for the focus. The window remembers its size and place. Settings, recent files and place are saved 2 s after the last change, when the window loses the focus, and when it closes. (From the owner's reference, [Papa's Best STL Viewer](https://papas-best.com/stlviewer_en).)
 
 **Views:** Home (`4`), Fit (`F`), a clickable cube with faces, edges and corners, "Keep cube". Shift + arrows go to the cube's next view: from the front, right shows the edge between front and right, and up from there the corner with the top.
 
@@ -489,7 +490,6 @@ Nothing here is started before the owner says so. The order is not fixed (O).
   - **Still open:** a PowerShell script, which some companies forbid, or a small program, which needs builds and releases
   - `skimview mcp` stays until no plugin uses it any more
 - **More speed:** draw the first picture of a small STL without the graphics driver, and change over when it is ready. Take the area of single faces from the exact calculation for bodies, which would cost up to 4 s once for each file
-- **A search field above the body list.** `RC_Buggy` has 211 bodies
 - **Linux and macOS.** Tied to Windows are: all drawing (Direct3D 11), parts of the window, how the kernel process is started and limited, the pipe between two starts, thumbnails, file types and the installer
 - **`.obj` and `.3mf` files** (O). They fit the goal of viewing 3D object files
 - **PMI** (O): tolerances, datums and notes, in app, CLI and MCP. The largest gain for assistants, because all that they got wrong with SkimViewer in the AI test was a tolerance. `pmiInventory` in Ottogeo's `sidecar.cpp` (MIT, commit `f9ac1b18`, line 916) tells those that belong to a face from those that are only drawn. Compare the counts with the entities in the file: for the NIST part FTC 08 it reported 23 of 33 tolerances and 6 of 10 dimensions, without a warning
@@ -604,7 +604,8 @@ What is not said above.
 |---|---|
 | One file is read at a time: the one on the screen, then the others, as long as the tabs together have less than 256 MB of geometry | The next file is ready, and 100 large files do not fill the memory |
 | Tabs in the background keep up to 512 MB of geometry. Beyond that, those not looked at for longest are read again on return. Their place on the graphics card is given back at once | A file from the cache is there at once. Camera, section and hidden bodies stay anyway |
-| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can write to it |
+| A second start hands its files to the open window through a named pipe | No network, and only the same person on this computer can use it |
+| It ends only when that window has opened them. While the window is busy it waits, without a limit, and if the window closes it opens one itself | A file is never lost |
 | Only parallel projection | Straight views and sizes can be compared. Common in CAD |
 | A size box shows only sizes that can be seen in the view | From the front, the depth has no length |
 | Labels that do not fit are left out and counted | An AI would read the wrong one |
@@ -622,6 +623,7 @@ What is not said above.
 | In the app, a selected face or body is only tinted, a little darker than what is under the mouse (O) | For people who cannot tell the colors apart, the tree and the table say what is selected |
 | In pictures of CLI and MCP, what is highlighted gets thicker lines around it, at most 500 | Whoever gets only the picture must not depend on color. The graphics card looks for each line |
 | Whether the file has changed is looked up when the window gets the focus or the mouse comes in, on another thread | Whoever saved elsewhere has to come back first. Nothing runs while idle, and a slow network drive stops nothing |
+| Everything is saved soon after a change, not only at the end. Of what another window has saved, only what was changed here is replaced | Windows can shut down without the app hearing of it (winit 0.30) |
 | Reference pictures of the tests keep a white background | They were compared with other programs' pictures |
 | Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of text and buttons. It is not remembered | egui brings it along, and it helps whoever finds 13 point text too small |
 | No support for screen readers (O) | It would take another library (`accesskit_winit`). Names and roles are there already |

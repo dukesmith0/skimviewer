@@ -106,16 +106,16 @@ def ai(out, tokens, runs):
     (model, effort), = {(run["model"], run["effort"]) for run in runs}  # one, or the plot would mix two
     maker, family, *number = model.split("-")
     questions = {row["question"] for row in rows}
-    of = {way: [row for row in rows if row["way"] == way] for way in WAYS}
+    of = {way: some for way in WAYS if (some := [row for row in rows if row["way"] == way])}
     each = max(len(some) for some in of.values()) // len(questions)
     most = max(len(some) for some in of.values())
     below = f"{maker.title()} {family.title()} {'.'.join(number)} at {effort} effort, {len(questions)} questions about CAD files, {each} times each. The closer to the top left, the better"
 
     def against(name, title, across, step, took, number):
         dots = []
-        for way, label in WAYS.items():
+        for way in of:
             right, middle = sum(row["right"] for row in of[way]), statistics.median(map(took, of[way]))
-            dots.append((label, middle, right, f"{right} of {len(of[way])}, {number(middle)}", way == "skimviewer"))
+            dots.append((WAYS[way], middle, right, f"{right} of {len(of[way])}, {number(middle)}", way == "skimviewer"))
         plot(out, name, title, below, across, step, f"Right answers, of {most}", most, dots)
 
     against("right", "How many answers are right, and how fast they come", "Seconds until the answer, median", 5, lambda row: row["seconds"], lambda v: f"{v:.{0 if v >= 10 else 1}f} s")

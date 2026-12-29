@@ -12,7 +12,7 @@
 
 ## Next action
 
-1. The owner looks at the new pictures and accepts them (`just accept`), and tries the changes in the app
+1. The owner tries the changes in the app, and looks at the pictures of the search and of the cuts. The reference pictures stay as they are
 2. The owner decides whether `diff` may be slower ("0.1.2 against 0.1.1" in `BENCHMARKS.md`), and whether "the first to fix" below is fixed before the release
 3. The table of other viewers once more, with the screen on and nobody at the PC, 25 minutes. The old one still holds, because 0.1.2 opens files as fast as 0.1.1
 4. The owner types `/release`. Then `fields` of `skimviewer-ai` is merged

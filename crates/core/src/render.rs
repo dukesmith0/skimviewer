@@ -544,7 +544,7 @@ impl Scene {
         }
     }
 
-    fn visible(&self) -> impl Iterator<Item = u32> {
+    pub fn visible(&self) -> impl Iterator<Item = u32> {
         (0..self.instances.len() as u32).filter(|&i| !self.show.hidden[i as usize])
     }
 

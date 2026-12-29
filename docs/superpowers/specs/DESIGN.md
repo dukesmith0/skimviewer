@@ -677,6 +677,7 @@ What is not said above.
 | Decision | Why |
 |---|---|
 | Export writes mm, or the file's own numbers for an STL without a unit. It overwrites neither the opened model nor a file with another ending | A slip of the hand must not cost a model |
+| Export writes the bodies that one sees, and says which or how many hidden ones are missing. Who names a hidden body gets it. A section does not cut the export | A hidden construction part would end up in a 3D print without a word |
 | An assistant gets at most 100 entries of a list. The command line has no such limit | Long answers cost tokens. A script may want everything |
 | `diff` matches bodies by name, shape and place, and faces by the ends of their edges, the centers of round edges, area and radii | Face numbers change with every edit, and triangles with the size of the whole model |
 | Curved faces that no rule fits are listed as "unknown" with the reason, also a boss, a pin or the outside of a pipe | Never a guess |

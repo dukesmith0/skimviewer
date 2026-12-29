@@ -82,8 +82,8 @@ fn unit(name: &str, units: &str) -> String {
     }
 }
 
-/// What people have to know before they trust the answer. `all`: nobody chose which bodies to see.
-pub fn complaints(facts: &Value, all: bool) -> Vec<String> {
+/// What people have to know before they trust the answer. `how` to get what the file hides, unless somebody chose the bodies.
+pub fn complaints(facts: &Value, how: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     match facts["failed_faces"]["count"].as_u64() {
         None => {}
@@ -94,8 +94,8 @@ pub fn complaints(facts: &Value, all: bool) -> Vec<String> {
     if let Some(ids) = facts["section"]["left_open"].as_str() {
         out.push(format!("warning: the cut is not filled, because the surface has holes: {ids}"));
     }
-    if let (true, Some(ids)) = (all, facts["hidden_in_file"].as_str()) {
-        out.push(format!("note: hidden in the file, and left out: {ids}. Show them with --isolate"));
+    if let (Some(how), Some(ids)) = (how, facts["hidden_in_file"].as_str()) {
+        out.push(format!("note: hidden in the file, and left out: {ids}. {how}"));
     }
     out
 }
@@ -124,8 +124,8 @@ mod tests {
     #[test]
     fn what_a_picture_leaves_out_is_said() {
         let facts = json!({ "hidden_in_file": "b4, b7", "section": { "left_open": "b2" }, "failed_faces": { "count": 3 }, "warnings": ["3 open edges"] });
-        assert_eq!(complaints(&facts, true).len(), 4);
-        assert_eq!(complaints(&facts, false).len(), 3);
-        assert!(complaints(&json!({ "visible": "b1" }), true).is_empty());
+        assert_eq!(complaints(&facts, Some("Show them with --isolate")).len(), 4);
+        assert_eq!(complaints(&facts, None).len(), 3);
+        assert!(complaints(&json!({ "visible": "b1" }), Some("Show them with --isolate")).is_empty());
     }
 }

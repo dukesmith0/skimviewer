@@ -303,7 +303,7 @@ impl Desk {
         Ok((image, open.reply(facts)))
     }
 
-    /// As a binary STL file.
+    /// As a binary STL file. Without what the file hides, unless `only` names it.
     pub fn export(&mut self, file: &Path, units: Option<&str>, only: Option<&str>, coarse: bool) -> Result<(Vec<u8>, Value), String> {
         let only = only.map(body).transpose()?;
         if coarse {
@@ -311,8 +311,13 @@ impl Desk {
         }
         let open = self.open(file, units, false, &|| true)?;
         only.map_or(Ok(()), |b| shot::check(&open.model, &open.scene, Id::Body(b)))?;
-        let bytes = stl::write(&open.model, only)?;
-        let facts = open.reply(json!({ "triangles": stl::count(&bytes) }));
+        let seen = || (0..).zip(&open.scene.instances).filter(|(_, i)| !i.hidden).map(|(b, _)| b).collect();
+        let bodies: Vec<u32> = only.map_or_else(seen, |b| vec![b]);
+        if bodies.is_empty() {
+            return Err("Every body is hidden, so there is nothing to export. The file itself hides them all. Use --body for the one you want.".into());
+        }
+        let bytes = stl::write(&open.model, &bodies)?;
+        let facts = open.reply(json!({ "triangles": stl::count(&bytes), "hidden_in_file": ranges(&shot::hidden_in_file(&open.scene)) }));
         Ok((bytes, facts))
     }
 

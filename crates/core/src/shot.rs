@@ -121,6 +121,11 @@ pub fn reach(scene: &Scene, section: &Section, of: &[Id]) -> [f64; 2] {
     at.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], v| [low.min(v), high.max(v)])
 }
 
+/// Every body that the file itself hides.
+pub fn hidden_in_file(scene: &Scene) -> Vec<Id> {
+    (0..).map(Id::Body).zip(&scene.instances).filter(|(_, i)| i.hidden).map(|(id, _)| id).collect()
+}
+
 /// Every face that could not be turned into triangles.
 pub fn failed_faces(model: &Model, scene: &Scene) -> Vec<Id> {
     let mut out = Vec::new();
@@ -159,7 +164,7 @@ pub fn take(renderer: &mut Renderer, model: &Model, scene: &mut Scene, shot: &Sh
 
     let units = model.structure.units();
     let mut hidden: Vec<bool> = scene.instances.iter().map(|i| i.hidden).collect();
-    let hidden_in_file: Vec<Id> = (0..).map(Id::Body).zip(&hidden).filter(|(_, h)| **h).map(|(id, _)| id).collect();
+    let hidden_in_file = hidden_in_file(scene);
     if !shot.isolate.is_empty() {
         hidden.fill(true);
         shot.isolate.iter().for_each(|id| hidden[id.body() as usize] = false);

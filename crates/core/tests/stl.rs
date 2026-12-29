@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{cubes, model};
+use common::{cubes, exported, model};
 use glam::{DAffine3, DVec3, dvec3};
 use skimview_core::inspect::Matter;
 use skimview_core::load::{self, Event};
@@ -43,7 +43,7 @@ fn summary(model: &Model) -> serde_json::Value {
 }
 
 fn block() -> Vec<u8> {
-    stl::write(&model("block"), None).unwrap()
+    exported(&model("block"))
 }
 
 /// Of what the triangles enclose, if they all face outward.
@@ -56,7 +56,7 @@ fn volume(mesh: &stl::Mesh) -> f64 {
 fn an_exported_model_is_the_same_when_read_again() {
     for (name, expected) in [("block", 6000.), ("cylinder", 500. * std::f64::consts::PI), ("nested_assembly_colors", 0.)] {
         let before = model(name);
-        let mesh = stl::read(&stl::write(&before, None).unwrap()).unwrap();
+        let mesh = stl::read(&exported(&before)).unwrap();
         let scene = Scene::of(&before);
         let triangles: usize = before.structure.instances().iter().map(|i| before.geometry[i.body].as_ref().unwrap().triangles()).sum();
         assert_eq!((mesh.corners.len() / 3, mesh.unreadable, mesh.text), (triangles, 0, false), "{name}");
@@ -68,9 +68,14 @@ fn an_exported_model_is_the_same_when_read_again() {
         assert!(volume > 0. && (expected == 0. || (volume / expected - 1.).abs() < 0.01), "{name}: {volume} instead of {expected}");
     }
     let assembly = model("nested_assembly_colors");
-    let one = stl::read(&stl::write(&assembly, Some(0)).unwrap()).unwrap();
+    let one = stl::read(&stl::write(&assembly, &[0]).unwrap()).unwrap();
     assert_eq!(one.corners.len() / 3, assembly.geometry[assembly.structure.instances()[0].body].as_ref().unwrap().triangles());
-    assert!(!stl::write(&assembly, None).unwrap().starts_with(b"solid"), "some programs would take it for text");
+    assert!(!exported(&assembly).starts_with(b"solid"), "some programs would take it for text");
+    // Only what is written has to be there.
+    let mut missing = assembly.clone();
+    missing.geometry[assembly.structure.instances()[1].body] = None;
+    assert!(stl::write(&missing, &[0]).is_ok() && stl::write(&missing, &[0, 1]).unwrap_err().contains("not complete"));
+    assert!(stl::write(&assembly, &[]).is_err(), "nobody could open a file without triangles");
 }
 
 #[test]

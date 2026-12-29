@@ -52,7 +52,7 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Save a model as a binary STL file, in mm
+    /// Save a model as a binary STL file, in mm. Bodies that the file hides are left out
     Export {
         file: PathBuf,
         /// For an STL file, which does not say what its numbers mean. They are converted to mm then
@@ -61,7 +61,7 @@ enum Command {
         /// Where to write it. The name must end in .stl
         #[arg(short, long)]
         output: PathBuf,
-        /// Only this body, such as b3
+        /// Only this body, such as b3, also if the file hides it
         #[arg(long, value_name = "ID")]
         body: Option<String>,
         /// Coarse has fewer triangles on round faces: up to 0.5 % of the model's size beside them, and not 0.05 %
@@ -99,7 +99,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
     }
     skimview_core::mark_as_in_use();
     let mut desk = Desk::default();
-    let (mut quiet, mut all) = (false, true);
+    let (mut quiet, mut how) = (false, Some("Show them with --isolate"));
     let facts = match command {
         Command::Inspect(ask) => desk.inspect(ask, &|| true)?,
         Command::Find(ask) => desk.find(ask, &|| true)?,
@@ -113,7 +113,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
             let (image, mut facts) = desk.render(ask, &|| true)?;
             save(output, &render::png(&image).map_err(|e| e.to_string())?)?;
             facts["image"] = json!(output.to_string_lossy());
-            (quiet, all) = (true, ask.isolate.is_empty());
+            (quiet, how) = (true, how.filter(|_| ask.isolate.is_empty()));
             facts
         }
         Command::Export { file, units, output, body, quality } => {
@@ -121,6 +121,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
             let (bytes, mut facts) = desk.export(file, units.as_deref(), body.as_deref(), quality == "coarse")?;
             save(output, &bytes)?;
             facts["file"] = json!(output.to_string_lossy());
+            how = body.is_none().then_some("Export one with --body");
             facts
         }
         Command::Open { files } => {
@@ -137,7 +138,7 @@ fn run(command: &Command, json: bool) -> Result<u8, String> {
     if json {
         return print(&facts.to_string()).map(|()| code);
     }
-    people::complaints(&facts, all).iter().for_each(|line| tell(line));
+    people::complaints(&facts, how).iter().for_each(|line| tell(line));
     if !quiet {
         print(&people::text(&facts))?;
     }

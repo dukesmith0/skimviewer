@@ -8,21 +8,21 @@
 |---|---|
 | Released | v0.1.1, on 2026-12-26 |
 | On `main` | 0.1.2, not released |
-| In work | `fields` of `skimviewer-ai` (its pull request 4): the texts and the test for the shorter answers of 0.1.2. Merged after the release |
+| In work | `moved`: `diff` says which hole moved, and `find` how many places it leaves out. `builds`: faster builds and tests. `fields` of `skimviewer-ai` (its pull request 4): the texts and the test for the shorter answers of 0.1.2. Merged after the release |
 
 ## Next action
 
-1. The owner tries the changes in the app, and looks at the pictures of the search and of the cuts. The reference pictures stay as they are
-2. The owner decides whether `diff` may be slower ("0.1.2 against 0.1.1" in `BENCHMARKS.md`), and whether "the first to fix" below is fixed before the release
-3. The table of other viewers once more, with the screen on and nobody at the PC, 25 minutes. The old one still holds, because 0.1.2 opens files as fast as 0.1.1
-4. The owner types `/release`. Then `fields` of `skimviewer-ai` is merged
+1. `moved` and `builds` are merged
+2. The owner tries the changes in the app, and looks at the pictures of the search and of the cuts. The reference pictures stay as they are
+3. The owner types `/release`. Then `fields` of `skimviewer-ai` is merged
+4. Later: the table of other viewers once more, with the screen on and nobody at the PC, 25 minutes. The old one still holds, because 0.1.2 opens files as fast as 0.1.1
 
 ## For the next list
 
 Found on the way, not approved yet.
 
 **Reading files**
-- A wide hole over a narrower one with a rounded edge between them is called a blind hole. Built on the local branch `openings`: 23 holes in two real files change
+- A wide hole over a narrower one with a rounded edge between them is called a blind hole. **For the version after 0.1.2** (owner), built on the local branch `openings`: 23 holes in two real files change
 - These crash the kernel, so the file does not open: a missing face in a `TESSELLATED_SOLID`, a `VECTOR` without a direction, a validation property that lists something missing (`reader.cpp`)
 - Still shown although the file hides them: one copy deep inside an assembly, a mapped copy of a part of loose faces, a linked representation, and a body whose faces are all hidden one by one
 - A hollow inside a body that touches the outer wall counts as a second solid. Its volume is then added instead of taken away, and called "exact": 1,141,175 mm³ for a block that has 800,000 without the hollow. As in 0.1.1
@@ -41,6 +41,7 @@ Found on the way, not approved yet.
 - Thickness does not look for the thinnest place. Nothing says by how much two bodies overlap
 
 **CLI and assistants**
+- `diff` is 14 to 38 % slower than in 0.1.1 for four files (`BENCHMARKS.md`). Accepted for now (owner)
 - `skimview diff` without `--json` does not warn of missing faces in the old file
 - `--expand file --from 99` ignores the 99, and MCP ignores `limit` and `from` without `expand`
 - `--fields id,mass_kg` leaves out why a body has no mass
@@ -61,11 +62,10 @@ Found on the way, not approved yet.
 - `lto = "off"` and `debug = "line-tables-only"` for tests: building after an edit in `core` takes 9 to 11 instead of 16 to 18 s, and the tests are as fast. A debugger then shows no variables
 - A new worktree with the built dependencies copied from another one: its first test build takes 60 instead of 173 s. Never copy our own crates (`skim*`), cargo could take another branch's code as current
 - GitHub: one cache for everything was missed by 11 of 22 runs. Split, a miss would cost 2 to 3 minutes less (estimated)
-- `filled` in `exact.cpp` makes `faces_of(body)` twice. The help "Entries to list. The default is 20" stands three times in `request.rs`
 
 ## Needed from the owner
 
-Steps 1, 2 and 4. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
+Steps 2 and 3. When there is time: the grey of parts without a color (section 5 of `DESIGN.md`).
 
 ## Not tested
 

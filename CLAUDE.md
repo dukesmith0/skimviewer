@@ -33,7 +33,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `just build` | Kernel and release build of everything | 10 s to minutes |
 | `just test` | Fast tier, after every change. Limits: 5 s together, 400 ms each, with or without the charger | 2 s |
 | `just test-visual` | Render tests, limit 20 s. After changes to drawing or UI | 2 s |
-| `just accept` | Saves the pictures in `target/visual` as references. Only after the owner has accepted them | 2 s |
+| `just accept` | Redraws the reference pictures in `crates/core/tests/reference`, not those in `target/visual`. Only after the owner has accepted them | 2 s |
 | `just fixtures` | Saves the small models for the fast tests. After any change to the kernel or the cache format | 30 s |
 | `just test-safety` | Crashes, hangs, memory limits, damaged files, known answers of the kernel, no network, licenses | 1 to 2 minutes |
 | `just test-stl` | The 12 real STL files against `expected.json`, and drawing them. Only on the owner's PC | 3 s, and a build |
@@ -41,7 +41,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `python benchmarks/correctness_check.py` | NIST and speed files against reviewed values. Needs the release build. `--only correctness` leaves out the speed files, `--program FOLDER` takes an unpacked release | 1 minute |
 | `python benchmarks/same.py OLD.exe NEW.exe` | Do two kernels give the same bytes on all files? For a change that must not change anything | 30 s |
 | `python ../skimviewerai/tests/connect.py EXE` | Do the plugins still fit this `skimview`? After a change to a command, an option or the MCP server | seconds |
-| `python ../skimviewerai/tests/questions.py NEW.exe [OLD.exe] --nist benchmarks/correctness/NIST-PMI-STEP-Files` | The AI test. After a change to what a tool answers. Uses the plan of whoever is signed in, so ask first | 40 minutes for all 150 sessions |
+| `python ../skimviewerai/tests/questions.py NEW.exe [OLD.exe] --nist benchmarks/correctness/NIST-PMI-STEP-Files` | The AI test. After a change to what a tool answers. Uses the plan of whoever is signed in, so ask first | About an hour for all 210 sessions |
 
 **Releases** ("How a version is made" in section 10 of `DESIGN.md`):
 
@@ -61,7 +61,7 @@ In Git Bash, unless the session was started in the folder above, which does it:
 | `just bench --sets speed,generated --variant "..."` | Load timings into `benchmarks/results/latest.json`. `python benchmarks/bench.py show FILE` prints them | minutes |
 | `python benchmarks/answers.py NEW.exe [OLD.exe]` | Length and time of the MCP server's answers to 15 fixed requests | 30 s |
 | `python benchmarks/viewers.py OUT_FOLDER RUNS NAME=PROGRAM... -- FILE...` | Our app alone or with other viewers: window, finished picture, memory, processor time. Opens windows, and nobody may touch the PC | 3 to 6 minutes a file |
-| `python benchmarks/learn.py EXE OUT.json`, then `python benchmarks/charts.py viewers` or `ai` | Tokens of whole files, and the graphs of both READMEs from saved results | seconds |
+| `python benchmarks/learn.py EXE OUT.json`, then `python benchmarks/charts.py viewers` or `ai` | Tokens of whole files, and graphs from saved results: `viewers` for this README, `ai` for the one of `skimviewer-ai` | seconds |
 | `python benchmarks/cache_size.py [FILE...]` | How large the cache gets. Needs 2.5 GB on the disk for a moment | 1 to 2 minutes |
 | `python benchmarks/stl_time.py [RUNS] [NAME...]` | Start to first picture and memory for STL files, from the folder in `SKIMVIEW_STL`. `stress` makes one with 9.5 million triangles and deletes it | 1 minute |
 

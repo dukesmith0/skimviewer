@@ -1,6 +1,8 @@
 # The questions of the AI benchmark
 
-The ten questions behind "Answers for an AI" in [BENCHMARKS.md](BENCHMARKS.md), word for word and in the same order, with the right answers. None of the answers comes from SkimViewer.
+**Here:** the ten questions of the AI test, word for word, with the right answers and how we know them.
+**Not here:** how the AI did ([BENCHMARKS.md](BENCHMARKS.md#answers-for-an-ai-alone-with-a-picture-with-skimviewer)).
+**Rules:** the same words and order as in [`tests/questions.py`](https://github.com/dukesmith0/skimviewer-ai/blob/main/tests/questions.py) of `skimviewer-ai`. No answer comes from SkimViewer.
 
 | | Question | File | Right answer | How we know |
 |---|---|---|---|---|
@@ -15,10 +17,10 @@ The ten questions behind "Answers for an AI" in [BENCHMARKS.md](BENCHMARKS.md), 
 | 9 | Which flatness tolerance does this file state for datum feature A? | `nist_ctc_01_asme1_ap242-e1.stp` | **0.2 mm** | It is written in the text of the file |
 | 10 | How many parts are in this assembly, and what is the volume of the largest one? | `bodies_1000_unique.step` | **1,000 parts. The largest has 3,321.16 mm³** | We made the file: the largest is a cube of 14.99 mm with a hole of 2 mm through it |
 
-**What counts as right:** every part of the answer has to be right, and a number may be off by 0.5 % at most. A script marks them, so nobody decides case by case.
+**What counts as right:** every part of the answer, and numbers to 0.5 %. A script marks them.
 
 **What the AI is told besides the question:** where the files are, to use its tools, never to guess, and to say "not available" if a value is not in the file or cannot be found out reliably.
 
 **The files:** the three `bearing` files and `make.py` are in [`tests/models`](https://github.com/dukesmith0/skimviewer-ai/tree/main/tests/models) of `skimviewer-ai`. Those that begin with `nist` are [NIST's test files](https://go.usa.gov/mGVm), `bodies_1000_unique.step` is made by [`generate.py`](../benchmarks/generated/generate.py), and `nasa_nebula_messy.stl` is a scan that is not in this repository.
 
-The test itself is [`tests/questions.py`](https://github.com/dukesmith0/skimviewer-ai/blob/main/tests/questions.py) in `skimviewer-ai`, and the 150 answers that the AI gave are in its [`assets/answers.json`](https://github.com/dukesmith0/skimviewer-ai/blob/main/assets/answers.json).
+The 150 answers that the AI gave are in [`assets/answers.json`](https://github.com/dukesmith0/skimviewer-ai/blob/main/assets/answers.json) of `skimviewer-ai`.

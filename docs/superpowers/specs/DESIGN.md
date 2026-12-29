@@ -384,7 +384,7 @@ A command and its tool call the same function (`desk.rs` and `request.rs` in `cr
 | fitted | A spline recognized as a plane, cylinder and so on, with the largest deviation | "recognized" |
 
 **`inspect`** stays under 2 KB for every file, also with 10,000 bodies or very long names. It counts bodies, faces by type and features by name, and gives the envelope, the key sizes and a few face IDs for each group.
-- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted
+- `--expand` lists one group. `--expand metadata` gives everything the file says in words (O): header, approvals, security, revisions, dates, people, documents, saved views, the CAD program's own volume and area, part IDs, materials, layers, custom properties. Each row once, with what it is about. Empty entries and dates in the year 0 are left out. Dimensions, tolerances and datums are only counted. Texts in the answers are cut after 200 letters. In `--expand metadata` and `--expand file` a value is cut after 2,000, and the list of metadata ends before the entry with which it would have more than 20,000 letters
 
 **Volume, surface area and center of mass** are part of `inspect`, for the file and each body.
 

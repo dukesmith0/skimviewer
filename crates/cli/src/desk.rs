@@ -14,7 +14,7 @@ use skimview_core::mass::{self, Mass};
 use skimview_core::measure::{self, Filter, Item};
 use skimview_core::model::{FACE_KINDS, Id, Model};
 use skimview_core::render::{BACKGROUND, Image, Renderer, Scene, Style};
-use skimview_core::reply::{ranges, several, shorten};
+use skimview_core::reply::{LONGEST_METADATA, ranges, several, shorten, shorten_to};
 use skimview_core::section::{Section, closed};
 use skimview_core::shot::{self, Labels, Shot};
 use skimview_core::{cut, inspect, load, stl};
@@ -90,6 +90,10 @@ impl Open {
     /// Adds what every answer has to say.
     fn reply(&self, mut facts: Value) -> Value {
         shorten(&mut facts, FINE);
+        self.stamp(facts)
+    }
+
+    fn stamp(&self, mut facts: Value) -> Value {
         (facts["schema"], facts["hash"], facts["units"]) = (shot::SCHEMA.into(), self.hash.as_str().into(), self.model.structure.units().into());
         let failed = shot::failed_faces(&self.model, &self.scene);
         if !failed.is_empty() {
@@ -152,10 +156,19 @@ impl Desk {
             open.name_features();
         }
         let matter = open.matter(ask.density);
-        let facts = match &ask.expand {
+        let mut facts = match &ask.expand {
             None => inspect::summary(&open.model, &open.scene, &matter),
-            Some(group) => rest(inspect::group(&open.model, &open.scene, &matter, group, range.clone())?, range)?,
+            Some(group) => {
+                let facts = inspect::group(&open.model, &open.scene, &matter, group, range.clone())?;
+                // A list of long texts ends before its limit.
+                let given = facts["list"].as_array().map_or(0, Vec::len);
+                rest(facts, range.start..range.start + given)?
+            }
         };
+        if matches!(ask.expand.as_deref(), Some("file" | "metadata")) {
+            shorten_to(&mut facts, FINE, LONGEST_METADATA);
+            return Ok(open.stamp(facts));
+        }
         Ok(open.reply(facts))
     }
 

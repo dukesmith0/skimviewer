@@ -7,19 +7,26 @@ use std::fmt::Write;
 
 /// Longer ones are cut.
 const LONGEST_TEXT: usize = 200;
+/// What the file says in words was asked for, and its last sentence is often the important one.
+pub const LONGEST_METADATA: usize = 2000;
 
 /// Drops empty fields, cuts long texts, and rounds numbers to this many digits after the point.
 pub fn shorten(value: &mut Value, decimals: usize) {
+    shorten_to(value, decimals, LONGEST_TEXT);
+}
+
+/// The same, with texts of up to this many letters.
+pub fn shorten_to(value: &mut Value, decimals: usize, letters: usize) {
     match value {
         Value::Number(n) if n.is_f64() => {
             let v = rounded(n.as_f64().expect("it is one"), decimals);
             *value = if v.fract() == 0. && v.abs() < 1e15 { (v as i64).into() } else { v.into() };
         }
-        Value::String(text) => *text = cut(text, LONGEST_TEXT),
-        Value::Array(list) => list.iter_mut().for_each(|v| shorten(v, decimals)),
+        Value::String(text) => *text = cut(text, letters),
+        Value::Array(list) => list.iter_mut().for_each(|v| shorten_to(v, decimals, letters)),
         Value::Object(fields) => {
             fields.retain(|_, v| !v.is_null() && v != "" && v.as_object().is_none_or(|o| !o.is_empty()));
-            fields.values_mut().for_each(|v| shorten(v, decimals));
+            fields.values_mut().for_each(|v| shorten_to(v, decimals, letters));
         }
         _ => {}
     }

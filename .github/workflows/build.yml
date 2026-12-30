@@ -20,7 +20,7 @@ defaults:
 
 env:
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0 # also for the tests. Nobody debugs here, and it takes time and room in the cache
+  CARGO_PROFILE_TEST_DEBUG: 0 # nobody debugs here, and it takes time and room in the cache
   SKIMVIEW_ENV: C:/Miniconda/envs/skimviewer
   SKIMVIEW_SOFTWARE: 1 # there is no graphics card
 
@@ -36,33 +36,47 @@ jobs:
       - &rust
         id: rust
         run: echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
-      - &cache
+      - &conda-cache # each has a key of its own, so that a change to one does not make the others again
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: cache
+        id: conda
         if: github.ref_type != 'tag' # what people download is made from nothing but its sources
         with:
           path: |
             C:/Miniconda/envs/skimviewer/*
             !C:/Miniconda/envs/skimviewer/occt
             C:/Miniconda/pkgs/*/info/licenses
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            benchmarks/generated/bodies_1000_unique.step
-            benchmarks/results/tools/wix
-            target/*/build
-          key: ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'tools/conda.lock', 'tools/dist.ps1', 'benchmarks/generated/generate.py') }}
+          key: conda ${{ github.job }} ${{ hashFiles('tools/conda.lock') }}
       - &conda
         name: Conda environment
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.conda.outputs.cache-hit != 'true'
         run: |
           PATH="$PATH:/c/Miniconda/Scripts"
           eval "$(grep 'conda create' justfile)" # what `just setup` does, but `just` itself comes with it
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model
+        if: github.ref_type != 'tag'
+        with:
+          path: benchmarks/generated/bodies_1000_unique.step
+          key: model ${{ hashFiles('benchmarks/generated/generate.py') }}
       - name: The model that git ignores # not in the job below, because nothing from the Python index should run where the installers are made
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.model.outputs.cache-hit != 'true'
         run: |
           python -m pip install -q cadquery==2.8.0
           python benchmarks/generated/generate.py "$RUNNER_TEMP/generated"
           cp "$RUNNER_TEMP/generated/bodies_1000_unique.step" benchmarks/generated
+      - &target-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
+        with:
+          # Without our own crates, which are built every time. Cargo itself checks whether one of the others still fits
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/debug/build/*
+            target/release/build/*
+            !target/*/build/skim*
+          key: target ${{ github.job }} ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: target ${{ github.job }} ${{ steps.rust.outputs.version }}
       - &crates
         name: Crates
         run: |
@@ -98,8 +112,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - *rust
-      - *cache
+      - *conda-cache
       - *conda
+      - *target-cache
       - *crates
       - *occt-cache
       - *occt

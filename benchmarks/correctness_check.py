@@ -4,7 +4,7 @@
 
 --pictures draws every model, to be looked at. --accept records the numbers; only after looking at the pictures.
 --only takes one of the two folders: GitHub has the NIST files, but not the owner's. --program is an unpacked SkimViewer,
-otherwise it is what `just build` made.
+otherwise `just build` runs first, so that this never checks an older build.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -60,6 +60,8 @@ def main():
     if args.only and args.accept:
         parser.error("--accept records both folders, or the other one would be lost")
     viewer, kernel = (args.program / p for p in ("skimview.exe", "kernel/skimview-kernel.exe")) if args.program else (ROOT / "target" / p for p in ("release/skimview.exe", "kernel/skimview-kernel.exe"))
+    if not args.program:
+        subprocess.run(["just", "build"], cwd=ROOT, check=True)
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
     files = [f for s in ([args.only] if args.only else ("correctness", "speed")) for f in sorted((ROOT / "benchmarks" / s).rglob("*")) if f.suffix.lower() in (".step", ".stp")]

@@ -160,6 +160,8 @@
 - **`target/kernel` holds the kernel of the branch that was built last.** Run `just kernel` after changing branches
 - **`cargo test --workspace` leaves out the kernel test** (`test = false` in `crates/core/Cargo.toml`). `just test-safety` or `--test kernel` runs it
 - **A test program is locked while it runs,** so a build next to it fails with "access denied"
+- **cargo trusts the times of files in `target`.** Our own crates, copied from another worktree, can pass for this branch's code, and half a copied file for a whole one. `tools/worktree.py` leaves ours out, holds cargo's lock (`.cargo-build-lock`), and gives the copy its name last
+- **`debug` in `[profile.test]` goes before `CARGO_PROFILE_DEV_DEBUG`.** The tests on GitHub need `CARGO_PROFILE_TEST_DEBUG`
 - **A copied or moved `target/kernel/build` has the wrong paths.** Delete it, and CMake makes a new one
 - **`cargo test -p X` compiles shared crates again, with fewer features.** On GitHub the render tests took 259 s that way, and 13 to 20 s with `--workspace --test X`
 - **`tools/build-kernel.ps1` without `-Env` waits forever,** because PowerShell asks for the missing value and nobody sees it. Use `just kernel`

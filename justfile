@@ -49,7 +49,7 @@ fixtures: kernel
     ./target/debug/examples/fixtures.exe benchmarks/generated crates/core/tests/fixtures
 
 # Crashing, hanging, lying and killed kernels, damaged files, memory limits, signing, and no network
-test-safety: test-crashes test-network
+test-safety: build test-crashes test-network
     python benchmarks/kernel_check.py
 
 # The part of test-safety that needs no release build

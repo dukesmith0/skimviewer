@@ -51,6 +51,8 @@ def main(name):
     listed = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=Path(__file__).parent, check=True, capture_output=True, encoding="utf-8").stdout
     folders = [Path(line.removeprefix("worktree ")) for line in listed.splitlines() if line.startswith("worktree ")]  # the main one is first
     new = folders[0].with_name(f"{folders[0].name}-{name}")
+    if new.exists():
+        sys.exit(f"{new} is there already")  # git would refuse too, but only after it has made the branch
     if made := subprocess.run(["git", "-C", folders[0], "worktree", "add", new, "-b", name]).returncode:
         sys.exit(made)
     ours = [package["name"] for package in tomllib.loads((new / "Cargo.lock").read_text(encoding="utf-8"))["package"] if "source" not in package]

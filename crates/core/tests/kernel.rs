@@ -767,7 +767,7 @@ fn awkward_shapes(folder: &Path) {
 }
 
 /// What a file says about itself and its parts, besides the header. Most of these lines are as real programs write them.
-/// From the file to the answer: the middle one of three holes is 3 mm further along x, and a pin 2 mm along y.
+/// From the file to the answer: the middle one of three holes is 3 mm further along x, a pin 2 mm along y, and one side 1 mm along x.
 fn one_moved_hole(folder: &Path) {
     let kernel = common::kernel();
     let cache = Cache::new(folder.join("moved"), LIMIT);
@@ -778,8 +778,20 @@ fn one_moved_hole(folder: &Path) {
     });
     let [old, new] = [&old, &new].map(|(masses, features, scene, model)| Side { model, scene, matter: Matter { masses, features, density: None } });
     let entry = diff::report(&old, &new, 0..9).unwrap()["list"][0].take();
-    let moved = json!([{ "feature": "through hole", "count": 1, "diameter": 5., "depth": 8., "from": [[0., -10., 8.]], "to": [[3., -10., 8.]], "distance": 3., "more_at": null, "turned": null }]);
-    assert_eq!((&entry["features_moved"], &entry["features_only_in_old"], &entry["features_only_in_new"], &entry["volume"]), (&moved, &Value::Null, &Value::Null, &Value::Null), "{entry}");
+    let moved = json!([{ "feature": "through hole", "count": 1, "diameter": 5., "depth": 8., "from": [[0., -10., 8.]], "to": [[3., -10., 8.]], "distance": 3. }]);
+    // Without the empty fields and the face numbers, which another version of OCCT may change.
+    let told = |name: &str| {
+        let mut list = entry[name].clone();
+        list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|e| e.retain(|name, v| !v.is_null() && !["old", "new"].contains(&name.as_str())));
+        list
+    };
+    let others = json!([
+        { "change": "moved", "face": "outer cylinder", "count": 1, "radius": 3., "from": [[10., 10., 11.]], "to": [[10., 12., 11.]], "distance": 2. },
+        { "change": "moved", "face": "plane", "count": 1, "from": [[30., 0., 4.]], "to": [[31., 0., 4.]], "distance": 1. },
+    ]);
+    // The other three sides, the top and the bottom only got another outline, and so did the top of the pin.
+    let outlines = &entry["faces_only_outline_changed"];
+    assert_eq!((told("features_moved"), told("features_only_in_old"), told("features_only_in_new"), told("other_changed_faces"), outlines), (moved, Value::Null, Value::Null, others, &json!(5)), "{entry}");
 }
 
 fn words(folder: &Path) {

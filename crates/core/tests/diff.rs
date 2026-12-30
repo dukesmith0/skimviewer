@@ -10,7 +10,7 @@ use skimview_core::features::{self, Feature};
 use skimview_core::inspect::Matter;
 use skimview_core::mass::{Mass, Solid};
 use skimview_core::measure::Basis;
-use skimview_core::model::{FACE_ROUGH_AREA, Model};
+use skimview_core::model::{FACE_APPROXIMATE, FACE_KINDS, FACE_ROUGH_AREA, Face, Model};
 use skimview_core::render::Scene;
 use skimview_core::stl;
 use std::ops::Range;
@@ -45,6 +45,13 @@ fn diff(old: &Model, new: &Model) -> Value {
     diff_some((old, 5.), (new, 5.), 0..99).unwrap()
 }
 
+/// The changed faces that no feature explains, without empty fields.
+fn told_faces(entry: &Value) -> Vec<Value> {
+    let mut list = entry["other_changed_faces"].as_array().unwrap_or_else(|| panic!("no list: {entry}")).clone();
+    list.iter_mut().filter_map(Value::as_object_mut).for_each(|e| e.retain(|_, v| !v.is_null()));
+    list
+}
+
 #[test]
 fn the_same_file_has_no_difference() {
     for name in ["features", "nested_assembly_colors", "torus"] {
@@ -58,7 +65,9 @@ fn a_face_without_triangles_is_equal_to_itself() {
     let lost = || failed_face("features", 7);
     assert_eq!(diff(&lost(), &lost())["same"], true);
     let facts = diff(&model("features"), &lost());
-    assert_eq!((&facts["list"][0]["faces_only_in_old"], &facts["list"][0]["same_faces"]), (&"b1.f8".into(), &41.into()), "{facts:#}");
+    // It is half of a hole, which is no hole any more.
+    let entry = &facts["list"][0];
+    assert_eq!((&entry["features_only_in_old"][0]["faces"], &entry["other_changed_faces"][0]["new"], &entry["same_faces"]), (&"b1.f8-f9".into(), &"b1.f8".into(), &41.into()), "{facts:#}");
 }
 
 #[test]
@@ -70,8 +79,9 @@ fn an_edited_part_says_what_it_was_and_is() {
     let entry = &facts["list"][0];
     assert_eq!((&facts["same"], &facts["bodies"], &entry["change"]), (&json!(false), &json!({"changed": 1, "same": 0}), &json!("changed")));
     assert_eq!((&entry["old"], &entry["new"], &entry["volume"], &entry["faces"], &entry["area"]), (&json!("b1"), &json!("b1"), &json!([98_000., 6000.]), &json!([7, 6]), &Value::Null));
-    assert_eq!(entry["features_only_in_old"], json!([{"feature": "through hole", "count": 1, "diameter": 12.7, "depth": 76.2, "at": [[0., 0., 38.1]], "more_at": null}]));
-    assert_eq!((&entry["faces_only_in_old"], &entry["same_faces"], &entry["features_only_in_new"]), (&json!("b1.f1-f7"), &json!(0), &Value::Null));
+    assert_eq!(entry["features_only_in_old"], json!([{"feature": "through hole", "count": 1, "diameter": 12.7, "depth": 76.2, "at": [[0., 0., 38.1]], "more_at": null, "faces": "b1.f7"}]));
+    let others: Vec<_> = told_faces(entry).iter().map(|e| (e["change"].clone(), e["face"].clone(), e["count"].clone(), e["at"].as_array().unwrap().len())).collect();
+    assert_eq!((others, &entry["same_faces"], &entry["features_only_in_new"]), (["removed", "added"].map(|change| (json!(change), json!("plane"), json!(6), 6)).to_vec(), &json!(0), &Value::Null));
     assert_eq!(facts["whole"]["volume"], json!([98_000., 6000.]));
 }
 
@@ -108,7 +118,8 @@ fn bodies_find_each_other() {
 fn one_changed_face_is_found() {
     let facts = diff(&model("features"), &altered("features", |_, faces, _, _| faces[7].area *= 1.001));
     let entry = &facts["list"][0];
-    assert_eq!((&entry["change"], &entry["same_faces"], &entry["faces_only_in_old"], &entry["faces_only_in_new"]), (&json!("changed"), &json!(41), &json!("b1.f8"), &json!("b1.f8")));
+    // Its cylinder is the one from before, so nothing else than the outline can be another one.
+    assert_eq!((&entry["change"], &entry["same_faces"], &entry["other_changed_faces"], &entry["faces_only_outline_changed"]), (&json!("changed"), &json!(41), &json!("none"), &json!(1)));
 }
 
 /// When the whole model grows, every round face gets other triangles.
@@ -335,6 +346,10 @@ fn edited_models_against_their_known_changes() {
         assert!(got.len() == want.len() && want.iter().all(|w| got.iter().any(|g| same(w, g))), "{name}: {got:?} instead of {want:?}");
     }
 
+    // The ball's dent is no feature.
+    let others = told_faces(entry);
+    assert!(others.iter().any(|e| (&e["change"], &e["face"], &e["radius"]) == (&json!("removed"), &json!("inner sphere"), &json!(6.))), "{others:?}");
+
     let facts = diff(&model("nested_assembly_colors"), &model("nested_assembly_colors_v2"));
     assert_eq!((&facts["bodies"], &facts["list"][0]["name"]), (&json!({"added": 1, "same": 6}), &expected["nested_assembly_colors_v2.step"]["added"][0]));
 }
@@ -368,8 +383,8 @@ fn told(old: &[Feature], new: &[Feature]) -> [Value; 3] {
         let mut entry = changed(old, new, [DAffine3::IDENTITY; 2], 5);
         ["features_moved", "features_only_in_old", "features_only_in_new"].map(|name| {
             let mut list = entry[name].take();
-            // Empty fields are left out of an answer.
-            list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|e| e.retain(|_, v| !v.is_null()));
+            // Empty fields are left out of an answer. All of these holes have the same face.
+            list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|e| e.retain(|name, v| !v.is_null() && !["old", "new", "faces"].contains(&name.as_str())));
             list
         })
     };
@@ -392,6 +407,10 @@ const NONE: Value = Value::Null;
 
 #[test]
 fn a_hole_that_moved_says_from_where_to_where() {
+    // Its face is among them, and the other lists do not repeat it.
+    let entry = changed(&holes(6.6, SIX), &holes(6.6, ASIDE), [DAffine3::IDENTITY; 2], 5);
+    let [old, new] = ["old", "new"].map(|side| entry["features_moved"][0][side].clone());
+    assert_eq!((old, new, &entry["other_changed_faces"], &entry["faces_only_outline_changed"]), (json!("b1.f6"), json!("b1.f6"), &json!("none"), &NONE));
     let bore = |diameter| holes(diameter, [[0., 0., 40.]]);
     let only = |diameter: f64| json!([{ "feature": "through hole", "count": 1, "diameter": diameter, "depth": 10., "at": [[0., 0., 40.]] }]);
     // The bore got larger, and one hole of six moved.
@@ -408,7 +427,7 @@ fn a_hole_that_moved_says_from_where_to_where() {
 fn a_hole_that_also_got_another_size_is_found() {
     let [moved, old, new] = told(&holes(6.6, SIX), &holes(7., ASIDE));
     assert_eq!((&moved[0]["from"], &moved[0]["to"], &moved[0]["diameter"], &moved[0]["depth"]), (&json!([[0., 47.5, 40.]]), &json!([[3., 47.5, 40.]]), &json!([6.6, 7.]), &json!(10.)));
-    assert_eq!((far(&moved), &old[0]["count"], &new[0]["count"], &old[0]["more_at"], old[0]["at"].as_array().unwrap().len()), (vec![(1, 3.)], &json!(5), &json!(5), &json!(2), 3));
+    assert_eq!((far(&moved), &old[0]["count"], &new[0]["count"], &old[0]["more_at"], old[0]["at"].as_array().unwrap().len()), (vec![(1, 3.)], &json!(5), &json!(5), &NONE, 5));
     // Two got larger where they were, one moved, and a larger one is new.
     let [moved, old, new] = told(&holes(6.6, SIX[..3].iter().copied()), &[holes(7., [SIX[1], SIX[2], SIX[4]]), holes(6.6, [ASIDE[0]])].concat());
     assert_eq!((far(&moved), &moved[0]["diameter"], &old[0]["count"], &new[0]["count"]), (vec![(1, 3.)], &json!(6.6), &json!(2), &json!(3)));
@@ -420,13 +439,13 @@ fn a_hole_that_also_got_another_size_is_found() {
 
 #[test]
 fn equal_holes_find_the_ones_they_were() {
-    let row = |shift: f64| holes(5., (0..5).map(|i| [f64::from(i) * 10. + shift, 0., 0.]));
+    let row = |shift: f64| holes(5., (0..9).map(|i| [f64::from(i) * 10. + shift, 0., 0.]));
     // By more than half of their distance, so that the nearest one is another one.
     let [moved, ..] = told(&row(0.), &row(6.));
-    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], &moved[0]["more_at"]), (vec![(5, 6.)], &json!([[0., 0., 0.], [10., 0., 0.], [20., 0., 0.]]), &json!([[6., 0., 0.], [16., 0., 0.], [26., 0., 0.]]), &json!(2)));
+    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], &moved[0]["more_at"]), (vec![(9, 6.)], &json!([[0., 0., 0.], [10., 0., 0.], [20., 0., 0.]]), &json!([[6., 0., 0.], [16., 0., 0.], [26., 0., 0.]]), &json!(6)));
     // By exactly their distance: nothing tells that from one hole that went from one end to the other, and that is true to say.
     let [moved, old, new] = told(&row(0.), &row(10.));
-    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], old, new), (vec![(1, 50.)], &json!([[0., 0., 0.]]), &json!([[50., 0., 0.]]), NONE, NONE));
+    assert_eq!((far(&moved), &moved[0]["from"], &moved[0]["to"], old, new), (vec![(1, 90.)], &json!([[0., 0., 0.]]), &json!([[90., 0., 0.]]), NONE, NONE));
     // A circle of holes, turned by 10°: each one goes 2 · 30 · sin 5°.
     let circle = |turn: f64| holes(5., (0..6).map(|i| { let (y, x) = (f64::from(i) * 60. + turn).to_radians().sin_cos(); [30. * x, 30. * y, 0.] }));
     let [moved, ..] = told(&circle(0.), &circle(10.));
@@ -495,6 +514,54 @@ fn rounding_does_not_make_another_hole() {
     // None of its faces changed, so the longer one only has other triangles.
     let [kept, longer] = [39.972, 39.927].map(|length| [Feature { faces: vec![1, 2], sizes: vec![("length", length)], ..pocket(length)[0].clone() }]);
     assert_eq!(told(&kept, &longer), [NONE; 3]);
+}
+
+/// What a list of faces with the same text in both files did not say.
+#[test]
+fn a_changed_face_that_is_no_feature_says_what_became_of_it() {
+    fn edited(name: &str, round: usize, edit: impl Fn(&mut Face)) -> Value {
+        let new = altered(name, |_, faces, _, _| {
+            let face = faces.iter_mut().filter(|f| !["plane", "freeform"].contains(&FACE_KINDS[f.kind as usize])).nth(round).unwrap();
+            face.area *= 1.001;
+            edit(face);
+        });
+        let entry = diff(&model(name), &new)["list"][0].take();
+        assert!(["features_moved", "features_only_in_old", "features_only_in_new"].iter().all(|f| entry[f].is_null()), "{entry}");
+        entry
+    }
+    let round = |edit: &dyn Fn(&mut Face)| told_faces(&edited("cylinder", 0, edit));
+    let radius = model("cylinder").geometry[0].as_ref().unwrap().faces().iter().map(|f| f.radius).fold(0., f64::max);
+    let moved = round(&|f| f.origin[0] += 2.);
+    assert_eq!((moved.len(), &moved[0]["change"], &moved[0]["face"], &moved[0]["radius"], &moved[0]["distance"]), (1, &json!("moved"), &json!("outer cylinder"), &json!(radius), &json!(2.)), "{moved:?}");
+    let [from, to] = ["from", "to"].map(|end| moved[0][end][0][0].as_f64().unwrap());
+    assert!(to - from == 2. && moved[0]["old"] == moved[0]["new"], "{moved:?}");
+    let wider = round(&|f| f.radius += 0.5);
+    assert_eq!((wider.len(), &wider[0]["change"], &wider[0]["radius"], &wider[0]["at"][0][0]), (1, &json!("changed"), &json!([radius, radius + 0.5]), &json!(from)), "{wider:?}");
+    // Along its own axis it is the same surface, whichever way the axis points.
+    let same = edited("cylinder", 0, |f| {
+        f.origin[2] += 3.;
+        f.axis = f.axis.map(|v| -v);
+    });
+    assert_eq!((&same["other_changed_faces"], &same["faces_only_outline_changed"]), (&json!("none"), &json!(1)));
+    let ring = told_faces(&edited("torus", 0, |f| f.origin[0] += 0.5));
+    assert_eq!((&ring[0]["change"], &ring[0]["face"], &ring[0]["distance"]), (&json!("moved"), &json!("outer torus"), &json!(0.5)));
+}
+
+#[test]
+fn a_dent_that_became_a_bump_and_a_spline_face_are_named() {
+    let entry = diff(&model("dimple"), &model("dome"))["list"][0].take();
+    let kinds: Vec<_> = told_faces(&entry).iter().map(|e| (e["change"].clone(), e["face"].clone(), e["radius"].clone())).collect();
+    assert_eq!(kinds, [(json!("removed"), json!("inner sphere"), json!(6.)), (json!("added"), json!("outer sphere"), json!(6.))]);
+    let twisted = told_faces(&diff(&model("twist_left"), &model("twist_right"))["list"][0]);
+    assert!(twisted.iter().all(|e| e["face"] == "freeform" && e["basis"] == "sampled"), "{twisted:?}");
+}
+
+/// "none" says that nothing else changed, so it needs both bodies whole.
+#[test]
+fn nothing_else_changed_is_said_only_if_it_is_known() {
+    let outline = |flags: u32| altered("features", move |_, faces, _, _| { faces[7].area *= 1.001; faces[20].flags |= flags; });
+    let other = |old: &Model, new: &Model| diff(old, new)["list"][0]["other_changed_faces"].clone();
+    assert_eq!([other(&model("features"), &outline(0)), other(&altered("features", |_, f, _, _| f[20].flags |= FACE_APPROXIMATE), &outline(FACE_APPROXIMATE))], [json!("none"), NONE]);
 }
 
 #[test]

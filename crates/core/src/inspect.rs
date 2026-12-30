@@ -19,8 +19,8 @@ pub const FEATURES: [&str; 5] = ["hole", "fillet", "chamfer", "pocket", "unknown
 /// Bytes of a summary as JSON. DESIGN.md allows 2048 for the whole answer, which says a little more.
 const LARGEST: usize = 1700;
 const NAME: usize = 60;
-/// How many places of equal features an answer has.
-pub const PLACES: usize = 3;
+/// The most places of equal features that an answer has.
+const PLACES: usize = 8;
 /// Digits after the point. For orientation, a thousandth of a millimeter is enough.
 const ROUGH: usize = 3;
 
@@ -437,7 +437,8 @@ pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>
         s.faces.dedup();
         let mut out = json!({ "feature": s.like.name, "count": s.count });
         sizes(&s.sizes, &mut out);
-        (out["at"], out["more_at"], out["axis"]) = (json!(s.at), json!(s.count.checked_sub(PLACES).filter(|n| *n > 0)), json!(s.axis.map(|a| a.to_array())));
+        let shown = places(s.count);
+        (out["at"], out["more_at"], out["axis"]) = (json!(&s.at[..shown]), json!((s.count > shown).then(|| s.count - shown)), json!(s.axis.map(|a| a.to_array())));
         (out["faces"], out["why"]) = (ranges(&s.faces).into(), s.like.why.into());
         if s.like.basis != Basis::Exact && !s.sizes.is_empty() {
             out["basis"] = s.like.basis.name().into();
@@ -449,6 +450,11 @@ pub fn features(model: &Model, scene: &Scene, matter: &Matter, body: Option<u32>
     let mut facts = json!({ "names": "inferred from the geometry", "basis": Basis::Exact.name(), "count": count, "list": list });
     shorten(&mut facts, ROUGH);
     Ok(facts)
+}
+
+/// How many places of so many equal features are listed: all, or if they are too many, a few to look at.
+pub fn places(count: usize) -> usize {
+    if count <= PLACES { count } else { 3 }
 }
 
 /// A name can come more than once. Then it gets a list.

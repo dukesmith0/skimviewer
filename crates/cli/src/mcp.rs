@@ -27,7 +27,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find faces of a STEP file by body, type or radius, or the faces next to one. Returns their IDs, areas, radii, axes and normals. With feature: holes, fillets, chamfers or pockets and their sizes. Equal ones are one entry, and `at` has only the first 3 places. For the place of each hole, find its cylinders by radius.",
+        description = "Find faces of a STEP file by body, type or radius, or the faces next to one. Returns their IDs, areas, radii, axes and normals. With feature: holes, fillets, chamfers or pockets and their sizes. Equal ones are one entry, with 3 places if there are over 8. `more_at` counts the rest: find their cylinders by radius.",
         annotations(title = "Find faces", read_only_hint = true, open_world_hint = false)
     )]
     async fn find(&self, Parameters(ask): Parameters<Find>, context: RequestContext<RoleServer>) -> CallToolResult {

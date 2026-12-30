@@ -22,6 +22,10 @@ kernel:
 test-kernel: kernel
     python benchmarks/kernel_check.py
 
+# A worktree beside the main folder with a branch of the same name, and with dependencies that are built already
+worktree name:
+    python tools/worktree.py "{{name}}"
+
 # Everything, optimised
 build: kernel
     cargo build --release --offline
@@ -40,11 +44,12 @@ accept:
     $env:SKIMVIEW_ACCEPT = 1; cargo test --offline -q --workspace --test visual
 
 # Saves the small models as cache files for the fast tests. After any change to the kernel or the cache format
-fixtures: build
-    cargo run --release --offline --example fixtures -- benchmarks/generated crates/core/tests/fixtures
+fixtures: kernel
+    cargo test --offline -q --no-run # as `just test` builds it. With `cargo run`, everything would be compiled once more
+    ./target/debug/examples/fixtures.exe benchmarks/generated crates/core/tests/fixtures
 
 # Crashing, hanging, lying and killed kernels, damaged files, memory limits, signing, and no network
-test-safety: test-crashes test-network
+test-safety: build test-crashes test-network
     python benchmarks/kernel_check.py
 
 # The part of test-safety that needs no release build
@@ -55,7 +60,7 @@ test-crashes:
     python tools/release.py test
 
 # The part of test-safety that looks at the release build
-test-network:
+test-network: build
     python tools/network_check.py
     cargo deny --offline check bans licenses sources
 

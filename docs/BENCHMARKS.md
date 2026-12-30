@@ -78,7 +78,7 @@ Windows asked both for 256 pixels, taking turns, with a new copy of the file for
 
 - **Faster and with fewer tokens, but not more often right.** Question by question, an answer with SkimViewer takes 0.40 of the seconds (0.28 to 0.58) and 0.66 of the tokens (0.52 to 0.83). In brackets is where the true value lies with a certainty of 95 %, for questions like these. It is faster on average for all 14, and needs fewer tokens for 12. 56 and 58 right answers show no difference, in either direction
 - **SkimViewer loses question 13.** It cannot read tolerances. It lists both groups of four holes with their right sizes, and the AI took the first every time, although 0.425 inch cannot be one of its holes of 0.281 inch. Alone, the AI found the tolerance in the text of the file, every time
-- **On question 6 it is worse than the marks say.** Alone, the AI always noticed that something had moved by 3 mm, but only once called it a hole. Read more kindly, it would have up to 61 right answers. With SkimViewer it said three times of five that the supplier was right: `diff` names a moved hole only by the numbers of its faces, and `find` shows three of the six places without saying so
+- **On question 6 it is worse than the marks say.** Alone, the AI always noticed that something had moved by 3 mm, but only once called it a hole. Read more kindly, it would have up to 61 right answers. With SkimViewer it said three times of five that the supplier was right: `diff` named a moved hole only by the numbers of its faces, and `find` showed three of the six places without saying so. After the test, both were changed for it: `diff` says which hole moved and how far, and `find` lists all six places. The test was not repeated
 - **It wins where a program would have to be written:** the thickness of the wall, where the AI alone twice missed a cut corner, and the weight. For small STL files it saves time, but hardly any tokens
 - **Nobody recognized the hinge** of question 12. All ten answers were about the file, such as "STEP 3D CAD assembly", and nobody looked at a picture
 - **Installing:** in 8 of its 70 sessions the AI alone installed a CAD library for Python, all for questions 5 and 8. Without that time, SkimViewer takes 0.45 of the seconds (0.35 to 0.57)
@@ -137,7 +137,7 @@ Read and written together, one answer takes a median of 34,091 tokens with SkimV
 | `as1-oc-214.stp`, 18 parts, 0.4 MB | 177,296 | **493** |
 | `bodies_1000_unique.step`, 24 MB | 8,640,219 | **498** |
 
-**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 20,669 bytes, 7,862 of them the list of tools, instead of 23,878 and 11,186 in 0.1.1. They take 120 ms once the models are loaded, as in 0.1.1. A distance between two bodies takes 32 ms, a picture of 10,000 bodies with labels 41 ms, everything else up to 5 ms.
+**Fixed requests to the server, without an AI** (`benchmarks/answers.py`, 20 runs): all 15 answers together are 20,982 bytes, 7,844 of them the list of tools, instead of 23,878 and 11,186 in 0.1.1. They take 120 ms once the models are loaded, as in 0.1.1. A distance between two bodies takes 32 ms, a picture of 10,000 bodies with labels 41 ms, everything else up to 5 ms.
 
 ### Answers for an AI: Ottogeo 0.10.1
 
@@ -267,6 +267,7 @@ Four questions about `features.step` in one session of Claude Code (Haiku), thre
 - **Lengths on flat parts of 10 m and more are good to 7 digits,** such as 0.0002 mm on 12,345 mm
 - **Tolerances and datums in a STEP file (PMI) are not read,** only the notes, and those only if the file has them as text and not just as lines. Ottogeo reads some: 23 of 33 on one NIST part
 - **`diff` compares each part in its own coordinates.** If an edit moves the part's origin, all of its faces look different
+- **`diff` gives a moved pin or boss as its faces, not as one thing.** A hole that moved along its axis, and a pocket that was turned on its floor, are only in the faces too. A flat face that moved and got another size is one removed and one added
 - **`diff` can miss a dent and a bump that change places within one spline face,** and says "same"
 - **`diff` of two STL files with different numbers of triangles can miss an edit that is smaller than the steps of their curves.** It says how far apart the surfaces are then. With equal numbers it sees every edit larger than six digits. If one was exported in steps over 30°, or with a broken mesh, it can say "changed" for an unchanged part. So it did for 1 of 150 random parts, exported in steps of 17° and of 6°
 - **The first `inspect` of a large new file takes seconds** ("Analysis" below)
@@ -309,7 +310,7 @@ Newest first. The full tables of the first steps are in git: `git show v0.1.0:do
 | `measure`, two bodies of `as1` | 83 ms | 62 ms | −26 % |
 | `measure`, two bodies of `KR600` | 536 ms | 163 ms | −70 % |
 
-- **`diff` is slower because it compares more,** so that two exports of the same part show no difference
+- **`diff` is slower because it compares more,** so that two exports of the same part show no difference. Saying which holes and faces moved came after these timings and takes up to 4 % more, for five pairs of files with 5 runs each
 - **Opening a file for the first time,** with all volumes: −6 to +8 %, the most for `RC_Buggy` (5.4 to 5.9 s). The kernel alone (`just bench`) is within 3 % for the real files, and so is the finished picture in the window for five files
 - **`inspect`, `find`, pictures and all other cuts and distances:** −7 to +8 %
 - **STL files** are on screen as soon as before: `3dbenchy` after 114 ms in both, `nasa_moon_tycho` after 158 and 160 ms

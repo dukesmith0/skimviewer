@@ -81,6 +81,10 @@ fn each_feature_has_its_name_and_sizes() {
     // A hole goes down into the plate, and has the reason beside its name.
     let hole = list.iter().find(|f| f["diameter"] == 8).unwrap();
     assert_eq!((&hole["axis"], hole["why"].as_str()), (&json!([0, 0, -1]), Some("a full cylinder inside the material, open at both ends")));
+    // All places of up to eight equal ones, else a few, and how many are left out.
+    let places = |radius: u32| list.iter().find(|f| f["radius"] == radius).map(|f| (f["at"].as_array().unwrap().len(), f["count"].as_u64(), f["more_at"].as_u64())).unwrap();
+    assert_eq!((places(1), places(5)), ((8, Some(8), None), (1, Some(1), None)));
+    assert_eq!([1, 8, 9, 5000].map(inspect::places), [1, 8, 3, 3]);
     // The boss and the dimple are no hole, and are not kept quiet.
     let unknown: Vec<&str> = list.iter().filter(|f| f["feature"] == "unknown").map(|f| f["why"].as_str().unwrap()).collect();
     assert!(unknown.len() == 2 && unknown.iter().any(|w| w.contains("a boss")) && unknown.iter().any(|w| w.contains("a sphere")), "{unknown:?}");

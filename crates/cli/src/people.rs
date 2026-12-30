@@ -33,7 +33,11 @@ fn block<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Value)>, units: &
             }
             Value::Array(list) if list.first().is_some_and(Value::is_object) => {
                 *out += &format!("{:indent$}{label}\n", "");
-                list.iter().filter_map(Value::as_object).for_each(|o| *out += &format!("{:indent$}  {}\n", "", line(o, units)));
+                for entry in list.iter().filter_map(Value::as_object) {
+                    let (lists, rest): (Vec<_>, Vec<_>) = entry.iter().partition(|(_, v)| v.as_array().and_then(|l| l.first()).is_some_and(Value::is_object));
+                    *out += &format!("{:indent$}  {}\n", "", line(&rest.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect(), units));
+                    block(lists, units, indent + 4, out);
+                }
             }
             _ => *out += &format!("{:indent$}{label:<18}{}\n", "", plain(name, value, units)),
         }
@@ -67,6 +71,9 @@ fn clean(text: &str) -> String {
 }
 
 fn label(name: &str) -> String {
+    if name == "more_at" {
+        return "more places".into();
+    }
     clean(name.trim_end_matches("_degrees").trim_end_matches("_kg")).replace('_', " ")
 }
 
@@ -77,7 +84,8 @@ fn unit(name: &str, units: &str) -> String {
         "area" => format!(" {units}²"),
         "volume" => format!(" {units}³"),
         "kg" => " kg".into(),
-        "size" | "low" | "middle" | "at" | "min" | "max" | "depth" | "width" | "leg" | "point" | "start" | "end" | "x" | "y" | "z" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
+        "size" | "low" | "middle" | "at" | "min" | "max" | "depth" | "width" | "leg" | "point" | "start" | "end" | "x" | "y" | "z" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis" | "more_at") => format!(" {units}"),
+        "from" | "to" if name == last => format!(" {units}"), // and not next_from
         _ => String::new(),
     }
 }
@@ -118,6 +126,15 @@ mod tests {
         let forged = json!({ "\u{1b}[2J\nresult pass": "x" });
         let facts = json!({ "list": [{ "properties": forged }], "properties": forged });
         let expected = "list\n  properties  [2J result pass x\nproperties\n   [2J result pass  x";
+        assert_eq!(text(&facts), expected);
+    }
+
+    /// What changed in a body is more than fits into its line.
+    #[test]
+    fn lists_in_a_list_have_lines_of_their_own() {
+        let moved = json!({ "count": 6, "distance": 3, "from": [[0, 47.5, 40], [1, 2, 3]], "more_at": 4 });
+        let facts = json!({ "units": "mm", "list": [{ "features_moved": [moved, { "and_more": 2 }], "new": "b1", "old": "b1" }, { "new": "b2" }], "next_from": 3 });
+        let expected = "list\n  new b1  old b1\n    features moved\n      count 6  distance 3 mm  from [0,47.5,40], [1,2,3] mm  more places 4\n      and more 2\n  new b2\nnext from         3";
         assert_eq!(text(&facts), expected);
     }
 

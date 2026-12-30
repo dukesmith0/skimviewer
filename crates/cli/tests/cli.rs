@@ -28,7 +28,7 @@ fn json_has_units_a_schema_and_the_hash_of_the_file() {
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let json = ask(&[]);
-    assert_eq!((json["schema"].as_u64(), json["units"].as_str(), json["bodies"].as_u64()), (Some(2), Some("mm"), Some(6)));
+    assert_eq!((json["schema"].as_u64(), json["units"].as_str(), json["bodies"].as_u64()), (Some(3), Some("mm"), Some(6)));
     assert_eq!(json["hash"], load::hash(&file).unwrap());
     let json = ask(&["--expand", "bodies", "--limit", "2", "--from", "3"]);
     assert_eq!((json["list"][1]["id"].as_str(), json["list"].as_array().unwrap().len()), (Some("b4"), 2));

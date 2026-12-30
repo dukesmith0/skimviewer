@@ -1,6 +1,6 @@
 //! Saves the small generated models as cache files, so that the fast tests never start the kernel.
 //!
-//!     cargo run --release --example fixtures -- benchmarks/generated crates/core/tests/fixtures
+//!     just fixtures
 
 use skimview_core::cache::{Cache, LIMIT};
 use skimview_core::load::{self, Kernel};

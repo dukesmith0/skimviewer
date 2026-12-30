@@ -14,6 +14,8 @@ codegen-units = 1
 
 [profile.test]
 opt-level = 1
+lto = "off" # otherwise rustc optimises across all of `core` after every edit
+debug = "line-tables-only" # smaller, so faster to link. A panic still names its line, but a debugger shows no variables
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

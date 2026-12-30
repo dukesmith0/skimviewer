@@ -1,9 +1,10 @@
 //! What one or two items measure. Everything comes from the kernel's exact tables, except the smallest distance between
 //! curved or trimmed shapes: that is worked out by the kernel, from the exact geometry beside the cache.
 
+use crate::camera::extent;
 use crate::features::{self, Bend, Joint, triangles, wide};
 use crate::load::{self, Event, Kernel};
-use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_KINDS, FACE_REVERSED, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
+use crate::model::{EDGE_KINDS, Edge, FACE_APPROXIMATE, FACE_BAD_GEOMETRY, FACE_FAILED, FACE_KINDS, FACE_REVERSED, FACE_ROUGH_AREA, FINE, Face, Geometry, Id, Model, RECOGNIZED};
 use crate::render::Scene;
 use crate::reply::{ranges, rounded, short};
 use crate::section::Section;
@@ -21,6 +22,9 @@ use std::str::FromStr;
 const PARALLEL: f64 = 1e-6;
 /// Below this, endless lines that are not quite parallel cross so far away that it says nothing about the parts.
 const NEARLY_PARALLEL: f64 = 1e-3;
+
+/// Less than a picometer is only what rounding leaves over when two bodies touch.
+const NOTHING: f64 = 1e-9;
 
 /// A point that an edge or face has of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -588,9 +592,24 @@ pub fn question(model: &Model, scene: &Scene, a: Item, b: Item) -> Result<Questi
 }
 
 pub fn apart([a, b]: [DVec3; 2], basis: Basis) -> Value {
-    // Less than a picometer is only what rounding leaves over when two bodies touch.
-    let amount = Some(a.distance(b)).filter(|d| *d > 1e-9).unwrap_or(0.);
+    let amount = Some(a.distance(b)).filter(|d| *d > NOTHING).unwrap_or(0.);
     Value { name: "distance", amount, kind: Kind::Length, basis }
+}
+
+/// What a distance of 0 leaves open. Nothing for two parts of the same body, which only meet, and for a point on a face or an edge.
+pub fn overlap(scene: &Scene, a: Item, b: Item) -> Option<&'static str> {
+    let on_edge = |point: Item, body: u32| matches!(point, Item::Spot(id, Spot::Start | Spot::End | Spot::Middle) if id.body() == body);
+    match (a, b) {
+        (Item::Whole(a), Item::Whole(b)) if a.body() != b.body() => {
+            // Only a box that is exact and has every face can prove it.
+            let whole = |body| scene.geometry(body).is_some_and(|g| g.faces().iter().all(|f| f.flags & (FACE_FAILED | FACE_BAD_GEOMETRY) == 0));
+            let sides = |body| scene.envelope(body).filter(|(.., exact)| *exact && whole(body));
+            let beside = sides(a.body()).zip(sides(b.body())).is_some_and(|(a, b)| (a.1 - b.0).min(b.1 - a.0).min_element() <= NOTHING);
+            Some(if beside { "none, they only touch" } else { "touching or overlapping, not known which" })
+        }
+        (Item::Whole(Id::Body(body)), point) | (point, Item::Whole(Id::Body(body))) if !matches!(point, Item::Whole(_)) && !on_edge(point, body) => Some("on the surface or inside, not known which"),
+        _ => None,
+    }
 }
 
 /// Whether an STL file needs `Model::find_edges` first.
@@ -646,6 +665,32 @@ fn thickness(part: &Placed, face: u32) -> Option<Json> {
     Some(json!({ "min": least, "max": most, "places": found.len(), "basis": Basis::Sampled.name() }))
 }
 
+/// Where a face or an edge lies, and how sure that is. To a thousandth, for orientation: two items have their exact distance.
+fn place(part: &Placed, scene: &Scene, id: Id) -> (Vec<(&'static str, Json)>, Basis) {
+    let rough = |v: DVec3| json!(v.to_array().map(|v| rounded(v, 3)));
+    let basis = part.basis(id);
+    if let Id::Edge(_, i) | Id::Cut(_, i) = id {
+        let edge = part.geometry.edges()[i as usize];
+        let ends = [("start", rough(part.point(edge.start))), ("end", rough(part.point(edge.end)))];
+        if EDGE_KINDS[edge.kind as usize] != "circle" {
+            return (ends.into(), Basis::Exact);
+        }
+        let round = [("center", rough(part.point(edge.center))), ("axis", json!(part.direction(edge.axis).to_array()))];
+        // A whole circle starts anywhere.
+        return (round.into_iter().chain(ends.clone().into_iter().filter(|_| ends[0].1 != ends[1].1)).collect(), basis);
+    }
+    let found = match part.form(id) {
+        Some(Form::Plane(p, n)) => vec![("point", rough(p)), ("normal", json!(n.to_array()))],
+        Some(Form::Axis(p, d)) => vec![("axis_point", rough(p)), ("axis", json!(d.to_array()))],
+        Some(Form::Point(p)) => vec![("center", rough(p))],
+        None => {
+            let middle = extent(scene.points(&[id])).map(|(low, high)| ("middle", rough((low + high) / 2.)));
+            return (middle.into_iter().collect(), Basis::Sampled);
+        }
+    };
+    (found, basis)
+}
+
 /// The same for scripts and assistants.
 pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted: &dyn Fn() -> bool) -> Result<Json, String> {
     let (closest, values) = values(file, model, scene, items, wanted)?;
@@ -654,8 +699,21 @@ pub fn report(file: &Path, model: &Model, scene: &Scene, items: &[Item], wanted:
         out["basis"] = basis.name().into();
         tell(&mut out, &values, basis);
     }
-    if let [Item::Whole(id @ Id::Face(_, i))] = *items {
-        out["thickness"] = json!(thickness(&placed(model, scene, id)?, i));
+    if let [Item::Whole(id @ (Id::Face(..) | Id::Edge(..)))] = *items {
+        let part = placed(model, scene, id)?;
+        let (place, sure) = place(&part, scene, id);
+        for (name, value) in place {
+            if out["basis"] == Basis::Exact.name() && sure != Basis::Exact {
+                out[format!("{name}_basis")] = sure.name().into();
+            }
+            out[name] = value;
+        }
+        if let Id::Face(_, i) = id {
+            out["thickness"] = json!(thickness(&part, i));
+        }
+    }
+    if let [a, b] = *items && out["distance"] == 0. {
+        out["overlap"] = overlap(scene, a, b).into();
     }
     if let Some(points) = closest {
         out["closest_points"] = json!(points.map(|p| p.to_array()));
@@ -760,14 +818,10 @@ pub fn describe(model: &Model, scene: &Scene, id: Id) -> Result<Json, String> {
     let mut values = one(model, scene, Item::Whole(id)).unwrap_or_default();
     values.retain(|v| v.name != "diameter"); // `report` says it. Here it would only repeat the radius
     tell(&mut out, &values, basis);
-    let rough = |v: DVec3| json!(v.to_array().map(|v| rounded(v, 3))); // for orientation. `report` has the exact ones
-    match part.form(id) {
-        Some(Form::Plane(p, n)) => (out["point"], out["normal"]) = (rough(p), json!(n.to_array())),
-        Some(Form::Axis(p, d)) => (out["axis_point"], out["axis"]) = (rough(p), json!(d.to_array())),
-        Some(Form::Point(p)) => out["center"] = rough(p),
-        None => {}
+    if part.form(id).is_some() {
+        place(&part, scene, id).0.into_iter().for_each(|(name, value)| out[name] = value);
     }
-    if face.flags & crate::model::FACE_FAILED != 0 {
+    if face.flags & FACE_FAILED != 0 {
         out["problem"] = "could not be displayed".into();
     }
     Ok(out)

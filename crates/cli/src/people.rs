@@ -77,7 +77,7 @@ fn unit(name: &str, units: &str) -> String {
         "area" => format!(" {units}²"),
         "volume" => format!(" {units}³"),
         "kg" => " kg".into(),
-        "size" | "low" | "middle" | "at" | "min" | "max" | "depth" | "width" | "leg" | "point" | "x" | "y" | "z" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
+        "size" | "low" | "middle" | "at" | "min" | "max" | "depth" | "width" | "leg" | "point" | "start" | "end" | "x" | "y" | "z" | "center" | "length" | "distance" | "radius" | "diameter" | "mass" | "axis" | "plane" if !matches!(name, "axis") => format!(" {units}"),
         _ => String::new(),
     }
 }

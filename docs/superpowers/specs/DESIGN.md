@@ -351,7 +351,7 @@ skimview mcp
 |---|---|
 | `inspect` | A summary: counts by type, key sizes, volume, area, center of mass, face IDs. One group in full on request |
 | `find` | Faces and features by body, type, radius or feature name, or the neighbors of a face |
-| `measure` | The value, its unit and how exact it is. For a face also the thickness behind it |
+| `measure` | The value, its unit and how exact it is. For one item also where it is, for a face the thickness behind it, and for a distance of 0 whether that can be an overlap |
 | `section` | What a plane cuts: bodies, outline lengths, areas, sizes |
 | `check` | Pass, fail or not verified, against a limit |
 | `render` | PNG + JSON: camera settings that repeat the picture, visible IDs, failed faces |
@@ -418,6 +418,10 @@ Each has its face IDs, its sizes and the reason, such as "cylinder, material out
 **`diff`** compares by geometry, not by IDs, which change. It counts bodies that are the same, changed, added, removed, moved or renamed. For each change it gives the values before and after, the faces that only one version has, and the features that came or went. Two exports of the same part have no difference (O). An STL file is compared as a surface, because other mesh settings give it other triangles.
 
 **Thickness** in `measure` goes from up to 50 places of a face through the material, square to the face, and gives the least and the most. It comes from the triangles, so it is sampled. A thinner place in between can be missed, and the reply says how many places were looked at.
+
+**Where an item is** in `measure`: for a face the same fields as in `find`, to a thousandth. They come from the endless surface, so a flat face that moves within its own plane can keep its `point`. For a freeform face it is the middle of the box around its triangles, sampled. For an edge its ends, or center and axis of a circle. For a body the center of mass, or without a volume the middle of its box. So two versions with a moved face do not give the same answer.
+
+**A distance of 0** in `measure` has the field `overlap`. For two bodies, or parts of two bodies, it is "touching or overlapping, not known which", or "none, they only touch" if their exact boxes lie beside each other. For a point and a body it is "on the surface or inside, not known which". Faces and edges of one body only meet, so there it is left out.
 
 **`check`** gives the result with the measured value, how exact it is, the limit, the face IDs and the file hash. It is `not verified`, with the reason, and never passes if
 

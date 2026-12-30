@@ -50,7 +50,7 @@ fn faces_and_sizes() {
     assert!(out.contains("count             1\n") && out.contains("  radius 5 mm"), "{out}");
     let id = out.split_whitespace().find(|word| word.starts_with("b1.f")).unwrap();
     let out = text(&run(&["measure", cylinder, id]).stdout);
-    assert!(out.starts_with(&format!("area              628.318531 mm²\nbasis             exact\ndiameter          10 mm\nitems             {id}\nradius            5 mm\nthickness\n  basis             sampled\n  max               9.9")), "{out}");
+    assert!(out.starts_with(&format!("area              628.318531 mm²\naxis              0, 0, -1\naxis point        0, 0, 0 mm\nbasis             exact\ndiameter          10 mm\nitems             {id}\nradius            5 mm\nthickness\n  basis             sampled\n  max               9.9")), "{out}");
     let json: Value = serde_json::from_slice(&run(&["measure", cylinder, id, "--json"]).stdout).unwrap();
     assert_eq!((json["diameter"].as_f64(), json["units"].as_str(), json["basis"].as_str()), (Some(10.), Some("mm"), Some("exact")));
     // A minus sign in front must not be taken for an option.
@@ -140,6 +140,8 @@ fn an_stl_has_no_unit_and_no_faces() {
         assert!(text(&out.stdout).contains(part), "no {part} in {}", text(&out.stdout));
     }
     assert!(text(&run(&["inspect", file, "--units", "in"]).stdout).contains("76.2 x 101.6 x 127 mm"));
+    // It has no volume, and so no center of mass that would say where it is.
+    assert!(text(&run(&["measure", file, "b1"]).stdout).contains("middle            1.5, 2, 2.5 file units"));
     let out = run(&["measure", file, "0,0,0", "3,4,0"]);
     assert!(text(&out.stdout).contains("distance          5 file units"), "{}", text(&out.stdout));
     let block = fixture("block");
@@ -162,6 +164,8 @@ fn a_model_can_be_exported() {
     let read: Value = serde_json::from_slice(&run(&["inspect", target, "--units", "mm", "--json"]).stdout).unwrap();
     assert!(facts["triangles"].as_u64().unwrap() > 0 && facts["triangles"] == read["mesh"]["triangles"], "{facts}");
     assert_eq!(read["mesh"]["closed"], true);
+    let body: Value = serde_json::from_slice(&run(&["measure", target, "b1", "--json"]).stdout).unwrap();
+    assert!(body["center_of_mass"].is_array() && body["middle"].is_null(), "one place is enough: {body}");
     for (args, message) in [(vec!["export", target, "-o", target], "that is the file to export"), (vec!["export", target, "-o", "a.step"], "ends in .stl"), (vec!["export", target, "-o", "never.stl", "--quality", "coarse"], "Only a STEP file"), (vec!["export", target, "-o", "never.stl", "--body", "b2"], "No body b2")] {
         let out = run(&args);
         assert!(out.status.code() == Some(1) && text(&out.stderr).contains(message), "{args:?}: {}", text(&out.stderr));

@@ -51,7 +51,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Say what changed between two versions: bodies added, removed, moved or changed, with sizes, volumes, faces and features before and after.",
+        description = "Say what changed between two versions: bodies added, removed, moved or changed, with sizes and volumes before and after, and which holes and faces moved, from where to where.",
         annotations(title = "Compare two versions", read_only_hint = true, open_world_hint = false)
     )]
     async fn diff(&self, Parameters(ask): Parameters<Diff>, context: RequestContext<RoleServer>) -> CallToolResult {

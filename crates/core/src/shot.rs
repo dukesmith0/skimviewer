@@ -11,7 +11,7 @@ use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
 
 /// The version of everything written as JSON. Raise it when a field changes meaning or goes away.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct Shot {
